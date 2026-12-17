@@ -3,6 +3,8 @@
 mod integration;
 mod paths;
 mod process;
+mod tools;
+pub(crate) use tools::Tools;
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +27,6 @@ const MKDWARFS: &str = "/usr/bin/mkdwarfs";
 const DWARFSCK: &str = "/usr/bin/dwarfsck";
 const DWARFSEXTRACT: &str = "/usr/bin/dwarfsextract";
 const DWARFS: &str = "/usr/bin/dwarfs";
-const PXATTR: &str = "/usr/bin/pxattr";
 const BWRAP: &str = "/usr/bin/bwrap";
 #[derive(Clone, Debug)]
 pub enum Export {
@@ -123,6 +124,7 @@ impl Operation {
 
     pub(crate) fn run(
         self,
+        tools: &Tools,
         stop: &AtomicBool,
         on_update: &mut dyn FnMut(Update),
     ) -> Result<Report> {
@@ -143,7 +145,10 @@ impl Operation {
                 }
                 let stage = staging(&output)?;
                 let image = stage.path().join("image.dwarfs");
-                let mut cmd = tool(MKDWARFS);
+                let mut cmd = tools.command(MKDWARFS)?;
+                if cfg!(feature = "bundled") && Path::new(cmd.get_program()).starts_with(&source) {
+                    return Err(message(Key::OutsideSource).into());
+                }
                 cmd.arg("--input")
                     .arg(source)
                     .arg("--output")
@@ -158,7 +163,7 @@ impl Operation {
                 log
             }
             Self::Inspect { image, mode } => {
-                let cmd = inspect_command(&image, mode)?;
+                let cmd = inspect_command(tools, &image, mode)?;
                 if matches!(mode, Inspect::List) {
                     return list_preview(cmd, stop);
                 }
@@ -185,7 +190,7 @@ impl Operation {
                 let data = stage.path().join("data");
                 fs::create_dir(&data)
                     .map_err(|e| format!("{}: {e}", message(Key::TemporaryFolder)))?;
-                let mut cmd = sandbox(DWARFSEXTRACT, &image, Some(&data))?;
+                let mut cmd = sandbox(tools, DWARFSEXTRACT, &image, Some(&data))?;
                 cmd.args([
                     "--input",
                     "/input.dwarfs",
@@ -228,7 +233,7 @@ impl Operation {
                 {
                     return Err(message(Key::EmptyMount).into());
                 }
-                let mut cmd = tool(DWARFS);
+                let mut cmd = tools.command(DWARFS)?;
                 cmd.arg(image)
                     .arg(&mountpoint)
                     .args(["-o", "ro,nosuid,nodev,noexec"]);
@@ -289,17 +294,25 @@ impl Operation {
             }
             Self::Attributes { path, name } => {
                 let path = resolve(&path)?;
-                let mut cmd = tool(PXATTR);
-                cmd.arg("--path").arg(path);
-                if let Some(name) = name {
+                // Linux limits both the name list and a single value to 64 KiB.
+                let mut bytes = vec![0; 65536];
+                let n = if let Some(name) = name {
                     if name.is_empty() {
                         return Err(message(Key::NameRequired).into());
                     }
-                    cmd.arg(format!("--get={name}"));
+                    rustix::fs::getxattr(&path, name.as_str(), &mut bytes[..])
                 } else {
-                    cmd.arg("--list");
+                    let n =
+                        rustix::fs::listxattr(&path, &mut bytes[..]).map_err(|e| e.to_string())?;
+                    for b in &mut bytes[..n] {
+                        if *b == 0 {
+                            *b = b'\n';
+                        }
+                    }
+                    Ok(n)
                 }
-                let log = checked(cmd, stop, false, on_update)?;
+                .map_err(|e: rustix::io::Errno| e.to_string())?;
+                let log = log_preview(&bytes[..n.min(process::LIMIT)], n > process::LIMIT, false);
                 if log.is_empty() {
                     message(Key::NoOutput).into()
                 } else {
@@ -315,7 +328,7 @@ impl Operation {
     }
 }
 
-fn sandbox(program: &str, image: &Path, writable: Option<&Path>) -> Result<Command> {
+fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) -> Result<Command> {
     let image = resolve(image)?;
     let fd = open(
         &image,
@@ -338,14 +351,9 @@ fn sandbox(program: &str, image: &Path, writable: Option<&Path>) -> Result<Comma
         "--tmpfs",
         "/tmp",
     ])
-    .args([
-        "--ro-bind",
-        program,
-        program,
-        "--ro-bind-fd",
-        "0",
-        "/input.dwarfs",
-    ]);
+    .arg("--ro-bind")
+    .arg(tools.path(program)?)
+    .args([program, "--ro-bind-fd", "0", "/input.dwarfs"]);
     if let Some(dir) = writable {
         cmd.arg("--bind").arg(dir).arg("/output");
     }
@@ -353,8 +361,8 @@ fn sandbox(program: &str, image: &Path, writable: Option<&Path>) -> Result<Comma
     Ok(cmd)
 }
 
-fn inspect_command(image: &Path, mode: Inspect) -> Result<Command> {
-    let mut cmd = sandbox(DWARFSCK, image, None)?;
+fn inspect_command(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command> {
+    let mut cmd = sandbox(tools, DWARFSCK, image, None)?;
     cmd.args([
         "--input",
         "/input.dwarfs",
@@ -416,7 +424,13 @@ fn write_report(cmd: Command, stop: &AtomicBool, writer: &mut impl Write) -> Res
         .map_err(|e| format!("{}: {e}", message(Key::WriteReport)))
 }
 
-pub(crate) fn export(image: &Path, kind: Export, path: &Path, stop: &AtomicBool) -> Result<Report> {
+pub(crate) fn export(
+    tools: &Tools,
+    image: &Path,
+    kind: Export,
+    path: &Path,
+    stop: &AtomicBool,
+) -> Result<Report> {
     let output = destination(path)?;
     let stage = staging(&output)?;
     let file = stage.path().join("report");
@@ -425,7 +439,7 @@ pub(crate) fn export(image: &Path, kind: Export, path: &Path, stop: &AtomicBool)
         Export::Json => Inspect::Json,
         Export::Sha256 => Inspect::Sha256,
     };
-    let cmd = inspect_command(image, mode)?;
+    let cmd = inspect_command(tools, image, mode)?;
     let mut report = fs::OpenOptions::new()
         .create_new(true)
         .write(true)

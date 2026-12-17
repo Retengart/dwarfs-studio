@@ -5,7 +5,39 @@ use fluent_syntax::{
 };
 use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
+#[cfg(feature = "bundled")]
+fn embed_universal() {
+    use std::process::Command;
+
+    assert_eq!(
+        env::var("TARGET").unwrap(),
+        "x86_64-unknown-linux-gnu",
+        "the pinned Universal binary targets Linux x86-64"
+    );
+    println!("cargo:rerun-if-env-changed=DWARFS_UNIVERSAL");
+    let source = PathBuf::from(env::var_os("DWARFS_UNIVERSAL").expect(
+        "set DWARFS_UNIVERSAL to the extracted Linux payload or run mise run build:bundled",
+    ));
+    println!("cargo:rerun-if-changed={}", source.display());
+    let payload = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("dwarfs-universal");
+    fs::copy(source, &payload).expect("copy DwarFS Universal payload");
+    let hash = Command::new("sha256sum")
+        .arg(&payload)
+        .output()
+        .expect("run sha256sum");
+    assert!(
+        hash.status.success()
+            && hash
+                .stdout
+                .starts_with(b"bc2dd2a87c588473016bb493be70a8909903d8163ae23353580f2fe22dbfd60f "),
+        "unexpected DwarFS Universal payload, expected v0.15.10 Linux x86-64"
+    );
+}
+
 fn main() {
+    #[cfg(feature = "bundled")]
+    embed_universal();
+
     let source = "locales/en/messages.ftl";
     println!("cargo:rerun-if-changed={source}");
     let ftl = fs::read_to_string(source).expect("English messages");
