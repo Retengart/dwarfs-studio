@@ -9,3 +9,11 @@ fail-fast = false
 path = "junit.xml"
 store-success-output = false
 store-failure-output = false
+
+[profile.bundled]
+fail-fast = false
+
+[profile.bundled.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = false

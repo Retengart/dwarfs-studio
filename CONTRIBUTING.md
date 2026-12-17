@@ -14,12 +14,14 @@ mise run test:unit
 mise run check
 ```
 
-The package task fetches the locked dependencies for all targets because cargo-about resolves the full Cargo graph. It then generates the Linux runtime notices offline. The full suite also needs the static Linux tools from [DwarFS 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) in /usr/bin, Bubblewrap, working unprivileged user namespaces and a temp directory with user xattrs. The `.github/scripts/install-dwarfs.sh` bootstrap script is for disposable GitHub runners. Use your distribution's package manager locally. Never run the test suite as root.
+The package task fetches the locked dependencies for all targets because cargo-about resolves the full Cargo graph. It then generates the Linux runtime notices offline. The system integration suite also needs the static Linux tools from [DwarFS 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) in /usr/bin, Bubblewrap, working unprivileged user namespaces and a temp directory with user xattrs. The `.github/scripts/install-dwarfs.sh` bootstrap script is for disposable GitHub runners. Use your distribution's package manager locally. Never run the test suite as root.
 
 | Command | Purpose |
 | --- | --- |
 | `mise run dev` | Start the debug build |
-| `mise run build` | Build the locked release binary |
+| `mise run build` | Build and test the UPX-compressed system executable |
+| `mise run build:bundled` | Verify Universal and build the compressed bundled executable |
+| `mise run test:bundled` | Run Clippy and Nextest with the embedded payload |
 | `mise run fmt` | Format the Rust sources |
 | `mise run secrets` | Scan tracked and non-ignored files with Betterleaks v2, with redaction and no provider validation |
 | `mise run lint` | Check formatting, compilation, Clippy, dependency usage, desktop entry, shell scripts and workflows |
@@ -32,7 +34,7 @@ The package task fetches the locked dependencies for all targets because cargo-a
 | `mise run coverage` | Write coverage.lcov using llvm-tools, excluding generated keys and test-only modules |
 | `mise run package` | Build archives under dist/release/VERSION |
 
-Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. The archives take their sources and documentation from HEAD and exclude untracked files. Use `mise run build` for work in progress or an unpacked source archive. The default mise Rust flags remap Cargo and rustup locations to avoid embedding home paths. If you override RUSTFLAGS or use nonstandard tool directories, provide equivalent path remapping. The CI Nextest profile saves JUnit under target/nextest/ci. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
+Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. The archives take their sources and documentation from HEAD and exclude untracked files. Use `mise run build` for work in progress or an unpacked source archive. The default mise Rust flags remap Cargo and rustup locations to avoid embedding home paths. If you override RUSTFLAGS or use nonstandard tool directories, provide equivalent path remapping. The ci and bundled Nextest profiles save JUnit in separate directories under target/nextest/. The bundled feature takes an extracted ELF via DWARFS_UNIVERSAL. Use the mise tasks to obtain the pinned bytes. See [release inputs](docs/releasing.md) before updating them. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
 
 ## Code map
 
@@ -45,6 +47,6 @@ Standard `cargo test --locked --release` also works. Packaging requires a Git ch
 
 Keep only original, unedited screenshots of the English UI in the repository. Verify German and Russian locally without committing additional images.
 
-Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool and Mesa, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 760 × 490 and 1030 × 710. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
+Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool and Mesa, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 760 × 490 and 1030 × 710. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
 CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).

@@ -1,6 +1,7 @@
 min_version = "2026.10.0"
 
 [tools]
+upx = "5.3.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
 betterleaks = "2.0.2"
 jq = "1.8.2"
@@ -19,7 +20,10 @@ RUSTFLAGS = { default = "--remap-path-prefix={{env.HOME}}/.cargo=/cargo --remap-
 run = "cargo run --locked"
 
 [tasks.build]
-run = "cargo build --locked --release"
+run = "scripts/build.sh system"
+
+[tasks."build:bundled"]
+run = "scripts/build.sh bundled"
 
 [tasks.fmt]
 run = "cargo fmt --all"
@@ -34,6 +38,9 @@ run = [
   "shellcheck scripts/*.sh .github/scripts/*.sh",
   "actionlint .github/workflows/*.yml",
 ]
+
+[tasks."test:bundled"]
+run = "scripts/build.sh test-bundled"
 
 [tasks.test]
 run = "cargo nextest run --locked --release"
@@ -59,7 +66,7 @@ description = "Scan for secrets, lint, test and audit the locked dependency grap
 run = [{ task = "secrets" }, { task = "lint" }, { task = "test" }, { task = "audit" }]
 
 [tasks.package]
-run = [{task = "build"}, "scripts/package.sh"]
+run = [{task = "build:bundled"}, {task = "build"}, "scripts/package.sh"]
 
 [tasks."check:rust"]
 run = '''

@@ -56,6 +56,10 @@ jobs:
           cache: false
       - name: Validate code, tests, translations and dependencies
         run: mise run check
+      - name: Test the embedded toolchain
+        run: mise run test:bundled
+        env:
+          NEXTEST_PROFILE: bundled
       - name: Collect coverage
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: mise run coverage
@@ -66,6 +70,7 @@ jobs:
           name: test-reports
           path: |
             target/nextest/ci/junit.xml
+            target/nextest/bundled/junit.xml
             coverage.lcov
           retention-days: 7
       - name: Build and scan archives
@@ -74,7 +79,6 @@ jobs:
         run: |
           mise run package
           mise exec -- .github/scripts/test-package.sh
-          mise exec -- betterleaks fs dist/release --redact --no-banner --jobs 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package
         with:

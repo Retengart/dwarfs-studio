@@ -1,0 +1,57 @@
+//! Tool selection is fixed at build time. Never fall back to a binary from PATH.
+use super::{Result, tool};
+use std::{path::PathBuf, process::Command};
+
+#[derive(Clone, Default)]
+pub(crate) struct Tools {
+    #[cfg(feature = "bundled")]
+    directory: std::sync::Arc<std::sync::OnceLock<Result<tempfile::TempDir>>>,
+}
+
+impl Tools {
+    #[cfg(not(feature = "bundled"))]
+    pub(super) fn path(&self, program: &str) -> Result<PathBuf> {
+        Ok(PathBuf::from(program))
+    }
+
+    #[cfg(feature = "bundled")]
+    pub(super) fn path(&self, _program: &str) -> Result<PathBuf> {
+        self.directory
+            .get_or_init(unpack)
+            .as_ref()
+            .map(|dir| dir.path().join("dwarfs-universal"))
+            .map_err(Clone::clone)
+    }
+
+    pub(super) fn command(&self, program: &str) -> Result<Command> {
+        use std::os::unix::process::CommandExt;
+        // Universal dispatches by argv[0]. The sandbox bind uses the same name.
+        let mut cmd = tool(self.path(program)?);
+        cmd.arg0(program);
+        Ok(cmd)
+    }
+}
+
+#[cfg(feature = "bundled")]
+fn unpack() -> Result<tempfile::TempDir> {
+    use std::{fs, io::Write, os::unix::fs::PermissionsExt};
+    let parent = std::env::temp_dir()
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    super::trusted_directory(&parent, true)?;
+    let dir = tempfile::Builder::new()
+        .prefix("dwarfs-studio-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let mut file =
+        fs::File::create_new(dir.path().join("dwarfs-universal")).map_err(|e| e.to_string())?;
+    file.write_all(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/dwarfs-universal"
+    )))
+    .map_err(|e| e.to_string())?;
+    file.set_permissions(fs::Permissions::from_mode(0o500))
+        .map_err(|e| e.to_string())?;
+    Ok(dir)
+}

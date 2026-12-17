@@ -41,9 +41,10 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           root=dwarfs-studio-$version
           mkdir signed
-          cp "unsigned/$version/$root-linux-x86_64.tar.gz" "unsigned/$version/$root-source.tar.gz" signed/
+          cp "unsigned/$version/$root"-{linux-x86_64,linux-x86_64-bundled,source,dwarfs-sources}.tar.gz signed/
           cd signed
-          sha256sum "$root-linux-x86_64.tar.gz" "$root-source.tar.gz" > SHA256SUMS
+          export LC_ALL=C
+          sha256sum -- *.tar.gz > SHA256SUMS
           cmp SHA256SUMS "../unsigned/$version/SHA256SUMS"
           for file in *.tar.gz SHA256SUMS; do
             cosign sign-blob "$file" --bundle "$file.sigstore.json" --yes

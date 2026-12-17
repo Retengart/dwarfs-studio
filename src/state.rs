@@ -32,7 +32,7 @@ impl Page {
             Self::Inspect => "dwarfsck",
             Self::Extract => "dwarfsextract",
             Self::Mount => "dwarfs / fusermount3",
-            Self::Attributes => "pxattr",
+            Self::Attributes => "xattr",
         }
     }
 
@@ -114,6 +114,7 @@ pub struct State {
     pub output: String,
     fields: [String; Field::COUNT],
     job: Option<Job>,
+    tools: operations::Tools,
 }
 
 impl State {
@@ -142,6 +143,7 @@ impl State {
             percent: None,
             output: String::new(),
             job: None,
+            tools: operations::Tools::default(),
         }
     }
 
@@ -174,8 +176,9 @@ impl State {
             return;
         }
         let image = std::path::PathBuf::from(self.field(Field::Image));
+        let tools = self.tools.clone();
         self.start(Key::RunningExport, true, move |stop, _| {
-            operations::export(&image, kind, std::path::Path::new(&path), stop)
+            operations::export(&tools, &image, kind, std::path::Path::new(&path), stop)
         });
     }
 
@@ -190,10 +193,11 @@ impl State {
     }
 
     fn launch(&mut self, operation: Operation) {
+        let tools = self.tools.clone();
         self.start(
             operation.active_key(),
             operation.cancellable(),
-            move |stop, update| operation.run(stop, update),
+            move |stop, update| operation.run(&tools, stop, update),
         );
     }
 

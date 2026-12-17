@@ -100,3 +100,14 @@ checksum = "sha256:28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc
 checksum_source = "mise-versions"
 url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
 url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569156"
+
+[[tools.upx]]
+version = "5.3.0"
+backend = "aqua:upx/upx"
+specifiers = ["5.3.0"]
+
+[tools.upx."platforms.linux-x64"]
+checksum = "sha256:79cea8a50b6fa102d10c7b79a419cd77dead3cc2d78661de2dc5e5815dc505c1"
+checksum_source = "mise-versions"
+url = "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-amd64_linux.tar.xz"
+url_api = "https://api.github.com/repos/upx/upx/releases/assets/685389635"

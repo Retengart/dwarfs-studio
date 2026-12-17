@@ -15,7 +15,7 @@ use std::{
 
 pub(super) const LIMIT: usize = 24 * 1024;
 
-pub(super) fn tool(program: &str) -> Command {
+pub(super) fn tool(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
