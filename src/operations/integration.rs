@@ -168,6 +168,15 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
         (Export::Sha256, "checksums"),
     ];
     if let Some(dir) = std::env::var_os(CASE) {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let original = getrlimit(Resource::Fsize);
+        setrlimit(
+            Resource::Fsize,
+            Rlimit {
+                current: Some(1024),
+                ..original
+            },
+        )?;
         let dir = PathBuf::from(dir);
         for (kind, name) in FORMATS {
             let path = dir.join(name);
@@ -181,6 +190,8 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
             assert!(error.contains(message(Key::WriteReport)), "{error}");
             assert!(!path.exists());
         }
+        // Restore the limit before LLVM and the test harness write their reports.
+        setrlimit(Resource::Fsize, original)?;
         fs::File::create_new(dir.join("checked"))?;
         return Ok(());
     }
@@ -195,7 +206,7 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
     let status = Command::new("/usr/bin/bash")
         .args([
             "-c",
-            r#"set -e; trap '' XFSZ; ulimit -f 1; exec "$@" "#,
+            r#"set -e; trap '' XFSZ; exec "$@" "#,
             "limited-report",
         ])
         .arg(std::env::current_exe()?)
