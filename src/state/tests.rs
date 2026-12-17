@@ -44,11 +44,11 @@ fn only_successful_publication_replaces_the_selected_image() {
     assert!(!state.busy());
     assert_eq!(state.field(Field::Image), "original.dwarfs");
     state.start(Key::RunningPack, true, |_, _| {
-        Ok(Finished::Report(Report {
+        Ok(Report {
             partial: false,
             image: Some("new.dwarfs".into()),
             output: "done".into(),
-        }))
+        })
     });
     wait(&mut state);
     assert_eq!(state.status, Status::Done);
@@ -78,7 +78,7 @@ fn shutdown_does_not_wait_forever_for_uninterruptible_io() {
     state.start(Key::RunningInspect, true, move |stop, _| {
         let _ = gate.recv_timeout(Duration::from_secs(5));
         tx.send(stop.load(Ordering::Relaxed)).unwrap();
-        Ok(Finished::Dismissed)
+        Err("stopped".into())
     });
     let start = Instant::now();
     drop(state);

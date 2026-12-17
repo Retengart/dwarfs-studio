@@ -16,4 +16,4 @@ To obtain the corresponding source of the Rust dependencies, extract the matchin
 
 ## External programs
 
-DwarFS Studio invokes [DwarFS](https://github.com/mhx/dwarfs), Bubblewrap, KDialog, findmnt and fusermount3 as separate system programs. They are installed independently and are not shipped in the application archives. See the [DwarFS licensing information](https://github.com/mhx/dwarfs/blob/v0.15.10/LICENSE) for the licensing of its readers, writers and tools.
+DwarFS Studio invokes [DwarFS](https://github.com/mhx/dwarfs), Bubblewrap, findmnt and fusermount3 as separate system programs. File selection uses XDG Desktop Portal over the session bus. The external tools are installed independently and are not shipped in the application archives. See the [DwarFS licensing information](https://github.com/mhx/dwarfs/blob/v0.15.10/LICENSE) for the licensing of its readers, writers and tools.

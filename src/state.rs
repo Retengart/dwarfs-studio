@@ -80,18 +80,7 @@ impl Field {
     const COUNT: usize = Self::Attribute as usize + 1;
 
     pub fn has_picker(self) -> bool {
-        self.picker().is_some()
-    }
-
-    fn picker(self) -> Option<(&'static str, bool)> {
-        match self {
-            Self::Source | Self::Mountpoint => Some(("--getexistingdirectory", false)),
-            Self::Archive => Some(("--getsavefilename", true)),
-            Self::Image => Some(("--getopenfilename", true)),
-            Self::Destination => Some(("--getsavefilename", false)),
-            Self::LocalPath => Some(("--getopenfilename", false)),
-            Self::Level | Self::Pattern | Self::Attribute => None,
-        }
+        !matches!(self, Self::Level | Self::Pattern | Self::Attribute)
     }
 }
 
@@ -169,26 +158,6 @@ impl State {
         self.job.as_ref().is_some_and(|job| job.cancellable)
     }
 
-    pub fn browse(&mut self, field: Field) {
-        if self.busy() {
-            return;
-        }
-        if let Some((option, filter)) = field.picker() {
-            let initial = self.field(field).to_owned();
-            let filter = filter.then(|| {
-                format!(
-                    "{} (*.dwarfs *.dwfs);;{} (*)",
-                    self.language.text(Key::Images),
-                    self.language.text(Key::AllFiles)
-                )
-            });
-            self.start(Key::RunningPicker, true, move |stop, _| {
-                operations::pick_path(option, &initial, filter.as_deref(), stop)
-                    .map(|path| Finished::Picked(field, path))
-            });
-        }
-    }
-
     pub fn run(&mut self, action: Action) {
         if self.busy() {
             return;
@@ -200,17 +169,13 @@ impl State {
     }
 
     /// Stream the complete report directly to a new file, keeping only diagnostics in memory.
-    pub fn export(&mut self, kind: Export) {
+    pub fn export(&mut self, kind: Export, path: String) {
         if self.busy() {
             return;
         }
         let image = std::path::PathBuf::from(self.field(Field::Image));
         self.start(Key::RunningExport, true, move |stop, _| {
-            let Some(path) = operations::pick_path("--getsavefilename", "", None, stop)? else {
-                return Ok(Finished::Dismissed);
-            };
             operations::export(&image, kind, std::path::Path::new(&path), stop)
-                .map(Finished::Report)
         });
     }
 
@@ -228,7 +193,7 @@ impl State {
         self.start(
             operation.active_key(),
             operation.cancellable(),
-            move |stop, update| operation.run(stop, update).map(Finished::Report),
+            move |stop, update| operation.run(stop, update),
         );
     }
 
@@ -261,7 +226,7 @@ impl State {
         self.percent = None;
 
         match result {
-            Ok(Finished::Report(report)) => {
+            Ok(report) => {
                 if let Some(image) = report.image
                     && let Ok(path) = image.into_os_string().into_string()
                 {
@@ -274,12 +239,6 @@ impl State {
                     Status::Done
                 };
             }
-            Ok(Finished::Picked(field, Some(path))) => {
-                *self.field_mut(field) = path;
-
-                self.status = Status::Ready;
-            }
-            Ok(Finished::Dismissed | Finished::Picked(_, None)) => self.status = Status::Ready,
             Err(error) if stopped => {
                 self.status = Status::Cancelled;
                 self.output = error;
@@ -288,7 +247,7 @@ impl State {
         }
     }
 
-    fn fail(&mut self, error: String) {
+    pub fn fail(&mut self, error: String) {
         self.status = Status::Failed;
         self.output = error;
     }
@@ -297,9 +256,7 @@ impl State {
         &mut self,
         label: Key,
         cancellable: bool,
-        run: impl FnOnce(&AtomicBool, &mut dyn FnMut(Update)) -> Result<Finished, String>
-        + Send
-        + 'static,
+        run: impl FnOnce(&AtomicBool, &mut dyn FnMut(Update)) -> Result<Report, String> + Send + 'static,
     ) {
         let stop = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(None));
@@ -381,18 +338,12 @@ impl State {
     }
 }
 
-enum Finished {
-    Dismissed,
-    Report(Report),
-    Picked(Field, Option<String>),
-}
-
 struct Job {
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     cancellable: bool,
     latest: Arc<Mutex<Option<Update>>>,
-    finished: Receiver<Result<Finished, String>>,
+    finished: Receiver<Result<Report, String>>,
 }
 
 impl Drop for Job {

@@ -1,5 +1,6 @@
 //! COSMIC application lifecycle and message routing.
 mod labels;
+mod picker;
 mod sidebar;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ struct App {
     filter: String,
     expanded: bool,
     report: usize,
+    picker: Option<picker::Target>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Edit {
@@ -44,6 +46,7 @@ enum Msg {
     Input(Field, String),
     Value(String),
     Browse(Field),
+    Selected(Result<Option<String>, String>),
     Run(Action),
 
     Confirm(Edit),
@@ -105,6 +108,7 @@ impl cosmic::Application for App {
             filter: String::new(),
             expanded: false,
             report: 0,
+            picker: None,
         };
         app.set_header_title("DwarFS Studio".into());
         let task = app
@@ -130,6 +134,7 @@ impl cosmic::Application for App {
     fn on_nav_select(&mut self, id: nav_bar::Id) -> app::Task<Msg> {
         if !self.state.busy()
             && self.confirm.is_none()
+            && self.picker.is_none()
             && let Some(&page) = self.nav.data::<Page>(id)
         {
             self.nav.activate(id);
@@ -179,6 +184,9 @@ impl cosmic::Application for App {
         }
     }
     fn update(&mut self, msg: Msg) -> app::Task<Msg> {
+        if self.picker.is_some() && !matches!(msg, Msg::Selected(_)) {
+            return app::Task::none();
+        }
         if self.confirm.is_some() && !matches!(msg, Msg::Dismiss | Msg::Apply) {
             return app::Task::none();
         }
@@ -204,12 +212,34 @@ impl cosmic::Application for App {
             _ if s.busy() => {}
             Msg::Report(index) => self.report = index,
             Msg::Save => {
-                self.filter.clear();
-                s.export(match self.report {
+                let kind = match self.report {
                     1 => Export::Json,
                     2 => Export::Sha256,
                     _ => Export::Files,
-                });
+                };
+                return self.choose(picker::Target::Report(kind));
+            }
+            Msg::Selected(result) => {
+                if let Some(target) = self.picker.take() {
+                    match result {
+                        Ok(Some(path)) => {
+                            self.filter.clear();
+                            match target {
+                                picker::Target::Field(f) => {
+                                    *s.field_mut(f) = path;
+                                    s.status = Status::Ready;
+                                    s.output.clear();
+                                }
+                                picker::Target::Report(kind) => s.export(kind, path),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.filter.clear();
+                            s.fail(error);
+                        }
+                    }
+                }
             }
             Msg::Clear => {
                 s.output.clear();
@@ -219,10 +249,7 @@ impl cosmic::Application for App {
             }
             Msg::Input(f, v) => *s.field_mut(f) = v,
             Msg::Value(v) => self.value = v,
-            Msg::Browse(f) => {
-                self.filter.clear();
-                s.browse(f);
-            }
+            Msg::Browse(f) => return self.choose(picker::Target::Field(f)),
             Msg::Run(a) => {
                 self.filter.clear();
                 s.run(a);

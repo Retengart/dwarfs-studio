@@ -165,6 +165,9 @@ impl App {
         let mut row = w::row::with_capacity(6)
             .spacing(8)
             .align_y(Alignment::Center);
+        if self.picker.is_some() {
+            return text(l.text(Key::RunningPicker)).into();
+        }
         if s.busy() {
             if let Some(percent) = s.percent {
                 row = row

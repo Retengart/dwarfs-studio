@@ -9,7 +9,7 @@ mod tests;
 use crate::locale::{Key, PathKey};
 use crate::locale::{message, with_path};
 use paths::{destination, existing, publish, resolve, staging, trusted_directory, trusted_owner};
-use process::{Capture, checked, log_preview, read_command, tool};
+use process::{checked, log_preview, read_command, tool};
 use rustix::fs::{Mode, OFlags, XattrFlags, fremovexattr, fsetxattr, open};
 use std::{
     fs,
@@ -17,7 +17,7 @@ use std::{
     ops::ControlFlow,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::AtomicBool,
 };
 
@@ -455,7 +455,7 @@ fn mount_type(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
         "--mountpoint",
     ])
     .arg(path);
-    let (status, bytes, truncated) = read_command(cmd, stop, Capture::Merged, false, |_, _| {})?;
+    let (status, bytes, truncated) = read_command(cmd, stop, false, |_, _| {})?;
     let log = log_preview(&bytes, truncated, false);
     if status.success() {
         Ok(Some(log))
@@ -464,35 +464,4 @@ fn mount_type(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
     } else {
         Err(format!("findmnt ({status}): {log}"))
     }
-}
-
-pub(crate) fn pick_path(
-    option: &str,
-    initial: &str,
-    filter: Option<&str>,
-    stop: &AtomicBool,
-) -> Result<Option<String>> {
-    let start = if initial.is_empty() {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"))
-    } else {
-        std::path::absolute(initial).map_err(|e| format!("{}: {e}", message(Key::InitialFolder)))?
-    };
-    let mut cmd = Command::new("/usr/bin/kdialog");
-    cmd.stdin(Stdio::null());
-    cmd.args(["--title", "DwarFS", option]).arg(start);
-    if let Some(filter) = filter {
-        cmd.arg(filter);
-    }
-    let (status, bytes, truncated) = read_command(cmd, stop, Capture::Output, false, |_, _| {})?;
-    if status.code() == Some(1) && bytes.is_empty() {
-        return Ok(None);
-    }
-    if !status.success() || truncated {
-        return Err(format!("{} ({status}).", message(Key::PickerError)));
-    }
-    let text = String::from_utf8(bytes).map_err(|_| message(Key::Utf8).to_owned())?;
-    let path = text.strip_suffix('\n').unwrap_or(&text);
-    Ok((!path.is_empty()).then(|| path.to_owned()))
 }

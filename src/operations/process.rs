@@ -35,21 +35,15 @@ pub(super) fn checked(
         .and_then(OsStr::to_str)
         .unwrap_or("DwarFS")
         .to_owned();
-    let (status, bytes, truncated) = read_command(
-        cmd,
-        stop,
-        Capture::Merged,
-        has_percent,
-        |bytes, truncated| {
-            let output = log_preview(bytes, truncated, has_percent);
-            let percent = if has_percent {
-                reported_percent(&output)
-            } else {
-                None
-            };
-            on_update(Update { output, percent });
-        },
-    )?;
+    let (status, bytes, truncated) = read_command(cmd, stop, has_percent, |bytes, truncated| {
+        let output = log_preview(bytes, truncated, has_percent);
+        let percent = if has_percent {
+            reported_percent(&output)
+        } else {
+            None
+        };
+        on_update(Update { output, percent });
+    })?;
     let log = log_preview(&bytes, truncated, has_percent);
     if status.success() {
         Ok(log)
@@ -113,15 +107,9 @@ pub(super) fn log_preview(bytes: &[u8], truncated: bool, recent: bool) -> String
     log
 }
 
-pub(super) enum Capture {
-    Merged,
-    Output,
-}
-
 pub(super) fn read_command(
     mut cmd: Command,
     stop: &AtomicBool,
-    capture: Capture,
     recent: bool,
     mut on_output: impl FnMut(&[u8], bool),
 ) -> Result<(ExitStatus, Vec<u8>, bool)> {
@@ -131,12 +119,8 @@ pub(super) fn read_command(
     let (mut reader, writer) = io::pipe().map_err(|e| e.to_string())?;
     let flags = fcntl_getfl(&reader).map_err(|e| e.to_string())?;
     fcntl_setfl(&reader, flags | OFlags::NONBLOCK).map_err(|e| e.to_string())?;
-    match capture {
-        Capture::Merged => cmd
-            .stderr(writer.try_clone().map_err(|e| e.to_string())?)
-            .stdout(writer),
-        Capture::Output => cmd.stdout(writer).stderr(Stdio::null()),
-    };
+    cmd.stderr(writer.try_clone().map_err(|e| e.to_string())?)
+        .stdout(writer);
     let mut child = RunningChild(
         cmd.spawn()
             .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?,

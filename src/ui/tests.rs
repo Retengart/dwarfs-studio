@@ -74,3 +74,15 @@ fn all_pages_construct_in_each_language_and_search_preserves_output() {
         }
     }
 }
+
+#[test]
+fn portal_cancellation_keeps_the_form_and_cannot_start_an_export() {
+    let mut app = app();
+    *app.state.field_mut(Field::Image) = "existing.dwarfs".into();
+    app.picker = Some(picker::Target::Report(Export::Files));
+    let _ = app.update(Msg::Input(Field::Image, "changed".into()));
+    let _ = app.update(Msg::Selected(Ok(None)));
+    assert_eq!(app.state.field(Field::Image), "existing.dwarfs");
+    assert!(!app.state.busy());
+    assert!(app.picker.is_none());
+}

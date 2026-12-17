@@ -6,7 +6,7 @@ Send a minimal reproducer, version, operating system and impact to the maintaine
 
 ## Trust boundaries
 
-- Run as a regular Linux user. The application invokes fixed executable paths under /usr/bin using argument arrays. Trust the installed DwarFS tools, Bubblewrap, FUSE, desktop session and operating system.
+- Run as a regular Linux user. The file chooser uses the desktop portal. The application invokes fixed executable paths under /usr/bin using argument arrays. Trust the installed DwarFS tools, Bubblewrap, FUSE, desktop session and operating system.
 - Inspection and extraction run in Bubblewrap with isolated namespaces and a read-only image descriptor. Extraction also binds the staging directory and skips special files and devices. A missing sandbox or incompatible executable stops the operation.
 - Mounting uses FUSE outside this sandbox with read-only, nosuid, nodev and noexec options. Only mount trusted images. Integrity checks detect corruption but do not identify the image publisher. Do not execute files or follow untrusted links in extracted data.
 - Archive creation, extraction and report export publish via a no-replace rename on the destination filesystem. Packing rejects symbolic links and untrusted directories in the source path. Use a stable source tree. Concurrent changes to its contents are not prevented. Cancellation cannot undo an operation that has already committed. Closing the window allows one second for worker shutdown. A blocked kernel call can prevent cleanup of temporary files. Do not rely on these checks to protect against malicious processes running as your own user.
