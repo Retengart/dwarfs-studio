@@ -14,6 +14,16 @@ The program links the following upstream components from their original reposito
 
 To obtain the corresponding source of the Rust dependencies, extract the matching source archive and run `cargo vendor --locked vendor` from its root. This downloads dependency sources at the revisions specified by Cargo.lock. The packaged license notices and upstream license terms remain applicable.
 
+## UPX
+
+Both executables are packed with the official unmodified [UPX 5.3.0](https://github.com/upx/upx/releases/tag/v5.3.0) using its [special exception for compressed executables](https://github.com/upx/upx/blob/v5.3.0/LICENSE). See UPX-LICENSE and UPX-COPYING next to the installed notices. The decompressor stub is unmodified.
+
+## DwarFS Universal
+
+The system edition runs separately installed DwarFS programs. The bundled edition contains the extracted, unmodified Linux x86-64 executable payload of [DwarFS Universal 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) by Marcus Holland-Moritz and contributors. It runs as a separate process. Its [license notice](https://github.com/mhx/dwarfs/blob/v0.15.10/LICENSE) identifies MIT and GPL components. Studio's MIT license does not replace those terms.
+
+See DWARFS-LICENSE, GPL-3.0.txt and SOURCE_CODE.txt in the bundled archive. The matching `dwarfs-studio-VERSION-dwarfs-sources.tar.gz` download contains the DwarFS release source, upstream build tree, pinned dependency sources and patches. Retain the accompanying copyright and license notices when redistributing. The Studio source archive contains both editions' build and packaging scripts.
+
 ## External programs
 
-DwarFS Studio invokes [DwarFS](https://github.com/mhx/dwarfs), Bubblewrap, findmnt and fusermount3 as separate system programs. File selection uses XDG Desktop Portal over the session bus. The external tools are installed independently and are not shipped in the application archives. See the [DwarFS licensing information](https://github.com/mhx/dwarfs/blob/v0.15.10/LICENSE) for the licensing of its readers, writers and tools.
+Bubblewrap, findmnt and fusermount3 are separate system programs. File selection uses XDG Desktop Portal over the session bus. Those components are not shipped in the application archives.

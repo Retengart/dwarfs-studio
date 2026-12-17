@@ -10,22 +10,24 @@ DwarFS Studio is built with Rust and [libcosmic](https://github.com/pop-os/libco
 
 ## Getting started
 
-Install the [tools for the operations you need](#requirements). Run the application as a regular user.
+Choose the **system** archive if you already have DwarFS installed. The **bundled** archive embeds DwarFS Universal 0.15.10 and needs no separate DwarFS installation. Both variants run as a regular user and use the same [desktop and sandbox components](#requirements).
 
-**From a Linux x86-64 archive**, [verify the signature](docs/verification.md), extract the archive into a new directory and run `./bin/dwarfs-studio` from the extracted folder.
-
-**From source**, install Rust 1.100.1 or later, Cargo, a C toolchain, pkg-config and the development packages for Wayland and xkbcommon. The [CI workflow](https://github.com/Retengart/dwarfs-studio/blob/main/.github/workflows/ci.yml) lists the build packages for Ubuntu. Cargo fetches dependencies on the first build.
+[Verify your download](docs/verification.md), extract it into a new directory and run `./bin/dwarfs-studio` from that directory. To inspect an existing image, pass its path as the first argument.
 
 ```sh
-cargo build --locked --release
-./target/release/dwarfs-studio
+./bin/dwarfs-studio "/path/to/archive.dwarfs"
 ```
 
-To inspect an existing image, pass its path as the first argument.
+### Build from source
+
+Install Rust 1.100.1 or later, Cargo, mise, a C toolchain, pkg-config and the development packages for Wayland and xkbcommon. The [CI workflow](https://github.com/Retengart/dwarfs-studio/blob/main/.github/workflows/ci.yml) lists the Ubuntu build packages. Follow the [setup instructions](CONTRIBUTING.md) to review and install the pinned tools.
 
 ```sh
-./target/release/dwarfs-studio "/path/to/archive.dwarfs"
+mise run build
+./dist/bin/dwarfs-studio
 ```
+
+For the self-contained DwarFS toolchain use `mise run build:bundled` and start `./dist/bin/dwarfs-studio-bundled`. Both release commands require UPX 5.3.0 and compress with `-9 --no-lzma`. Cargo's intermediate files under target/ are for development only.
 
 ## Working with images
 
@@ -37,7 +39,7 @@ To inspect an existing image, pass its path as the first argument.
 
 ## Requirements
 
-The application looks for command-line tools in `/usr/bin`. The archives do not bundle DwarFS. The tested tool version is **0.15.10**.
+System tools are resolved in `/usr/bin`. The table lists system-build requirements. The bundled build supplies `mkdwarfs`, `dwarfsck`, `dwarfsextract` and `dwarfs` itself. On first use it writes the helper to a private directory under TMPDIR. Use a trusted temporary directory that permits execution, outside the folder you are packing. No download occurs at runtime.
 
 | Operation | Required components |
 | --- | --- |
@@ -46,7 +48,7 @@ The application looks for command-line tools in `/usr/bin`. The archives do not 
 | Inspect, verify and export | Statically linked `dwarfsck` and Bubblewrap |
 | Extract files | Statically linked `dwarfsextract` and Bubblewrap |
 | Mount and unmount | `dwarfs`, `findmnt` and FUSE 3 with `fusermount3` |
-| Read and edit attributes | `pxattr` for reading and a filesystem supporting extended attributes |
+| Read and edit attributes | A Linux filesystem supporting extended attributes |
 | Open file dialogs and save reports | XDG Desktop Portal and a backend implementing FileChooser |
 
 **Desktop integration.** No specific desktop environment is required. File dialogs use your session's XDG portal backend. You can also type paths directly into the form fields. Saving a full report requires the file chooser.

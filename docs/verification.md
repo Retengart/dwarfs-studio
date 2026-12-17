@@ -15,7 +15,14 @@ cosign verify-blob "$file" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Require a successful exit before unpacking. For source code, set `file` to `dwarfs-studio-0.1.0-source.tar.gz` and verify its own bundle. To verify both downloads with checksums, first verify `SHA256SUMS` using the same command with `file=SHA256SUMS`, then run `sha256sum --check SHA256SUMS` in a directory containing both archives.
+Require a successful exit before unpacking. Use the same procedure with each file and its own bundle. Replace VERSION with the tag without the leading v.
+
+- `dwarfs-studio-VERSION-linux-x86_64.tar.gz` uses installed DwarFS tools.
+- `dwarfs-studio-VERSION-linux-x86_64-bundled.tar.gz` embeds Universal.
+- `dwarfs-studio-VERSION-source.tar.gz` contains Studio and its packaging code.
+- `dwarfs-studio-VERSION-dwarfs-sources.tar.gz` contains upstream sources for the bundled edition.
+
+Verify `SHA256SUMS` with its own bundle before running `sha256sum --check SHA256SUMS` in a directory containing all four archives. UPX integrity checks do not authenticate the publisher.
 
 Stop if the identity, issuer, signature or digest does not match. Local archives produced by `mise run package` have no GitHub identity. Their checksums alone do not authenticate the publisher.
 

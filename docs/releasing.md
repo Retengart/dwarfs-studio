@@ -1,18 +1,33 @@
 # Release procedure
 
-## Repository setup
+## Build and verify
 
-Protect main and restrict creation, update and deletion of v* tags to release maintainers. Require review of workflow changes. Enable private security reports. Review MIT attribution and the generated dependency notices before each release. No publishing token or persistent signing key belongs in this repository.
+Protect main and restrict creation, updates and deletion of v* tags to release maintainers. Require review of workflow changes. Never put signing keys or publishing tokens in this repository.
 
-## Prepare
+1. Review the dependency graph, [security model](../SECURITY.md) and [distribution notices](../THIRD_PARTY_NOTICES.md). Use a stable numeric version in Cargo.toml and update Cargo.lock.
+2. Run `mise run check`, `mise run test:bundled` and `mise run coverage`. Commit reviewed changes before packaging.
+3. Run `mise run package` from the checkout. Both linux-x86_64 builds must go through the official pinned UPX with `-9 --no-lzma` and pass `upx -t`. A missing tool or compression failure stops packaging. Raw Cargo artifacts are intermediate files. Never distribute them or recompress a signed file.
+4. Run `mise exec -- .github/scripts/test-package.sh` to validate the archives, rebuild Studio from its source archive and launch both packed executables in Xvfb. Manually check Wayland and mount a trusted image. Verify cancellation, read-only mounting and unmounting.
+5. After review, push a protected vX.Y.Z tag for the approved commit on main. The [release workflow](../.github/workflows/release.yml) prepares a draft. It does not publish automatically.
 
-1. Review the dependency graph, third-party notices, changes to scripts and the [security model](../SECURITY.md).
-2. Update the package version and Cargo.lock. Use a stable numeric version such as 0.1.0. Commit the reviewed version change before packaging. Run `mise run check`, `mise run coverage` and `mise run package`.
-3. Inspect the archives in dist/release/VERSION. Run `mise exec -- betterleaks git . --redact` to check the available history before the first push. The binary archive contains the executable, icon, desktop entry and documentation. Install DwarFS separately. Build the source archive in a clean directory and test Wayland, X11, cancellation, extraction and a read-only mount.
-4. After review, create the matching protected vX.Y.Z tag on the approved commit. Pushing this tag starts the [release workflow](../.github/workflows/release.yml).
+## Release contents
 
-## Automation
+The release comprises four archives, SHA256SUMS and a Sigstore bundle for each of the five files. Only the exact four versioned archive names are accepted by the signing job. It recomputes the checksum list, signs the files with GitHub OIDC, verifies the exact repository, workflow, tag and issuer and attests all four archive digests. The identity and digests can be public. The separate write-enabled job checks the tag again before creating the ten-asset draft.
 
-The build job reuses CI with read-only permissions. It checks that the tagged commit belongs to main, validates the tag against Cargo metadata and uploads unsigned archives and a SHA-256 manifest. The signing job downloads only those outputs, reconstructs the manifest, compares it and signs the three files with keyless Cosign. It verifies each bundle against the exact repository, workflow, tag and GitHub OIDC issuer. GitHub also records a build provenance attestation for the two archive digests. This uses public Sigstore infrastructure. The signing identity and artifact digest may be public.
+Before publishing, [verify the files](verification.md) and put direct download links to **both source archives** next to the bundled download at no additional charge. Keep the matching sources available for every distributed version. Do not move a released tag.
 
-A separate write-enabled job creates a **draft** with six assets. It does not check out project code. Verify all bundles with the [verification guide](verification.md), confirm the tag and commit, and review the release notes before manually publishing. If a check fails, investigate it before retrying. Do not overwrite or move a published tag.
+## DwarFS inputs
+
+The system edition calls installed tools. The bundled edition embeds the unmodified executable produced by the official Universal wrapper's `--extract-wrapped-binary` option. Only the outer Studio executable is packed by our release task. It invokes the embedded payload as a separate process.
+
+The Studio source archive contains the integration, extraction and packaging scripts. The DwarFS sources archive contains the original release source tarball, a snapshot of the tagged upstream repository with the Linux build instructions, static library sources, patches and [the input manifest](../packaging/dwarfs.lock). For 0.15.10 see [build.yml](https://github.com/mhx/dwarfs/blob/v0.15.10/.github/workflows/build.yml), [the container recipe](https://github.com/mhx/dwarfs/blob/v0.15.10/.docker/Dockerfile.alpine_x86_64) and [the Linux build script](https://github.com/mhx/dwarfs/blob/v0.15.10/.docker/build-linux.sh). Use the matching x86-64 Clang static Universal build with LibreSSL. Review upstream scripts before running them in an isolated builder.
+
+When updating Universal, verify the upstream tag, release asset digest and extracted ELF digest. Update packaging/dwarfs.lock, the independent ELF check in build.rs, the CI system-tool bootstrap and notices together. Check the dependencies reported by all four tools against upstream build recipes, licenses and patches. Retest both editions. A checksum proves identity of a file but does not establish that a source set is complete. Confirm rebuildability and licensing of the combined distribution before publishing. See [GPLv3 sections 1, 5 and 6](https://opensource.org/license/gpl-3.0).
+
+The source mirror is large, primarily because it includes Boost. Downloads are cached under the Cargo target directory and checked again on every use. Delete a corrupt cache entry to fetch it again. The helper is never downloaded when Studio runs.
+
+## Third-party scan baseline
+
+Betterleaks v2 scans the Studio source and both binary archives with the normal rules. No finding is accepted in those artifacts. Separately, CI checks every file in the upstream source mirror against the pinned SHA-256 manifest, rejects extra files and scans the mirror with redaction. Its public upstream test fixtures and examples include private test keys, example tokens and generic credential patterns. Betterleaks 2.0.2 reports 1,824 matches, including 39 high-confidence matches, and warns about intentionally malformed nested libarchive test archives.
+
+Only the fingerprint of sorted rule IDs and finding locations is recorded. No matched values or raw reports belong in Git or release assets. Any change to the mirror hashes or scan baseline requires manual review. Do not regenerate the baseline just to make a failing run pass.

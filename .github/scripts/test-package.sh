@@ -10,18 +10,55 @@ trap 'rm -r -- "$stage"' EXIT
 cd "dist/release/$version"
 sha256sum --check SHA256SUMS
 root="dwarfs-studio-$version"
-tar -xzf "$root-source.tar.gz" -C "$stage"
-tar -xzf "$root-linux-x86_64.tar.gz" -C "$stage"
+shipped=("$root-source.tar.gz" "$root-linux-x86_64.tar.gz" "$root-linux-x86_64-bundled.tar.gz")
+# Every Studio-controlled byte is scanned, including the embedded executable.
+betterleaks fs "${shipped[@]}" SHA256SUMS --redact --no-banner --jobs 3
+for file in "${shipped[@]}" "$root-dwarfs-sources.tar.gz"; do
+    tar -xzf "$file" -C "$stage"
+done
 cd "$stage"
-binary="$stage/$root-linux-x86_64"
-cmp "$root/LICENSE" "$binary/share/doc/dwarfs-studio/LICENSE"
-test -s "$binary/share/doc/dwarfs-studio/DEPENDENCY_LICENSES.txt"
-desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
+# Third-party source trees include test keys. Require exact upstream hashes
+# and reject even one extra file, rather than exempting paths in the app.
+vendor="$root-dwarfs-sources"
+cmp "$root/packaging/dwarfs.lock" "$vendor/dwarfs.lock"
+(
+    cd "$vendor"
+    awk '$2 !~ /^dwarfs-universal-/ { print $1 "  " $2 }' dwarfs.lock | sha256sum --quiet --check -
+    # Compare redacted finding locations only after every input hash matches.
+    # Default rules still run on the entire vendor tree. Never upload this report.
+    report="$stage/vendor.json"
+    rc=0
+    betterleaks fs . --jobs 3 --silent --redact --output "$report" || rc=$?
+    [[ $rc == 0 || $rc == 1 ]]
+    jq -e '.scan.state == "complete"' "$report" >/dev/null
+    jq '.scan | {betterleaks_version, num_findings, confidence_counts}' "$report"
+    fingerprint=$(jq -cr '.findings[] | [.rule_id, (.location.path | split("!")[1:]), .location.start_line, .location.start_column]' "$report" | LC_ALL=C sort | sha256sum)
+    if [[ ${fingerprint%% *} != 3b3f42662fc44ae2601cdbef8abbedab38f718b6f635f470c363844dd1d151eb ]]; then
+        echo 'Upstream secret scan changed. Review third-party inputs before release.' >&2
+        exit 1
+    fi
+    diff -u <(awk '$2 !~ /^dwarfs-universal-/ {print $2} END {print "dwarfs.lock"}' dwarfs.lock | sort) \
+        <(find . -mindepth 1 -printf '%P\n' | sort)
+)
 cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen
-unset WAYLAND_DISPLAY
-# Exercise the CPU fallback explicitly, independent of the runner GPU.
+unset WAYLAND_DISPLAY UPX
 export XDG_RUNTIME_DIR="$stage" ICED_BACKEND=tiny-skia
-xvfb-run -a bash -euc '
+for suffix in '' -bundled; do
+    binary="$stage/$root-linux-x86_64$suffix"
+    doc="$binary/share/doc/dwarfs-studio"
+    cmp "$root/LICENSE" "$doc/LICENSE"
+    test -s "$doc/DEPENDENCY_LICENSES.txt"
+    test -s "$doc/UPX-LICENSE"
+    if [[ $suffix == -bundled ]]; then
+        test -s "$doc/GPL-3.0.txt"
+        test -s "$doc/DWARFS-LICENSE"
+        grep -Fq "$vendor.tar.gz" "$doc/SOURCE_CODE.txt"
+    else
+        test ! -e "$doc/DWARFS-LICENSE"
+    fi
+    desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
+    upx -t "$binary/bin/dwarfs-studio"
+    xvfb-run -a bash -euc '
     "$1" &
     pid=$!
     trap "kill $pid 2>/dev/null || true; wait $pid || true" EXIT
@@ -37,3 +74,4 @@ xvfb-run -a bash -euc '
     echo "No visible DwarFS Studio window" >&2
     exit 1
 ' smoke "$binary/bin/dwarfs-studio"
+done
