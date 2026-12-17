@@ -27,6 +27,8 @@ install -Dm644 "$src/assets/dwarfs.svg" "$stage/$bin/share/icons/hicolor/scalabl
 doc="$stage/$bin/share/doc/dwarfs-studio"
 install -Dm644 "$src"/{README,SECURITY,CONTRIBUTING,THIRD_PARTY_NOTICES}.md "$src/LICENSE" -t "$doc"
 cp -R "$src/docs" "$doc/"
+# cargo-about resolves Cargo metadata for all targets, even on a Linux-only build.
+cargo fetch --locked
 # The raw metadata includes absolute paths. Only ship package names, versions and license texts.
 cargo about generate --locked --offline --format json |
     jq -er '

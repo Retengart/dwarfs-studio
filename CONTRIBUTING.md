@@ -14,7 +14,7 @@ mise run test:unit
 mise run check
 ```
 
-The package task runs cargo-about offline to include the runtime dependency licenses. The full suite also needs the static Linux tools from [DwarFS 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) in /usr/bin, Bubblewrap, working unprivileged user namespaces and a temp directory with user xattrs. The `.github/scripts/install-dwarfs.sh` bootstrap script is for disposable GitHub runners. Use your distribution's package manager locally. Never run the test suite as root.
+The package task fetches the locked dependencies for all targets because cargo-about resolves the full Cargo graph. It then generates the Linux runtime notices offline. The full suite also needs the static Linux tools from [DwarFS 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) in /usr/bin, Bubblewrap, working unprivileged user namespaces and a temp directory with user xattrs. The `.github/scripts/install-dwarfs.sh` bootstrap script is for disposable GitHub runners. Use your distribution's package manager locally. Never run the test suite as root.
 
 | Command | Purpose |
 | --- | --- |
