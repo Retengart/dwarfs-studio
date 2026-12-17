@@ -2,7 +2,7 @@
 
 ## Repository setup
 
-Protect main and restrict creation, update and deletion of v* tags to release maintainers. Require review of workflow changes. Enable private security reports. Decide the project license and distribution notices before the first public release. No publishing token or persistent signing key belongs in this repository.
+Protect main and restrict creation, update and deletion of v* tags to release maintainers. Require review of workflow changes. Enable private security reports. Review MIT attribution and the generated dependency notices before each release. No publishing token or persistent signing key belongs in this repository.
 
 ## Prepare
 
@@ -13,6 +13,6 @@ Protect main and restrict creation, update and deletion of v* tags to release ma
 
 ## Automation
 
-The build job reuses CI with read-only permissions. It checks that the tagged commit belongs to main, validates the tag against Cargo metadata and uploads unsigned archives and a SHA-256 manifest. The signing job downloads only those outputs, reconstructs the manifest, compares it and signs the three files with keyless Cosign. It verifies each bundle against the exact repository, workflow, tag and GitHub OIDC issuer. This uses public Sigstore infrastructure. The signing identity and artifact digest may be public.
+The build job reuses CI with read-only permissions. It checks that the tagged commit belongs to main, validates the tag against Cargo metadata and uploads unsigned archives and a SHA-256 manifest. The signing job downloads only those outputs, reconstructs the manifest, compares it and signs the three files with keyless Cosign. It verifies each bundle against the exact repository, workflow, tag and GitHub OIDC issuer. GitHub also records a build provenance attestation for the two archive digests. This uses public Sigstore infrastructure. The signing identity and artifact digest may be public.
 
 A separate write-enabled job creates a **draft** with six assets. It does not check out project code. Verify all bundles with the [verification guide](verification.md), confirm the tag and commit, and review the release notes before manually publishing. If a check fails, investigate it before retrying. Do not overwrite or move a published tag.

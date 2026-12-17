@@ -20,3 +20,13 @@ Require a successful exit before unpacking. For source code, set `file` to `dwar
 Stop if the identity, issuer, signature or digest does not match. Local archives produced by `mise run package` have no GitHub identity. Their checksums alone do not authenticate the publisher.
 
 [Sigstore verification reference](https://docs.sigstore.dev/cosign/verifying/verify/)
+
+## Verify build provenance
+
+For a release built by GitHub Actions, verify the archive digest against the GitHub attestation in addition to the signature. Use the same trusted tag, repository and archive selected above.
+
+```bash
+gh attestation verify "$file" --repo "$REPO" \
+  --signer-workflow "$REPO/.github/workflows/release.yml" \
+  --source-ref "refs/tags/$tag" --deny-self-hosted-runners
+```
