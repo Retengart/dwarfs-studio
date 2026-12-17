@@ -1,0 +1,50 @@
+# Development
+
+DwarFS Studio is one Linux binary crate. The build has no dependencies on adjacent checkouts. Cargo.lock fixes the dependency graph, and mise.lock records Linux x86-64 tool downloads and checksums. The CI compiler version comes from `package.rust-version`.
+
+## Local setup
+
+Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.9, a C compiler and the system packages in the [CI workflow](.github/workflows/ci.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
+
+```sh
+rustup component add clippy rustfmt llvm-tools-preview
+mise trust mise.toml
+mise install --locked
+mise run test:unit
+mise run check
+```
+
+The full suite also needs the static Linux tools from [DwarFS 0.15.10](https://github.com/mhx/dwarfs/releases/tag/v0.15.10) in /usr/bin, Bubblewrap, working unprivileged user namespaces and a temp directory with user xattrs. The `.github/scripts/install-dwarfs.sh` bootstrap script is for disposable GitHub runners. Use your distribution's package manager locally. Never run the test suite as root.
+
+| Command | Purpose |
+| --- | --- |
+| `mise run dev` | Start the debug build |
+| `mise run build` | Build the locked release binary |
+| `mise run fmt` | Format the Rust sources |
+| `mise run secrets` | Scan tracked and non-ignored files with Betterleaks v2, with redaction and no provider validation |
+| `mise run lint` | Check formatting, compilation, Clippy, dependency usage, desktop entry, shell scripts and workflows |
+| `mise run test` | Run every test with Nextest |
+| `mise run test:unit` | Run without the DwarFS integration group |
+| `mise run test:integration` | Run the installed-tool tests only |
+| `mise run test:i18n` | Check the Fluent catalogs and formatting |
+| `mise run audit` | Check advisories, dependency bans, licenses and allowed sources |
+| `mise run check` | Scan for secrets, lint, run all tests and audit dependencies |
+| `mise run coverage` | Write coverage.lcov using llvm-tools, excluding generated keys and test-only modules |
+| `mise run package` | Build archives under dist/release/VERSION |
+
+Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. The archives take their sources and documentation from HEAD and exclude untracked files. Use `mise run build` for work in progress or an unpacked source archive. The CI Nextest profile saves JUnit under target/nextest/ci. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
+
+## Code map
+
+- `src/main.rs` starts the app. `src/ui.rs` maps COSMIC events to state changes. View and label code lives in `src/ui/`.
+- `src/state.rs` owns the form and one background job. Keep blocking I/O off the UI thread. A job has a cancellation flag, a latest-progress slot and a completion channel.
+- `src/operations.rs` constructs typed commands. `operations/process.rs` manages child processes and bounded output. `operations/paths.rs` checks destinations and publishes results atomically.
+- `build.rs` generates keys from English Fluent messages. `src/locale.rs` formats messages. See [translation guidance](docs/translations.md).
+
+## Before submitting
+
+Keep only original, unedited screenshots of the English UI in the repository. Verify German and Russian locally without committing additional images.
+
+Include a test that would fail without the change. Run `mise run check` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 760 × 490 and 1030 × 710. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
+
+CI runs on pull requests, pushes to main, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).

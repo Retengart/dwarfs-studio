@@ -1,0 +1,82 @@
+min_version = "2026.10.0"
+
+[tools]
+betterleaks = "2.0.2"
+jq = "1.8.2"
+cargo-nextest = "0.9.154"
+cargo-deny = "0.22.3"
+"github:bnjbvr/cargo-machete" = "0.10.1"
+"github:taiki-e/cargo-llvm-cov" = "0.9.4"
+actionlint = "1.7.12"
+shellcheck = "0.12.0"
+
+[tasks.dev]
+run = "cargo run --locked"
+
+[tasks.build]
+run = "cargo build --locked --release"
+
+[tasks.fmt]
+run = "cargo fmt --all"
+
+[tasks.lint]
+run = [
+  "cargo fmt --all --check",
+  {task = "check:rust"},
+  "cargo clippy --locked --all-targets --release --no-deps -- -D warnings",
+  "cargo machete",
+  "desktop-file-validate assets/io.github.Retengart.DwarfsStudio.desktop",
+  "shellcheck scripts/*.sh .github/scripts/*.sh",
+  "actionlint .github/workflows/*.yml",
+]
+
+[tasks.test]
+run = "cargo nextest run --locked --release"
+
+[tasks."test:i18n"]
+run = "cargo nextest run --locked --release locale::"
+
+[tasks."test:unit"]
+run = "cargo nextest run --locked --release -E 'not test(/::integration::/)'"
+
+[tasks."test:integration"]
+run = "cargo nextest run --locked --release -E 'test(/::integration::/)'"
+
+[tasks.audit]
+run = "cargo deny --locked check --hide-inclusion-graph"
+
+[tasks.coverage]
+env = { CARGO_PROFILE_TEST_DEBUG = "0" }
+run = "cargo llvm-cov nextest --locked --ignore-filename-regex '/(keys|integration|tests)\\.rs$' --lcov --output-path coverage.lcov"
+
+[tasks.check]
+description = "Scan for secrets, lint, test and audit the locked dependency graph"
+run = [{ task = "secrets" }, { task = "lint" }, { task = "test" }, { task = "audit" }]
+
+[tasks.package]
+run = [{task = "build"}, "scripts/package.sh"]
+
+[tasks."check:rust"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo check --locked --all-targets --release --message-format=json |
+    jq -r 'select(.reason == "compiler-message") | .message.rendered // .message.message'
+'''
+
+[tasks.secrets]
+description = "Scan tracked and non-ignored project files with Betterleaks v2"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+unset BETTERLEAKS_VALIDATE BETTERLEAKS_ANALYZE
+if [[ $(git rev-parse --show-toplevel 2>/dev/null || true) == "$PWD" ]]; then
+    git ls-files --cached --others --exclude-standard -z |
+        while IFS= read -r -d "" path; do
+            if [[ -e "$path" || -L "$path" ]]; then printf "%s\0" "$path"; fi
+        done
+else
+    find . -mindepth 1 -maxdepth 1 ! -name target ! -name dist ! -name .git -print0
+fi |
+    xargs -0 -r betterleaks fs --redact --no-banner --no-color --jobs 3 --
+'''

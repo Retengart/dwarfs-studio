@@ -1,0 +1,7 @@
+/target
+/dist
+
+/.env
+/.env.local
+/mise.local.toml
+/coverage.lcov

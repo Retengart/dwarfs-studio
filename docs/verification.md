@@ -1,0 +1,22 @@
+# Verify a release
+
+Use Cosign 3.x from a trusted source. Determine the repository owner, repository name and tag independently of the download. The example uses v0.1.0 to illustrate the naming convention. It does not imply a release exists.
+
+Download the archive and the adjacent file ending in `.sigstore.json`. Run the following in Bash from the download directory.
+
+```bash
+set -euo pipefail
+REPO=Retengart/dwarfs-studio
+tag=v0.1.0
+file="dwarfs-studio-${tag#v}-linux-x86_64.tar.gz"
+cosign verify-blob "$file" \
+  --bundle "$file.sigstore.json" \
+  --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Require a successful exit before unpacking. For source code, set `file` to `dwarfs-studio-0.1.0-source.tar.gz` and verify its own bundle. To verify both downloads with checksums, first verify `SHA256SUMS` using the same command with `file=SHA256SUMS`, then run `sha256sum --check SHA256SUMS` in a directory containing both archives.
+
+Stop if the identity, issuer, signature or digest does not match. Local archives produced by `mise run package` have no GitHub identity. Their checksums alone do not authenticate the publisher.
+
+[Sigstore verification reference](https://docs.sigstore.dev/cosign/verifying/verify/)

@@ -1,0 +1,120 @@
+use crate::locale::Key;
+use crate::locale::Language;
+use crate::operations::Inspect;
+use crate::state::{Action, Field, Page, Status};
+
+pub static NAMES: std::sync::LazyLock<[&str; 3]> =
+    std::sync::LazyLock::new(|| Language::ALL.map(|l| l.text(Key::LanguageName)));
+
+pub fn system_language() -> Language {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    language_for_locale(&locale)
+}
+
+fn language_for_locale(locale: &str) -> Language {
+    match locale
+        .split(['_', '-', '.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "de" => Language::German,
+        "ru" => Language::Russian,
+        _ => Language::English,
+    }
+}
+
+pub trait Label {
+    fn label_in(self, l: Language) -> &'static str;
+}
+impl Label for Page {
+    fn label_in(self, l: Language) -> &'static str {
+        match self {
+            Self::Pack => l.text(Key::NavCreate),
+            Self::Inspect => l.text(Key::NavInspect),
+            Self::Extract => l.text(Key::NavExtract),
+            Self::Mount => l.text(Key::NavMount),
+            Self::Attributes => l.text(Key::NavAttributes),
+        }
+    }
+}
+pub fn heading(p: Page, l: Language) -> &'static str {
+    match p {
+        Page::Pack => l.text(Key::TitleCreate),
+        Page::Inspect => l.text(Key::TitleInspect),
+        Page::Extract => l.text(Key::TitleExtract),
+        Page::Mount => l.text(Key::TitleMount),
+        Page::Attributes => l.text(Key::TitleAttributes),
+    }
+}
+pub fn hint(p: Page, l: Language) -> &'static str {
+    match p {
+        Page::Pack => l.text(Key::HintCreate),
+        Page::Inspect => l.text(Key::HintInspect),
+        Page::Extract => l.text(Key::HintExtract),
+        Page::Mount => l.text(Key::HintMount),
+        Page::Attributes => l.text(Key::HintAttributes),
+    }
+}
+impl Label for Field {
+    fn label_in(self, l: Language) -> &'static str {
+        l.text(match self {
+            Self::Source => Key::FieldSource,
+            Self::Archive => Key::FieldArchive,
+            Self::Level => Key::FieldLevel,
+            Self::Image => Key::FieldImage,
+            Self::Destination => Key::FieldDestination,
+            Self::Pattern => Key::FieldPattern,
+            Self::Mountpoint => Key::FieldMountpoint,
+            Self::LocalPath => Key::FieldLocalPath,
+            Self::Attribute => Key::FieldAttribute,
+        })
+    }
+}
+impl Label for Action {
+    fn label_in(self, l: Language) -> &'static str {
+        l.text(match self {
+            Self::Pack => Key::ActionPack,
+            Self::Inspect(Inspect::Summary) => Key::ActionInfo,
+            Self::Inspect(Inspect::List) => Key::ActionList,
+            Self::Inspect(Inspect::Json) => return "JSON",
+            Self::Inspect(Inspect::Sha256) => return "SHA-256",
+            Self::Inspect(Inspect::Verify) => Key::ActionVerify,
+            Self::Extract => Key::ActionExtract,
+            Self::Mount => Key::ActionMount,
+            Self::Unmount => Key::ActionUnmount,
+            Self::ListAttributes => Key::ActionListAttributes,
+            Self::ReadAttribute => Key::ActionReadAttribute,
+        })
+    }
+}
+impl Label for Status {
+    fn label_in(self, l: Language) -> &'static str {
+        match self {
+            Self::Ready => l.text(Key::StatusReady),
+            Self::Running(label) => l.text(label),
+            Self::Cancelling => l.text(Key::StatusCancelling),
+            Self::Cancelled => l.text(Key::StatusCancelled),
+            Self::Done => l.text(Key::StatusDone),
+            Self::Failed => l.text(Key::StatusFailed),
+        }
+    }
+}
+
+#[test]
+fn regional_locales_and_posix_fallback() {
+    for (locale, expected) in [
+        ("de_AT.UTF-8", Language::German),
+        ("RU-ru", Language::Russian),
+        ("ru@cyrillic", Language::Russian),
+        ("C", Language::English),
+        ("fr_FR", Language::English),
+    ] {
+        assert_eq!(language_for_locale(locale), expected);
+    }
+}
