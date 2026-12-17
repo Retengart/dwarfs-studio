@@ -47,4 +47,4 @@ Keep only original, unedited screenshots of the English UI in the repository. Ve
 
 Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool and Mesa, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 760 × 490 and 1030 × 710. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
-CI runs on pull requests, pushes to main, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
+CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).

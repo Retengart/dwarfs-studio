@@ -17,3 +17,24 @@ for exe in dwarfs dwarfsck dwarfsextract mkdwarfs pxattr; do
         sudo install -m755 "$name/bin/$exe" "/usr/bin/$exe"
     fi
 done
+
+# Ubuntu 24.04 may restrict user namespaces for unprofiled executables.
+# Probe the actual sandbox before building Rust. Never change host-wide sysctls.
+probe_sandbox() {
+    /usr/bin/bwrap --unshare-all --die-with-parent --new-session \
+        --ro-bind /usr/bin/dwarfsck /tool -- /tool --help >/dev/null
+}
+if ! probe_sandbox 2>probe.log; then
+    cat probe.log >&2
+    [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_ACTIONS:-} == true ]]
+    [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]
+    cat > bwrap.profile <<'PROFILE'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+}
+PROFILE
+    sudo apparmor_parser -r "$dir/bwrap.profile"
+    probe_sandbox
+fi
