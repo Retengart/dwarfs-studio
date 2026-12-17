@@ -19,11 +19,21 @@ test -s "$binary/share/doc/dwarfs-studio/DEPENDENCY_LICENSES.txt"
 desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
 cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen
 unset WAYLAND_DISPLAY
-export XDG_RUNTIME_DIR="$stage" LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=gl
+# Exercise the CPU fallback explicitly, independent of the runner GPU.
+export XDG_RUNTIME_DIR="$stage" ICED_BACKEND=tiny-skia
 xvfb-run -a bash -euc '
     "$1" &
     pid=$!
     trap "kill $pid 2>/dev/null || true; wait $pid || true" EXIT
-    timeout 45 xdotool search --sync --onlyvisible --all --pid "$pid" --class "^dwarfs-studio$"
-    kill -0 "$pid"
+    for ((attempt=0;attempt<100;attempt++)); do
+        kill -0 "$pid"
+        if xdotool search --onlyvisible --all --pid "$pid" --class "^dwarfs-studio$"; then
+            sleep 0.5
+            kill -0 "$pid"
+            exit 0
+        fi
+        sleep 0.2
+    done
+    echo "No visible DwarFS Studio window" >&2
+    exit 1
 ' smoke "$binary/bin/dwarfs-studio"

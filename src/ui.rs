@@ -270,6 +270,9 @@ impl cosmic::Application for App {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     app::run::<App>(
         app::Settings::default()
+            // On X11 a transparent surface uses depth 32. The software fallback
+            // needs a 24-bit visual, including on headless X servers.
+            .transparent(std::env::var_os("WAYLAND_DISPLAY").is_some())
             .default_icon_theme("Adwaita")
             .theme(palette(
                 cosmic::theme::system_preference().theme_type.is_dark(),
