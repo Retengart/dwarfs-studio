@@ -10,10 +10,12 @@ use crate::locale::{Key, PathKey};
 use crate::locale::{message, with_path};
 use paths::{destination, existing, publish, resolve, staging, trusted_directory, trusted_owner};
 use process::{Capture, checked, log_preview, read_command, tool};
-use rustix::fs::{Mode, OFlags, open};
+use rustix::fs::{Mode, OFlags, XattrFlags, fremovexattr, fsetxattr, open};
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
+    io::Write,
+    ops::ControlFlow,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -76,6 +78,7 @@ pub(crate) enum Inspect {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
+    pub(crate) partial: bool,
     pub(crate) output: String,
     pub(crate) image: Option<PathBuf>,
 }
@@ -130,6 +133,9 @@ impl Operation {
                 output,
                 level,
             } => {
+                // Refuse shared or replaceable components before resolving the input.
+                let source = std::path::absolute(source).map_err(|e| e.to_string())?;
+                trusted_directory(&source, false)?;
                 let source = existing(&source, true)?;
                 let output = destination(&output)?;
                 if output.starts_with(&source) {
@@ -153,6 +159,9 @@ impl Operation {
             }
             Self::Inspect { image, mode } => {
                 let cmd = inspect_command(&image, mode)?;
+                if matches!(mode, Inspect::List) {
+                    return list_preview(cmd, stop);
+                }
                 let log = checked(cmd, stop, false, on_update)?;
                 if log.is_empty() {
                     match mode {
@@ -255,15 +264,27 @@ impl Operation {
                 if !(meta.is_dir() || meta.is_file()) || !trusted_owner(&meta) {
                     return Err(message(Key::OwnFile).into());
                 }
-                let mut cmd = tool(PXATTR);
-                cmd.arg("--path").arg(path);
-                if let Some(value) = value {
-                    cmd.arg(format!("--set={name}"))
-                        .arg(format!("--value={value}"));
-                } else {
-                    cmd.arg(format!("--remove={name}"));
+                // Keep values out of the system-wide process argument list. Pin the
+                // checked inode so a late path change cannot redirect an edit.
+                let fd = open(
+                    &path,
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|e| e.to_string())?;
+                let file = fs::File::from(fd);
+                let actual = file.metadata().map_err(|e| e.to_string())?;
+                if (meta.dev(), meta.ino()) != (actual.dev(), actual.ino())
+                    || !trusted_owner(&actual)
+                {
+                    return Err(message(Key::OwnFile).into());
                 }
-                checked(cmd, stop, false, on_update)?;
+                if let Some(value) = value {
+                    fsetxattr(&file, name.as_str(), value.as_bytes(), XattrFlags::empty())
+                } else {
+                    fremovexattr(&file, name.as_str())
+                }
+                .map_err(|e| e.to_string())?;
                 message(Key::Updated).into()
             }
             Self::Attributes { path, name } => {
@@ -287,6 +308,7 @@ impl Operation {
             }
         };
         Ok(Report {
+            partial: false,
             output,
             image: published_image,
         })
@@ -360,6 +382,40 @@ fn inspect_command(image: &Path, mode: Inspect) -> Result<Command> {
     Ok(cmd)
 }
 
+fn list_preview(cmd: Command, stop: &AtomicBool) -> Result<Report> {
+    let mut bytes = Vec::new();
+    let partial = process::stream_report(cmd, stop, |chunk| {
+        let keep = chunk.len().min(process::LIMIT - bytes.len());
+        bytes.extend_from_slice(&chunk[..keep]);
+        Ok(if keep < chunk.len() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?
+    .is_break();
+    let output = if bytes.is_empty() {
+        message(Key::EmptyImage).to_owned()
+    } else {
+        log_preview(&bytes, partial, false)
+    };
+    Ok(Report {
+        partial,
+        output,
+        image: None,
+    })
+}
+
+fn write_report(cmd: Command, stop: &AtomicBool, writer: &mut impl Write) -> Result<()> {
+    let _ = process::stream_report(cmd, stop, |chunk| {
+        writer.write_all(chunk)?;
+        Ok(ControlFlow::Continue(()))
+    })?;
+    writer
+        .flush()
+        .map_err(|e| format!("{}: {e}", message(Key::WriteReport)))
+}
+
 pub(crate) fn export(image: &Path, kind: Export, path: &Path, stop: &AtomicBool) -> Result<Report> {
     let output = destination(path)?;
     let stage = staging(&output)?;
@@ -369,18 +425,21 @@ pub(crate) fn export(image: &Path, kind: Export, path: &Path, stop: &AtomicBool)
         Export::Json => Inspect::Json,
         Export::Sha256 => Inspect::Sha256,
     };
-    let mut cmd = inspect_command(image, mode)?;
-    let report = fs::File::create_new(&file).map_err(|e| e.to_string())?;
-    cmd.stdout(report);
-    let (status, bytes, truncated) = read_command(cmd, stop, Capture::Errors, false, |_, _| {})?;
-    if !status.success() {
-        return Err(format!(
-            "dwarfsck ({status})\n{}",
-            log_preview(&bytes, truncated, false)
-        ));
-    }
+    let cmd = inspect_command(image, mode)?;
+    let mut report = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&file)
+        .map_err(|e| e.to_string())?;
+    write_report(cmd, stop, &mut report)?;
+    report
+        .sync_all()
+        .map_err(|e| format!("{}: {e}", message(Key::WriteReport)))?;
+    drop(report);
     publish(&file, &output, stop)?;
     Ok(Report {
+        partial: false,
         image: None,
         output: with_path(PathKey::Exported, &output),
     })

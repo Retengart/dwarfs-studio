@@ -75,3 +75,51 @@ fn cancellation_before_publication_never_exposes_partial_output() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn report_write_error_is_not_hidden_by_successful_child_exit() {
+    let mut cmd = tool("/usr/bin/printf");
+    cmd.arg("valid report");
+    let mut full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let err = write_report(cmd, &AtomicBool::new(false), &mut full).unwrap_err();
+    assert!(err.contains(message(Key::WriteReport)), "{err}");
+}
+
+#[test]
+fn preview_stops_at_the_limit_without_waiting_for_more_output() {
+    let mut cmd = tool("/usr/bin/yes");
+    cmd.arg("item");
+    let report = list_preview(cmd, &AtomicBool::new(false)).unwrap();
+    assert!(report.partial);
+    assert!(report.output.ends_with(message(Key::TruncatedHead)));
+    assert!(report.output.len() <= process::LIMIT + message(Key::TruncatedHead).len() + 2);
+}
+
+#[test]
+fn stderr_is_drained_but_never_mixed_into_an_export() {
+    let mut cmd = tool("/usr/bin/sh");
+    cmd.args(["-c", "/usr/bin/head -c 262144 /dev/zero >&2; printf report"]);
+    let mut output = Vec::new();
+    write_report(cmd, &AtomicBool::new(false), &mut output).unwrap();
+    assert_eq!(output, b"report");
+}
+
+#[test]
+fn cancelled_export_does_not_wait_for_a_silent_process() {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut cmd = tool("/usr/bin/sleep");
+        cmd.arg("10");
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        let err = write_report(cmd, &stop, &mut Vec::new()).unwrap_err();
+        assert_eq!(err, message(Key::Cancelled));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    });
+}

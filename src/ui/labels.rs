@@ -100,6 +100,7 @@ impl Label for Status {
             Self::Running(label) => l.text(label),
             Self::Cancelling => l.text(Key::StatusCancelling),
             Self::Cancelled => l.text(Key::StatusCancelled),
+            Self::Partial => l.text(Key::StatusPartial),
             Self::Done => l.text(Key::StatusDone),
             Self::Failed => l.text(Key::StatusFailed),
         }

@@ -142,3 +142,6 @@ matching-lines = { $count ->
     [one] { $count } matching line
    *[other] { $count } matching lines
 }
+
+write-report = Writing report failed
+status-partial = Partial preview

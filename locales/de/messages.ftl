@@ -141,3 +141,6 @@ matching-lines = { $count ->
     [one] { $count } passende Zeile
    *[other] { $count } passende Zeilen
 }
+
+write-report = Bericht konnte nicht geschrieben werden
+status-partial = Teilansicht

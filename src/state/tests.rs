@@ -45,6 +45,7 @@ fn only_successful_publication_replaces_the_selected_image() {
     assert_eq!(state.field(Field::Image), "original.dwarfs");
     state.start(Key::RunningPack, true, |_, _| {
         Ok(Finished::Report(Report {
+            partial: false,
             image: Some("new.dwarfs".into()),
             output: "done".into(),
         }))
@@ -67,4 +68,21 @@ fn worker_uses_the_language_at_launch_even_after_the_user_switches_language() {
     wait(&mut state);
     assert_eq!(state.status, Status::Failed);
     assert_eq!(state.output, Language::German.text(Key::EmptyImage));
+}
+
+#[test]
+fn shutdown_does_not_wait_forever_for_uninterruptible_io() {
+    let mut state = State::new(None);
+    let (release, gate) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    state.start(Key::RunningInspect, true, move |stop, _| {
+        let _ = gate.recv_timeout(Duration::from_secs(5));
+        tx.send(stop.load(Ordering::Relaxed)).unwrap();
+        Ok(Finished::Dismissed)
+    });
+    let start = Instant::now();
+    drop(state);
+    let _ = release.send(());
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
 }

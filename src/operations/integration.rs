@@ -48,19 +48,18 @@ fn installed_tools_round_trip_an_image_without_overwriting_data() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn report_is_complete_even_when_preview_is_bounded()
--> std::result::Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    let source = root.path().join("input");
+fn report_fixture(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
+    let source = root.join("input");
     fs::create_dir(&source)?;
     for n in 0..400 {
         fs::write(
-            source.join(format!("document-{n}.txt")),
+            source.join(format!(
+                "document-with-a-name-long-enough-to-exceed-the-preview-budget-{n}.txt"
+            )),
             format!("document {n}"),
         )?;
     }
-    let image = root.path().join("test.dwarfs");
+    let image = root.join("test.dwarfs");
     let stop = AtomicBool::new(false);
     Operation::Pack {
         source,
@@ -68,6 +67,25 @@ fn report_is_complete_even_when_preview_is_bounded()
         level: 0,
     }
     .run(&stop, &mut |_| {})?;
+    Ok(image)
+}
+
+#[test]
+fn report_is_complete_even_when_preview_is_bounded()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let image = report_fixture(root.path())?;
+    let stop = AtomicBool::new(false);
+    let preview = Operation::Inspect {
+        image: image.clone(),
+        mode: Inspect::List,
+    }
+    .run(&stop, &mut |_| {})?;
+    assert!(preview.output.contains("document-"));
+    assert!(preview.partial);
+    let listing = root.path().join("all-files.txt");
+    export(&image, Export::Files, &listing, &stop)?;
+    assert_eq!(fs::read_to_string(listing)?.lines().count(), 400);
     let path = root.path().join("checksums.txt");
     export(&image, Export::Sha256, &path, &stop)?;
     let text = fs::read_to_string(&path)?;
@@ -112,5 +130,93 @@ fn attribute_edits_reject_symlinks_and_non_user_namespaces()
     .run(&AtomicBool::new(false), &mut |_| {})?;
     assert_eq!(get.output, "test");
     edit(file, "user.comment", None)?;
+    Ok(())
+}
+
+#[test]
+fn shared_source_parent_is_rejected_before_packing()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let shared = root.path().join("shared");
+    let source = shared.join("source");
+    fs::create_dir_all(&source)?;
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777))?;
+    fs::write(source.join("test"), "test")?;
+    let output = root.path().join("result.dwarfs");
+    let result = Operation::Pack {
+        source,
+        output: output.clone(),
+        level: 0,
+    }
+    .run(&AtomicBool::new(false), &mut |_| {});
+    assert!(
+        result.is_err() && !output.exists(),
+        "a replaceable source must never be published"
+    );
+    Ok(())
+}
+
+#[test]
+fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // Limit only the re-executed test process. Ignoring SIGXFSZ makes write(2)
+    // return EFBIG so we can exercise the real publication path without filling a disk.
+    const CASE: &str = "DWARFS_STUDIO_LIMITED_EXPORT_TEST";
+    const FORMATS: [(Export, &str); 3] = [
+        (Export::Files, "list"),
+        (Export::Json, "metadata"),
+        (Export::Sha256, "checksums"),
+    ];
+    if let Some(dir) = std::env::var_os(CASE) {
+        let dir = PathBuf::from(dir);
+        for (kind, name) in FORMATS {
+            let path = dir.join(name);
+            let error = export(
+                &dir.join("test.dwarfs"),
+                kind,
+                &path,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+            assert!(error.contains(message(Key::WriteReport)), "{error}");
+            assert!(!path.exists());
+        }
+        fs::File::create_new(dir.join("checked"))?;
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let image = report_fixture(dir.path())?;
+    for (kind, name) in FORMATS {
+        let full = dir.path().join(format!("{name}.full"));
+        export(&image, kind, &full, &AtomicBool::new(false))?;
+        assert!(fs::metadata(full)?.len() > 1024);
+    }
+    let status = Command::new("/usr/bin/bash")
+        .args([
+            "-c",
+            r#"set -e; trap '' XFSZ; ulimit -f 1; exec "$@" "#,
+            "limited-report",
+        ])
+        .arg(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "operations::integration::export_does_not_publish_a_short_write",
+        ])
+        .env(CASE, dir.path())
+        .status()?;
+    assert!(status.success());
+    assert!(
+        dir.path().join("checked").exists(),
+        "child test did not run"
+    );
+    for entry in fs::read_dir(dir.path())? {
+        assert!(
+            !entry?
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dwarfs-gui-")
+        );
+    }
     Ok(())
 }

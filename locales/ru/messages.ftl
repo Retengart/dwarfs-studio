@@ -143,3 +143,6 @@ matching-lines = { $count ->
     [many] { $count } строк
    *[other] { $count } строки
 }
+
+write-report = Не удалось записать отчёт
+status-partial = Частичный список

@@ -225,12 +225,17 @@ impl App {
             return Cow::Borrowed(log);
         }
         let needle = self.filter.to_lowercase();
-        Cow::Owned(
-            log.lines()
-                .filter(|line| line.to_lowercase().contains(&needle))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+        let mut matches = String::new();
+        for line in log
+            .lines()
+            .filter(|line| line.to_lowercase().contains(&needle))
+        {
+            if !matches.is_empty() {
+                matches.push('\n');
+            }
+            matches.push_str(line);
+        }
+        Cow::Owned(matches)
     }
     fn results(&self) -> Element<'_, Msg> {
         let s = &self.state;

@@ -116,7 +116,6 @@ pub(super) fn log_preview(bytes: &[u8], truncated: bool, recent: bool) -> String
 pub(super) enum Capture {
     Merged,
     Output,
-    Errors,
 }
 
 pub(super) fn read_command(
@@ -137,7 +136,6 @@ pub(super) fn read_command(
             .stderr(writer.try_clone().map_err(|e| e.to_string())?)
             .stdout(writer),
         Capture::Output => cmd.stdout(writer).stderr(Stdio::null()),
-        Capture::Errors => cmd.stderr(writer),
     };
     let mut child = RunningChild(
         cmd.spawn()
@@ -192,4 +190,89 @@ pub(super) fn read_command(
         }
     };
     Ok((status, bytes, truncated))
+}
+
+/// Only report commands use separate stdout and stderr. Drain both concurrently:
+/// a full diagnostic pipe must never prevent the next output write.
+pub(super) fn stream_report(
+    mut cmd: Command,
+    stop: &AtomicBool,
+    mut consume: impl FnMut(&[u8]) -> io::Result<std::ops::ControlFlow<()>>,
+) -> Result<std::ops::ControlFlow<()>> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::{
+        ops::ControlFlow,
+        os::fd::{AsFd, AsRawFd},
+    };
+
+    if stop.load(Ordering::Relaxed) {
+        return Err(message(Key::Cancelled).into());
+    }
+    let (stdout, out) = io::pipe().map_err(|e| e.to_string())?;
+    let (stderr, err) = io::pipe().map_err(|e| e.to_string())?;
+    cmd.stdout(out).stderr(err);
+    let mut child = RunningChild(
+        cmd.spawn()
+            .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?,
+    );
+    drop(cmd);
+
+    let mut fds = vec![
+        PollFd::new(&stdout, PollFlags::IN),
+        PollFd::new(&stderr, PollFlags::IN),
+    ];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 35_000_000,
+    };
+    let mut buf = [0; 8192];
+    let mut diagnostics = Vec::new();
+    let mut truncated = false;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(message(Key::Cancelled).into());
+        }
+        if fds.is_empty()
+            && let Some(status) = child.0.try_wait().map_err(|e| e.to_string())?
+        {
+            if status.success() {
+                return Ok(ControlFlow::Continue(()));
+            }
+            return Err(format!(
+                "dwarfsck ({status})\n{}",
+                log_preview(&diagnostics, truncated, false)
+            ));
+        }
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        for i in (0..fds.len()).rev() {
+            if fds[i].revents().is_empty() {
+                continue;
+            }
+            let n = match rustix::io::read(&fds[i], &mut buf[..]) {
+                Ok(0) => {
+                    fds.swap_remove(i);
+                    continue;
+                }
+                Ok(n) => n,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(format!("{}: {e}", message(Key::Reading))),
+            };
+            if fds[i].as_fd().as_raw_fd() == stdout.as_raw_fd() {
+                if consume(&buf[..n])
+                    .map_err(|e| format!("{}: {e}", message(Key::WriteReport)))?
+                    .is_break()
+                {
+                    return Ok(ControlFlow::Break(()));
+                }
+            } else {
+                let keep = n.min(LIMIT - diagnostics.len());
+                diagnostics.extend_from_slice(&buf[..keep]);
+                truncated |= keep < n;
+            }
+        }
+    }
 }

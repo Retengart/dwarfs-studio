@@ -112,6 +112,7 @@ pub enum Status {
     Running(Key),
     Cancelling,
     Done,
+    Partial,
     Cancelled,
     Failed,
 }
@@ -267,7 +268,11 @@ impl State {
                     *self.field_mut(Field::Image) = path;
                 }
                 self.output = report.output;
-                self.status = Status::Done;
+                self.status = if report.partial {
+                    Status::Partial
+                } else {
+                    Status::Done
+                };
             }
             Ok(Finished::Picked(field, Some(path))) => {
                 *self.field_mut(field) = path;
@@ -395,7 +400,19 @@ impl Drop for Job {
         if self.cancellable {
             self.stop.store(true, Ordering::Relaxed);
         }
+        // A filesystem or FUSE operation can stall in the kernel. A timed-out
+        // worker must never hold up window teardown indefinitely.
+        if matches!(
+            self.finished
+                .recv_timeout(std::time::Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            self.stop.store(true, Ordering::Relaxed);
+            eprintln!("DwarFS worker did not stop within the shutdown grace period");
+            return;
+        }
         if let Some(handle) = self.handle.take()
+            && handle.is_finished()
             && handle.join().is_err()
         {
             eprintln!("DwarFS worker panicked");
