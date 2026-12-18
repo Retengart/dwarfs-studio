@@ -2,6 +2,12 @@
 
 The [MIT license](LICENSE) applies to DwarFS Studio's own code. Other components retain their licenses and copyrights.
 
+## Where to find the notices
+
+The binary tarballs include notices under `share/doc/dwarfs-studio/`. Native packages install them under `/usr/share/doc/dwarfs-studio/`. For a standalone `.bin`, obtain and retain the notices from the binary tarball for the same version and edition.
+
+The AppImage contains the same notices under `usr/share/doc/dwarfs-studio/` inside the image. It also includes `appimage-runtime.LICENSE` for the [Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) and links to the terms for its statically linked dependencies. Run a verified AppImage with `--appimage-extract` to read these files under `squashfs-root/` without mounting the image.
+
 ## Linked software
 
 The Linux binary archive includes `DEPENDENCY_LICENSES.txt` under `share/doc/dwarfs-studio/`. It is generated from the locked Linux dependency graph using cargo-about and [about.toml](https://github.com/Retengart/dwarfs-studio/blob/main/about.toml). The source archive includes Cargo.lock and the configuration used to generate those notices.

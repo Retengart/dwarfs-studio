@@ -91,5 +91,6 @@ jobs:
           root="dwarfs-studio-${GITHUB_REF_NAME#v}"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$root"
           sources="Matching sources for the bundled edition are available free of charge in the [Studio source archive]($base-source.tar.gz) and [DwarFS source archive]($base-dwarfs-sources.tar.gz)."
+          notices="For standalone binaries, download the matching license notices in the [System archive]($base-linux-x86_64.tar.gz) or [Bundled archive]($base-linux-x86_64-bundled.tar.gz) under share/doc/dwarfs-studio/."
           gh release create "$GITHUB_REF_NAME" signed/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes --notes "$sources" --title "DwarFS Studio $GITHUB_REF_NAME"
+            --verify-tag --draft --generate-notes --notes "$sources"$'\n\n'"$notices" --title "DwarFS Studio $GITHUB_REF_NAME"

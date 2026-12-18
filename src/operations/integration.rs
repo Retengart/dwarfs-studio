@@ -74,6 +74,56 @@ fn tools_round_trip_an_image_without_overwriting_data() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn restoring_without_the_source_preserves_links_mode_and_modification_time()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let tools = Tools::default();
+    let stop = AtomicBool::new(false);
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("source");
+    let image = root.path().join("backup.dwarfs");
+    let output = root.path().join("restored");
+    fs::create_dir(&source)?;
+    let file = source.join("program");
+    fs::write(&file, b"binary\0payload")?;
+    fs::hard_link(&file, source.join("alias"))?;
+    symlink("program", source.join("shortcut"))?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o750))?;
+    let modified = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    fs::File::open(&file)?.set_modified(modified)?;
+
+    Operation::Pack {
+        source: source.clone(),
+        output: image.clone(),
+        level: 0,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    fs::remove_dir_all(source)?;
+    Operation::Extract {
+        image,
+        output: output.clone(),
+        pattern: String::new(),
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+
+    let restored = output.join("program");
+    let metadata = fs::symlink_metadata(&restored)?;
+    let alias = fs::symlink_metadata(output.join("alias"))?;
+    assert!(metadata.is_file() && alias.is_file());
+    assert_eq!(fs::read(restored)?, b"binary\0payload");
+    assert_eq!(metadata.mode() & 0o777, 0o750);
+    assert_eq!(metadata.modified()?, modified);
+    assert_eq!((metadata.dev(), metadata.ino()), (alias.dev(), alias.ino()));
+    assert_eq!(
+        fs::read_link(output.join("shortcut"))?,
+        Path::new("program")
+    );
+    Ok(())
+}
+
 fn report_fixture(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
     let tools = Tools::default();
     let source = root.join("input");
