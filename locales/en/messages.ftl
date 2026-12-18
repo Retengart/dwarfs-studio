@@ -472,3 +472,4 @@ queue-version = Unsupported queue version. Open it in a compatible version of St
 queue-ack-failed = Could not save job completion. Check the output before recovering the queue.
 audit-offset = Rewriting uses automatic offset detection. Clear the offset and repeat the audit.
 unsupported-selection = Some changed names cannot be represented in the tree. Selection is disabled for that side. Export preserves the original bytes in path_hex.
+queue-reduce = Queue too large to start. The original file is unchanged. Record and remove one or more jobs, then add them later. Avoid opening this queue in older versions.

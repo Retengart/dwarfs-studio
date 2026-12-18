@@ -110,6 +110,14 @@ impl Gui {
                         );
                     }
                 }
+                if s.queue_needs_reduction() {
+                    body = body.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(l.text(Key::QueueReduce)),
+                    );
+                }
                 let count = s.queued().count();
                 if count == 0 && s.unfinished_job().is_none() {
                     body = body.child(div().text_color(dim).child(l.text(Key::EmptyQueue)));
@@ -118,7 +126,11 @@ impl Gui {
                         Button::new("run-queue")
                             .primary()
                             .label(format!("{} ({count})", l.text(Key::QueueRun)))
-                            .disabled(self.locked() || s.unfinished_job().is_some())
+                            .disabled(
+                                self.locked()
+                                    || s.unfinished_job().is_some()
+                                    || s.queue_needs_reduction(),
+                            )
                             .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::next))),
                     );
                     for (i, title) in s.queued().enumerate() {

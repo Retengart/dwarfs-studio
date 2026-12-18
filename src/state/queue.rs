@@ -238,6 +238,7 @@ fn run_lock(path: &std::path::Path, language: Language) -> Result<Reservation, S
 struct QueueFile {
     path: std::path::PathBuf,
     snapshot: Option<Vec<u8>>,
+    needs_reduction: bool,
 }
 
 #[derive(Clone)]
@@ -267,7 +268,7 @@ impl Queue {
     }
     // A claim adds a fixed-width identifier. Check the largest active snapshot
     // for both individual and batch edits, before replacing the waiting queue.
-    fn check_capacity(&self, language: Language) -> Result<(), String> {
+    fn fits_claim(&self) -> Result<bool, String> {
         if self.running.is_none()
             && let Some(first) = self.jobs.front()
         {
@@ -279,16 +280,14 @@ impl Queue {
                     job: first.clone(),
                 }),
             };
-            if serde_json::to_vec(&active)
+            return Ok(serde_json::to_vec(&active)
                 .map_err(|e| e.to_string())?
                 .len()
-                > crate::library::LIMIT
-            {
-                return Err(language.text(Key::QueueLimit).into());
-            }
+                <= crate::library::LIMIT);
         }
-        Ok(())
+        Ok(true)
     }
+
     fn execute(
         mut self,
         claim: Option<Pending>,
@@ -341,7 +340,9 @@ impl Queue {
         self.save_until(language, &AtomicBool::new(false))
     }
     fn save_until(&mut self, language: Language, stop: &AtomicBool) -> Result<(), String> {
-        self.check_capacity(language)?;
+        if !self.fits_claim()? {
+            return Err(language.text(Key::QueueLimit).into());
+        }
         if let Some(file) = self.file.as_ref().map_err(|e| e.clone())? {
             let _lock = crate::library::lock_file(&file.path).map_err(|e| e.to_string())?;
             if crate::library::read_bytes(&file.path).map_err(|e| e.to_string())? != file.snapshot {
@@ -358,6 +359,7 @@ impl Queue {
             .map_err(|e| e.to_string())?;
             if let Ok(Some(file)) = &mut self.file {
                 file.snapshot = Some(snapshot);
+                file.needs_reduction = false;
             }
         }
         Ok(())
@@ -434,6 +436,7 @@ impl State {
         mut snapshot: Option<Vec<u8>>,
     ) -> Result<(), String> {
         let mut queue = self.decode_queue(snapshot.as_deref())?;
+        let mut needs_reduction = !queue.fits_claim()?;
         if let Some(bytes) = snapshot.as_ref()
             && serde_json::to_vec(&queue.stored()).map_err(|e| e.to_string())? != *bytes
         {
@@ -443,9 +446,13 @@ impl State {
             let current = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
             if current != snapshot {
                 queue = self.decode_queue(current.as_deref())?;
+                needs_reduction = !queue.fits_claim()?;
                 snapshot = current;
             }
-            if let Some(bytes) = snapshot.as_ref()
+            // Keep the original snapshot for conflict-checked edits if migrating
+            // would leave too little room to persist the first running job.
+            if !needs_reduction
+                && let Some(bytes) = snapshot.as_ref()
                 && serde_json::to_vec(&queue.stored()).map_err(|e| e.to_string())? != *bytes
             {
                 let _reservation = run_lock(&path, self.language)?;
@@ -453,7 +460,11 @@ impl State {
                     Some(crate::library::write(&path, &queue.stored()).map_err(|e| e.to_string())?);
             }
         }
-        queue.file = Ok(Some(QueueFile { path, snapshot }));
+        queue.file = Ok(Some(QueueFile {
+            path,
+            snapshot,
+            needs_reduction,
+        }));
         self.queue = queue;
         Ok(())
     }
@@ -645,6 +656,10 @@ impl State {
 
     pub fn take_queue_error(&mut self) -> Option<String> {
         self.queue_error.take()
+    }
+
+    pub fn queue_needs_reduction(&self) -> bool {
+        matches!(&self.queue.file, Ok(Some(file)) if file.needs_reduction)
     }
 
     pub fn queued(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -841,7 +856,7 @@ impl State {
         self.queue_log.clear();
     }
     pub fn next(&mut self) {
-        if self.busy() || self.queue.running.is_some() {
+        if self.busy() || self.queue.running.is_some() || self.queue_needs_reduction() {
             return;
         }
         let mut queue = self.queue.clone();
@@ -979,6 +994,51 @@ mod tests {
             );
             assert_eq!(fs::read(&path).unwrap(), second);
         }
+    }
+
+    #[test]
+    fn legacy_queue_at_capacity_remains_editable_until_the_first_claim_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let mut original = State::new(Some("/first".into()));
+        let action = Action::Inspect(Inspect::Verify);
+        original.enqueue(action).unwrap();
+        original.set_field(Field::Image, "/second".into());
+        let size = serde_json::to_vec(&original.with_job(action).unwrap().stored())
+            .unwrap()
+            .len();
+        original.set_field(
+            Field::Image,
+            format!("/second{}", "x".repeat(crate::library::LIMIT - size)),
+        );
+        let queue = original.with_job(action).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&queue.stored()).unwrap().len(),
+            crate::library::LIMIT
+        );
+        let legacy = crate::library::write(&path, &queue.jobs).unwrap();
+
+        let mut loaded = State::new(None);
+        loaded.load_queue(path.clone()).unwrap();
+        assert_eq!(loaded.queued().len(), 2);
+        assert!(loaded.queue_needs_reduction());
+        assert!(
+            fs::read(&path).unwrap() == legacy,
+            "migration committed an unstartable queue"
+        );
+        loaded.next();
+        assert!(!loaded.busy());
+        assert!(fs::read(&path).unwrap() == legacy);
+        assert!(loaded.dequeue(1));
+        assert!(!loaded.queue_needs_reduction());
+        let disk: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk["version"], VERSION);
+        assert_eq!(disk["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(loaded.queued().next(), original.queued().next());
+        loaded.next();
+        assert!(loaded.busy());
+        wait(&mut loaded);
+        assert_eq!(loaded.queued().len(), 0);
     }
 
     #[test]

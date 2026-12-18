@@ -471,3 +471,4 @@ queue-version = Nicht unterstützte Warteschlangenversion. Öffnen Sie sie mit e
 queue-ack-failed = Auftragsabschluss konnte nicht gespeichert werden. Prüfen Sie die Ausgabe vor der Wiederherstellung.
 audit-offset = Beim Umschreiben wird der Offset automatisch erkannt. Offset löschen und erneut prüfen.
 unsupported-selection = Einige geänderte Namen können im Baum nicht verlustfrei angezeigt werden. Die Auswahl ist für diese Seite deaktiviert. Der Export enthält die Originalbytes in path_hex.
+queue-reduce = Warteschlange zu groß zum Starten. Die ursprüngliche Datei ist unverändert. Einstellungen einzelner Aufträge notieren, diese entfernen und später wieder hinzufügen. Nicht in älteren Versionen öffnen.
