@@ -7,7 +7,7 @@ for edition in system bundled; do
     (
         work=$(mktemp -d)
         export HOME="$work" XDG_RUNTIME_DIR="$work" WAYLAND_DISPLAY=wayland-studio
-        unset DISPLAY XDG_CONFIG_HOME
+        unset XDG_CONFIG_HOME
         # shellcheck disable=SC2329 # Invoked by the EXIT trap.
         cleanup() {
             if [[ -n ${client:-} ]]; then
@@ -18,9 +18,11 @@ for edition in system bundled; do
             wait "$server" || true
             rm -r -- "$work"
         }
-        WAYLAND_DEBUG=server weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" \
+        # The headless backend has no wl_seat. Only Weston sees the virtual X server.
+        WAYLAND_DEBUG=server weston --backend=x11-backend.so --socket="$WAYLAND_DISPLAY" \
             --idle-time=0 --no-config --width=1280 --height=900 >"$work/weston.log" 2>&1 &
         server=$!
+        unset DISPLAY
         trap cleanup EXIT
         for ((i=0;i<100;i++)); do
             [[ ! -S $work/$WAYLAND_DISPLAY ]] || break

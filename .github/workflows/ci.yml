@@ -111,7 +111,7 @@ jobs:
           desktop: 'true'
       - name: Install packaging tools and test the ABI guard
         run: |
-          sudo apt-get install -y --no-install-recommends weston squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd
+          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd
           .github/scripts/test-abi.sh
       - name: Build and scan archives
         id: archives
@@ -121,7 +121,6 @@ jobs:
           (umask 077 && mise run package)
           mise exec -- .github/scripts/test-package.sh
           .github/scripts/test-desktop.sh "dist/release/$(git rev-parse HEAD)"
-          .github/scripts/test-wayland.sh "dist/release/$(git rev-parse HEAD)"
           echo "path=dist/release/$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package
@@ -131,17 +130,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Share native packages with installation tests
+      - name: Share packaged files with installation and Wayland tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-packages
+          name: linux-tests
           path: |
+            ${{ steps.archives.outputs.path }}/*.bin
             ${{ steps.archives.outputs.path }}/*.deb
             ${{ steps.archives.outputs.path }}/*.rpm
             ${{ steps.archives.outputs.path }}/*.pkg.tar.zst
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+
+  wayland:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-tests
+          path: release
+      - name: Launch native Wayland clients on Weston with a virtual input seat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends weston xvfb xauth libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+          chmod +x release/*.bin
+          xvfb-run -a -s '-screen 0 1600x1000x24' .github/scripts/test-wayland.sh release
 
   install:
     needs: package
@@ -163,7 +182,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-packages
+          name: linux-tests
           path: release
       - name: Install, check desktop integration and remove both editions
         env:
@@ -176,7 +195,7 @@ jobs:
 
   check:
     if: always()
-    needs: [lint, audit, test, package, install]
+    needs: [lint, audit, test, package, install, wayland]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
