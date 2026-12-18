@@ -1,6 +1,6 @@
 # Development
 
-DwarFS Studio is one Linux binary crate. The build has no dependencies on adjacent checkouts. Cargo.lock fixes the dependency graph, and mise.lock records Linux x86-64 tool downloads and checksums. The CI compiler version comes from `package.rust-version`.
+DwarFS Studio is a Rust library and a Linux desktop executable in one package. The build has no dependencies on adjacent checkouts. Cargo.lock fixes the dependency graph, and mise.lock records Linux x86-64 tool downloads and checksums. The CI compiler version comes from `package.rust-version`.
 
 ## Local setup
 
@@ -36,9 +36,12 @@ The package task fetches the locked dependencies for all targets because cargo-a
 
 Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. The archives take their sources and documentation from HEAD and exclude untracked files. Use `mise run build` for work in progress or an unpacked source archive. The default mise Rust flags remap Cargo and rustup locations to avoid embedding home paths. If you override RUSTFLAGS or use nonstandard tool directories, provide equivalent path remapping. The ci and bundled Nextest profiles save JUnit in separate directories under target/nextest/. The bundled feature takes an extracted ELF via DWARFS_UNIVERSAL. Use the mise tasks to obtain the pinned bytes. See [release inputs](docs/releasing.md) before updating them. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
 
+The default `desktop` feature enables GPUI Kit with GPUI Fast. Run `cargo test --locked --release --no-default-features` to exercise the application logic without the desktop dependencies.
+
 ## Code map
 
-- `src/main.rs` starts the app. `src/ui.rs` maps COSMIC events to state changes. View and label code lives in `src/ui/`.
+- `src/lib.rs` exposes the application state, browser model, options and command runner independently of GPUI.
+- `src/main.rs` starts the app. `src/ui.rs` maps GPUI Kit events to state changes. View and label code lives in `src/ui/`.
 - `src/state.rs` owns the form and one background job. Keep blocking I/O off the UI thread. A job has a cancellation flag, a latest-progress slot and a completion channel.
 - `src/operations.rs` constructs typed commands. `operations/process.rs` manages child processes and bounded output. `operations/paths.rs` checks destinations and publishes results atomically.
 - `build.rs` generates keys from English Fluent messages. `src/locale.rs` formats messages. See [translation guidance](docs/translations.md).
@@ -47,6 +50,6 @@ Standard `cargo test --locked --release` also works. Packaging requires a Git ch
 
 Keep only original, unedited screenshots of the English UI in the repository. Verify German and Russian locally without committing additional images.
 
-Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool and Mesa, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 760 × 490 and 1030 × 710. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
+Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool, system fonts and Mesa lavapipe, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 780 × 520 and 1120 × 744. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
 CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).

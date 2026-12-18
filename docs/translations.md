@@ -18,7 +18,7 @@ Use the Git repository containing Cargo.toml as the component repository. For a 
 
 Keep identifiers stable. Use a single line of plain text for each label. For messages with a path, preserve `{ $path }` and move it as needed. Do not translate CLI names, extensions, attribute namespaces or glob patterns. Preserve the native name of each language in `language-name`.
 
-For a new language, add the catalog, register it in src/locale.rs in Language::ALL order, update the selector in src/ui/labels.rs and test locale detection. The UI offers each language under its native name.
+Add a complete UTF-8 catalog at `locales/<language-tag>/messages.ftl`, for example `locales/pt_BR/messages.ftl`. Rebuild to include it automatically. Use a unique language tag and set `language-name` to the native name. The selector lists native names and enables search by name or code above six languages. System locale matching tries the full tag first, then its parents, then English.
 
 ## Messages and checks
 
@@ -33,4 +33,4 @@ matching-lines = { $count ->
 }
 ```
 
-Run `mise run test:i18n` to validate catalogs, compare keys and variables, verify path substitution and exercise malformed-resource fallback. Run `mise run check` before merging. Check wording in the actual forms at 760 × 490 and 1030 × 710. Include both themes and long labels. Browser-based translation review cannot detect every layout problem.
+Run `mise run test:i18n` to validate catalogs, compare keys and variables, verify path substitution and exercise malformed-resource fallback. Run `mise run check` before merging. Check wording in the actual forms at 780 × 520 and 1120 × 744. Include both themes and long labels. Browser-based translation review cannot detect every layout problem.
