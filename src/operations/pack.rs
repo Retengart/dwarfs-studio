@@ -110,9 +110,14 @@ fn check_stop(stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn header_snapshot(mut source: std::fs::File, stage: &Path, stop: &AtomicBool) -> Result<PathBuf> {
+fn auxiliary_snapshot(
+    mut source: std::fs::File,
+    stage: &Path,
+    name: &str,
+    stop: &AtomicBool,
+) -> Result<PathBuf> {
     use std::io::{Read, Write};
-    let path = stage.join("header");
+    let path = stage.join(name);
     let mut output = super::paths::private_file(&path)?;
     let mut bytes = [0; 16384];
     let mut total = 0;
@@ -192,7 +197,16 @@ pub(super) fn input_files(
     if options.recompress {
         return Ok(());
     }
+    if !options.hotness_list.is_empty() {
+        let categories = if options.categories.is_empty() {
+            "hotness".to_owned()
+        } else {
+            format!("hotness,{}", options.categories)
+        };
+        cmd.arg(format!("--categorize={categories}"));
+    }
     for (name, value) in [
+        ("--hotness-list", &options.hotness_list),
         ("--header", &options.header),
         ("--input-list", &options.input_list),
     ] {
@@ -207,10 +221,10 @@ pub(super) fn input_files(
         if let Some((root, stage, stop)) = execution {
             check_stop(stop)?;
             let source = auxiliary(path)?;
-            if name == "--header" {
-                cmd.arg(header_snapshot(source, stage, stop)?);
-            } else {
+            if name == "--input-list" {
                 cmd.arg("-").stdin(list_snapshot(source, root, stop)?);
+            } else {
+                cmd.arg(auxiliary_snapshot(source, stage, name, stop)?);
             }
         } else {
             cmd.arg(path);
@@ -263,7 +277,7 @@ mod tests {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         assert_eq!(bytes, b"first\n");
-        let copy = header_snapshot(header, dir.path(), &stop)?;
+        let copy = auxiliary_snapshot(header, dir.path(), "header", &stop)?;
         assert_eq!(fs::read(copy).map_err(|e| e.to_string())?, b"first\n");
         Ok(())
     }

@@ -67,6 +67,7 @@ pub(crate) fn choose_level(
         || o.codec != crate::advanced::CODECS[0]
         || !o.filters.is_empty()
         || !o.input_list.is_empty()
+        || !o.hotness_list.is_empty()
         || !o.header.is_empty()
         || !o.categories.is_empty()
     {
@@ -74,6 +75,8 @@ pub(crate) fn choose_level(
     }
     o.privacy = true;
     o.workers = "1".into();
+    o.scanner_workers = "1".into();
+    o.segmenter_workers = "1".into();
     let files = preflight::sample_files(source, stop)?;
     let parent = Path::new("/dev/shm");
     paths::trusted_directory(parent, true)?;

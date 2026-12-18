@@ -1,7 +1,7 @@
 //! GPUI controls for the same typed settings used by the command builders.
 use super::*;
 use crate::{
-    advanced::{CHECKSUMS, CODECS, FORMATS, Options},
+    advanced::{CHECKSUMS, CODECS, FORMATS, MLOCK, Options, PACK_METADATA, RECOMPRESS_MODES, TIDY},
     locale::Key,
     state::{Field, Page},
 };
@@ -52,6 +52,12 @@ impl Settings {
             }
         };
         let fields = vec![
+            editor(Key::AdvHotnessList, "/home/user/hot.txt", |o| {
+                &mut o.hotness_list
+            }),
+            editor(Key::AdvRecompressCategories, "hotness,binary/elf", |o| {
+                &mut o.recompress_categories
+            }),
             editor(Key::AdvInputList, "/home/user/list.txt", |o| {
                 &mut o.input_list
             }),
@@ -77,6 +83,20 @@ impl Settings {
             }),
             editor(Key::AdvArchiveLevel, "0–9", |o| &mut o.archive_level),
             editor(Key::AdvWorkers, "auto", |o| &mut o.workers),
+            editor(Key::AdvScanners, "1–256", |o| &mut o.scanner_workers),
+            editor(Key::AdvSegmenters, "1–256", |o| &mut o.segmenter_workers),
+            editor(Key::AdvNiceness, "0–19", |o| &mut o.niceness),
+            editor(Key::AdvWindowSize, "0–24", |o| &mut o.window_size),
+            editor(Key::AdvWindowStep, "0–8", |o| &mut o.window_step),
+            editor(Key::AdvLookback, "0–10", |o| &mut o.lookback),
+            editor(Key::AdvPreload, "hotness", |o| &mut o.preload_category),
+            editor(Key::AdvImageSize, "—", |o| &mut o.image_size),
+            editor(Key::AdvSeqDetector, "0–65536", |o| &mut o.seq_detector),
+            editor(Key::AdvTidyInterval, "300", |o| &mut o.tidy_interval),
+            editor(Key::AdvTidyMaxAge, "600", |o| &mut o.tidy_max_age),
+            editor(Key::AdvMountUid, "—", |o| &mut o.mount_uid),
+            editor(Key::AdvMountGid, "—", |o| &mut o.mount_gid),
+            editor(Key::AdvMountBlock, "512", |o| &mut o.mount_block),
             editor(Key::AdvMemory, "auto", |o| &mut o.memory),
             editor(Key::AdvCache, "auto", |o| &mut o.cache),
             editor(Key::AdvReadahead, "0", |o| &mut o.readahead),
@@ -136,7 +156,9 @@ impl Gui {
         let busy = self.locked();
         let o = state.options();
         let mut panel = v_flex().gap_3().w_full().min_w_0();
-        let choice = match state.page {
+        let mut choices = Vec::new();
+        let mut switches = Vec::new();
+        match state.page {
             Page::Pack => {
                 panel = panel.child(
                     Switch::new("recompress")
@@ -149,10 +171,42 @@ impl Gui {
                             cx.notify();
                         })),
                 );
-                Some((Key::AdvCodec, CODECS, o.codec.as_str()))
+                if o.recompress {
+                    choices.push((Key::AdvMode, RECOMPRESS_MODES, o.recompress_mode.as_str()));
+                    switches.push((Key::AdvRemoveHeader, o.remove_header));
+                    switches.push((Key::AdvRebuild, o.rebuild_metadata));
+                    switches.push((Key::AdvChangeBlock, o.change_block_size));
+                    if o.rewrite_conflict() {
+                        panel = panel.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(l.text(Key::AdvModeConflict)),
+                        );
+                    }
+                } else {
+                    switches.push((Key::AdvRemoveEmpty, o.remove_empty));
+                    switches.push((Key::AdvNoSparse, o.no_sparse));
+                }
+                if o.writes_blocks() {
+                    choices.push((Key::AdvCodec, CODECS, o.codec.as_str()));
+                }
+                if o.writes_metadata() {
+                    choices.push((Key::AdvMetadataCodec, CODECS, o.metadata_codec.as_str()));
+                    choices.push((Key::AdvSchemaCodec, CODECS, o.schema_codec.as_str()));
+                }
+                if o.custom_metadata() {
+                    choices.push((
+                        Key::AdvPackMetadata,
+                        PACK_METADATA,
+                        o.pack_metadata.as_str(),
+                    ));
+                    switches.push((Key::AdvKeep, o.keep_times));
+                    switches.push((Key::AdvPermissions, o.normalize_permissions));
+                }
             }
-            Page::Inspect => Some((Key::AdvChecksum, CHECKSUMS, o.checksum.as_str())),
-            Page::Extract => Some((
+            Page::Inspect => choices.push((Key::AdvChecksum, CHECKSUMS, o.checksum.as_str())),
+            Page::Extract => choices.push((
                 Key::AdvFormat,
                 FORMATS,
                 if o.archive.is_empty() {
@@ -161,9 +215,16 @@ impl Gui {
                     &o.archive
                 },
             )),
-            _ => None,
-        };
-        if let Some((key, values, selected)) = choice {
+            Page::Mount => {
+                choices.push((Key::AdvMlock, MLOCK, o.mlock.as_str()));
+                choices.push((Key::AdvTidy, TIDY, o.tidy_strategy.as_str()));
+                switches.push((Key::AdvIgnoreCase, o.case_insensitive));
+                switches.push((Key::AdvNoCacheFiles, o.no_cache_files));
+                switches.push((Key::AdvCacheSparse, o.cache_sparse));
+            }
+            Page::Attributes => {}
+        }
+        for (key, values, selected) in choices {
             panel = panel
                 .child(
                     div()
@@ -176,8 +237,20 @@ impl Gui {
                         .flex_wrap()
                         .gap_1()
                         .children(values.iter().enumerate().map(|(index, &value)| {
-                            let button = Button::new(("advanced-choice", index))
-                                .label(value)
+                            let label = if key == Key::AdvMode {
+                                l.text(
+                                    [
+                                        Key::AdvModeAll,
+                                        Key::AdvModeBlock,
+                                        Key::AdvModeMetadata,
+                                        Key::AdvModeNone,
+                                    ][index],
+                                )
+                            } else {
+                                value
+                            };
+                            let button = Button::new((l.text(key), index))
+                                .label(label)
                                 .small()
                                 .disabled(busy)
                                 .aria_selected(value == selected);
@@ -188,6 +261,12 @@ impl Gui {
                             };
                             button.on_click(cx.listener(move |gui, _, _, cx| {
                                 gui.state.edit_options(|options| match key {
+                                    Key::AdvMode => options.recompress_mode = value.into(),
+                                    Key::AdvMlock => options.mlock = value.into(),
+                                    Key::AdvTidy => options.tidy_strategy = value.into(),
+                                    Key::AdvSchemaCodec => options.schema_codec = value.into(),
+                                    Key::AdvMetadataCodec => options.metadata_codec = value.into(),
+                                    Key::AdvPackMetadata => options.pack_metadata = value.into(),
                                     Key::AdvCodec => options.codec = value.into(),
                                     Key::AdvChecksum => options.checksum = value.into(),
                                     Key::AdvFormat => {
@@ -204,10 +283,53 @@ impl Gui {
                         })),
                 );
         }
+        for (key, checked) in switches {
+            panel = panel.child(
+                Switch::new(("advanced-switch", key as usize))
+                    .small()
+                    .checked(checked)
+                    .label(l.text(key))
+                    .disabled(busy)
+                    .on_change(cx.listener(move |gui, on: &bool, _, cx| {
+                        gui.state.edit_options(|o| match key {
+                            Key::AdvRemoveHeader => o.remove_header = *on,
+                            Key::AdvRebuild => o.rebuild_metadata = *on,
+                            Key::AdvChangeBlock => o.change_block_size = *on,
+                            Key::AdvNoSparse => o.no_sparse = *on,
+                            Key::AdvRemoveEmpty => o.remove_empty = *on,
+                            Key::AdvKeep => o.keep_times = *on,
+                            Key::AdvPermissions => o.normalize_permissions = *on,
+                            Key::AdvIgnoreCase => o.case_insensitive = *on,
+                            Key::AdvNoCacheFiles => o.no_cache_files = *on,
+                            Key::AdvCacheSparse => o.cache_sparse = *on,
+                            _ => unreachable!(),
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
         for field in &self.settings.fields {
             let show = match field.key {
                 Key::AdvWorkers => state.page != Page::Attributes,
-                Key::AdvMemory => state.page == Page::Pack,
+                Key::AdvMemory | Key::AdvNiceness => state.page == Page::Pack,
+                Key::AdvBits => state.page == Page::Pack && (!o.recompress || o.change_block_size),
+                Key::AdvTime | Key::AdvResolution | Key::AdvOwner | Key::AdvGroup => {
+                    state.page == Page::Pack && o.custom_metadata()
+                }
+                Key::AdvRecompressCategories => {
+                    state.page == Page::Pack
+                        && o.recompress
+                        && ((o.writes_blocks() && !o.change_block_size)
+                            || !o.recompress_categories.is_empty())
+                }
+                Key::AdvTidyInterval => state.page == Page::Mount && o.tidy_strategy != "none",
+                Key::AdvTidyMaxAge => state.page == Page::Mount && o.tidy_strategy == "time",
+                Key::AdvPreload
+                | Key::AdvImageSize
+                | Key::AdvSeqDetector
+                | Key::AdvMountUid
+                | Key::AdvMountGid
+                | Key::AdvMountBlock => state.page == Page::Mount,
                 Key::AdvDiskWriters => state.page == Page::Extract && o.archive.is_empty(),
                 Key::AdvArchiveFilter | Key::AdvArchiveLevel => {
                     state.page == Page::Extract && !o.archive.is_empty()
@@ -229,6 +351,9 @@ impl Gui {
             if matches!(
                 field.key,
                 Key::AdvFilters
+                    | Key::AdvPreload
+                    | Key::AdvHotnessList
+                    | Key::AdvRecompressCategories
                     | Key::AdvInputList
                     | Key::AdvHeader
                     | Key::AdvCategories
@@ -239,7 +364,10 @@ impl Gui {
                 let mut title = h_flex()
                     .gap_1()
                     .child(div().flex_1().text_sm().child(label));
-                if matches!(field.key, Key::AdvInputList | Key::AdvHeader) {
+                if matches!(
+                    field.key,
+                    Key::AdvHotnessList | Key::AdvInputList | Key::AdvHeader
+                ) {
                     let value = field.value;
                     title = title.child(
                         Button::new(("choose-setting", field.key as usize))
@@ -261,32 +389,6 @@ impl Gui {
                         .child(div().w(px(102.)).child(input)),
                 );
             }
-        }
-        if state.page == Page::Pack && o.recompress {
-            panel = panel.child(
-                Switch::new("remove-header")
-                    .small()
-                    .checked(o.remove_header)
-                    .label(l.text(Key::AdvRemoveHeader))
-                    .disabled(busy)
-                    .on_change(cx.listener(|gui, on: &bool, _, cx| {
-                        gui.state.edit_options(|o| o.remove_header = *on);
-                        cx.notify();
-                    })),
-            );
-        }
-        if state.page == Page::Pack && !o.recompress {
-            panel = panel.child(
-                Switch::new("keep-times")
-                    .small()
-                    .checked(o.keep_times)
-                    .label(l.text(Key::AdvKeep))
-                    .disabled(busy)
-                    .on_change(cx.listener(|gui, on: &bool, _, cx| {
-                        gui.state.edit_options(|o| o.keep_times = *on);
-                        cx.notify();
-                    })),
-            );
         }
         panel
     }

@@ -556,3 +556,43 @@ fn auto_level_applies_only_a_successful_trial_and_keeps_manual_slow_levels() {
     assert_eq!(state.status, Status::Cancelled);
     assert_eq!(state.field(Field::Level), "8");
 }
+
+#[test]
+fn restored_rewrite_preserves_only_the_active_metadata_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(None);
+    state.load_queue(path.clone()).unwrap();
+    state.set_field(Field::Source, "/source.dwarfs".into());
+    state.set_field(Field::Archive, "/out.dwarfs".into());
+    state.edit_options(|o| {
+        o.clean_metadata();
+        o.owner = "123".into();
+        o.scanner_workers = "45".into();
+        o.mount_uid = "1000".into();
+        o.normalize_permissions = true;
+        o.metadata_codec = "lz4".into();
+    });
+    state.enqueue(Action::Pack).unwrap();
+    state.edit_options(|o| o.rebuild_metadata = true);
+    state.enqueue(Action::Pack).unwrap();
+    let mut restored = State::new(None);
+    restored.load_queue(path.clone()).unwrap();
+    let data: serde_json::Value = crate::library::read(&path).unwrap();
+    let first = &data[0]["tools"]["options"];
+    assert_eq!(first["recompress_mode"], "metadata");
+    assert_eq!(first["metadata_codec"], "lz4");
+    assert_eq!(first["verify_pack"], true);
+    for key in [
+        "owner",
+        "scanner_workers",
+        "mount_uid",
+        "normalize_permissions",
+    ] {
+        assert!(first.get(key).is_none());
+    }
+    let second = &data[1]["tools"]["options"];
+    assert_eq!(second["owner"], "123");
+    assert_eq!(second["normalize_permissions"], true);
+    assert!(restored.queued().eq(state.queued()));
+}

@@ -56,6 +56,9 @@ impl Pending {
 impl Pending {
     fn minimize(&mut self) {
         let o = std::mem::take(&mut self.tools.options);
+        let writes_blocks = o.writes_blocks();
+        let writes_metadata = o.writes_metadata();
+        let custom_metadata = o.custom_metadata();
         let mut keep = Options {
             workers: o.workers,
             ..Options::default()
@@ -68,23 +71,48 @@ impl Pending {
                 keep.recompress = o.recompress;
                 keep.privacy = o.privacy;
                 keep.verify_pack = o.verify_pack;
-                keep.memory = o.memory;
-                keep.codec = o.codec;
-                if o.recompress {
-                    keep.remove_header = o.remove_header;
-                } else {
-                    keep.input_list = o.input_list;
-                    keep.header = o.header;
-                    keep.bits = o.bits;
+                if writes_blocks {
+                    keep.codec = o.codec;
+                }
+                if writes_metadata {
+                    keep.metadata_codec = o.metadata_codec;
+                    keep.schema_codec = o.schema_codec;
+                }
+                if custom_metadata {
                     keep.owner = o.owner;
                     keep.group = o.group;
                     keep.timestamp = o.timestamp;
+                    keep.resolution = o.resolution;
+                    keep.keep_times = o.keep_times;
+                    keep.normalize_permissions = o.normalize_permissions;
+                    keep.pack_metadata = o.pack_metadata;
+                }
+                if !o.recompress || o.change_block_size {
+                    keep.bits = o.bits;
+                }
+                keep.memory = o.memory;
+                keep.niceness = o.niceness;
+                if o.recompress {
+                    keep.remove_header = o.remove_header;
+                    keep.recompress_mode = o.recompress_mode;
+                    keep.recompress_categories = o.recompress_categories;
+                    keep.rebuild_metadata = o.rebuild_metadata;
+                    keep.change_block_size = o.change_block_size;
+                } else {
+                    keep.scanner_workers = o.scanner_workers;
+                    keep.segmenter_workers = o.segmenter_workers;
+                    keep.remove_empty = o.remove_empty;
+                    keep.window_size = o.window_size;
+                    keep.window_step = o.window_step;
+                    keep.lookback = o.lookback;
+                    keep.hotness_list = o.hotness_list;
+                    keep.no_sparse = o.no_sparse;
+                    keep.input_list = o.input_list;
+                    keep.header = o.header;
                     keep.filters = o.filters;
                     keep.categories = o.categories;
                     keep.order = o.order;
                     keep.file_hash = o.file_hash;
-                    keep.resolution = o.resolution;
-                    keep.keep_times = o.keep_times;
                 }
             }
             Operation::Inspect { mode, .. } => {
