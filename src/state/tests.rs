@@ -1,4 +1,7 @@
 use super::*;
+use crate::operations::Update;
+use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, Instant};
 
 fn wait(state: &mut State) {
@@ -135,6 +138,7 @@ fn restored_queue_requires_manual_start_and_never_replays_consumed_jobs() {
     assert!(restored.dequeue(0), "{}", restored.output);
     restored.next();
     assert!(restored.busy(), "{}", restored.output);
+    wait(&mut restored);
     let mut again = State::new(None);
     again.load_queue(path).unwrap();
     assert_eq!(again.queued().count(), 0);
@@ -167,6 +171,7 @@ fn failed_queue_update_keeps_the_waiting_job_and_prevents_replay() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     state.next();
+    wait(&mut state);
     assert_eq!(state.status, Status::Failed);
     assert!(!state.busy());
     assert_eq!(state.queued().count(), 1);
@@ -268,10 +273,135 @@ fn stale_instances_cannot_overwrite_the_queue_or_replay_a_claim() {
     assert!(stale.queued().eq(first.queued()));
     first.next();
     assert!(first.busy());
+    wait(&mut first);
     stale.next();
+    wait(&mut stale);
     assert!(!stale.busy());
     assert_eq!(stale.status, Status::Failed);
     assert_eq!(stale.queued().count(), 1);
     stale.load_queue(path).unwrap();
     assert_eq!(stale.queued().count(), 0);
+}
+
+#[test]
+fn inspection_migrates_unrelated_paths_out_of_legacy_queues() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/sample.dwarfs".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.edit_options(|o| {
+        o.input_list = "/unrelated/list".into();
+        o.header = "/unrelated/header".into();
+        o.filters = "+ /unrelated/photos".into();
+        o.offset = "240".into();
+        o.workers = "3".into();
+        o.checksum = "sha512".into();
+    });
+    state.enqueue_async(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    let mut json: serde_json::Value = crate::library::read(&path).unwrap();
+    assert_eq!(
+        json[0]["tools"]["options"],
+        serde_json::json!({"workers":"3","offset":"240"})
+    );
+    json[0]["tools"]["options"] = serde_json::to_value(state.options()).unwrap();
+    json[0]["tools"]["patterns"] = serde_json::json!(["/unrelated/pattern"]);
+    crate::library::write(&path, &json).unwrap();
+    let mut restored = State::new(None);
+    restored.load_queue(path.clone()).unwrap();
+    assert!(restored.queued().eq(state.queued()));
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("unrelated")
+    );
+    restored.dequeue_async(0);
+    wait(&mut restored);
+    assert_eq!(restored.status, Status::Done);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "[]");
+}
+
+#[test]
+fn queue_projection_keeps_inputs_needed_by_each_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/image".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.set_field(Field::Source, "/src".into());
+    state.set_field(Field::Archive, "/out.dwarfs".into());
+    state.set_field(Field::Destination, "/dest".into());
+    state.edit_options(|o| {
+        o.input_list = "/list".into();
+        o.header = "/header".into();
+        o.checksum = "sha512".into();
+        o.disk_writers = "4".into();
+        o.keep_times = true;
+    });
+    for action in [
+        Action::Pack,
+        Action::Extract,
+        Action::Inspect(Inspect::Sha256),
+    ] {
+        state.enqueue(action).unwrap();
+    }
+    let data: serde_json::Value = crate::library::read(&path).unwrap();
+    assert_eq!(
+        data[0]["tools"]["options"],
+        serde_json::json!({"input_list":"/list","header":"/header","keep_times":true})
+    );
+    assert_eq!(
+        data[1]["tools"]["options"],
+        serde_json::json!({"disk_writers":"4"})
+    );
+    assert_eq!(
+        data[2]["tools"]["options"],
+        serde_json::json!({"checksum":"sha512"})
+    );
+    let mut restored = State::new(None);
+    restored.load_queue(path).unwrap();
+    assert!(restored.queued().eq(state.queued()));
+}
+
+#[test]
+fn public_image_edit_never_transfers_another_images_selection() {
+    let mut state = State::new(Some("/first".into()));
+    state.browser = crate::browser::Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"shared","type":"file","size":12}]}}"#,
+    )
+    .unwrap();
+    state.update_browser(crate::browser::Action::Select(0));
+    state.set_field(Field::Image, "/next".into());
+    assert_eq!(state.browser().selected_count(), 0);
+    state.switch_image(0);
+    assert_eq!(state.browser().selected_count(), 1);
+    assert!(state.edit_options(|o| o.offset = "42".into()));
+    assert!(!state.browser().is_loaded());
+}
+
+#[test]
+fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/image".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.status = Status::Done;
+    state.output = "{}".into();
+    state.details = Some(operations::DetailSection::Json);
+    state.enqueue_async(Action::Inspect(Inspect::Verify));
+    assert!(state.editing_queue());
+    assert_eq!(state.output, "{}");
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 1);
+    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(state.output, "{}");
+    assert!(state.take_queue_error().is_none());
+    std::fs::write(&path, b"[]").unwrap();
+    state.dequeue_async(0);
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 1);
+    assert!(state.take_queue_error().is_some());
+    assert_eq!(state.status, Status::Done);
+    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(state.output, "{}");
 }

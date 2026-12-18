@@ -47,9 +47,8 @@ pub(super) fn language_select(
     let listener = cx.subscribe_in(&state, window, |gui, _, event, window, cx| {
         if let SelectEvent::Confirm(Some(language)) = event {
             gui.state.language = *language;
-            gui.save_library(window, cx, |lib| {
-                lib.locale = Some(language.code().to_owned())
-            });
+            let code = language.code();
+            gui.save_library(window, cx, move |lib| lib.locale = Some(code.to_owned()));
         }
     });
     (state, listener)
@@ -222,7 +221,7 @@ impl Gui {
                                     },
                                     cx,
                                 );
-                                gui.save_library(window, cx, |lib| lib.light = light);
+                                gui.save_library(window, cx, move |lib| lib.light = light);
                             })),
                     ),
             );
@@ -249,7 +248,7 @@ impl Gui {
         let theme = cx.theme();
         let dim = theme.muted_foreground;
         let mut tabs = h_flex()
-            .h(px(42.))
+            .h(px(TAB_HEIGHT))
             .flex_shrink_0()
             .bg(theme.sidebar)
             .border_b_1()
@@ -354,6 +353,7 @@ impl Gui {
     pub(super) fn image_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let mut row = h_flex()
             .id("images")
+            .h(px(IMAGE_TAB_HEIGHT))
             .overflow_x_scroll()
             .flex_none()
             .gap_1()

@@ -46,7 +46,7 @@ impl Gui {
         if self.locked() {
             return;
         }
-        let Some(entry) = self.state.browser.properties(index) else {
+        let Some(entry) = self.state.browser().properties(index) else {
             return;
         };
         let l = self.state.language;
@@ -77,7 +77,7 @@ impl Gui {
             text: text.into(),
             image: None,
         });
-        cx.notify();
+        self.notify_browser(cx);
         if preview && let Some(read) = self.state.file_preview(index) {
             let task = cx.background_executor().spawn(async move {
                 let result = read(&stop).map(|preview| match preview {
@@ -102,7 +102,7 @@ impl Gui {
                         let (text, image) = result.unwrap_or_else(|e| (e, None));
                         view.text = text.into();
                         view.image = image;
-                        cx.notify();
+                        gui.notify_browser(cx);
                     }
                 });
             })
@@ -127,7 +127,7 @@ impl Gui {
                         .label(l.text(Key::ClosePanel))
                         .on_click(cx.listener(|gui, _, _, cx| {
                             gui.file_view = None;
-                            cx.notify();
+                            gui.notify_browser(cx);
                         })),
                 );
             let body = if let Some(image) = &view.image {
@@ -152,8 +152,8 @@ impl Gui {
                 .child(header)
                 .child(div().flex_1().min_h_0().child(body));
         }
-        let count = self.state.browser.visible_count();
-        let selected = self.state.browser.selected_count();
+        let count = self.state.browser().visible_count();
+        let selected = self.state.browser().selected_count();
         let theme = cx.theme();
         let header = h_flex()
             .h(px(32.))
@@ -233,13 +233,22 @@ impl Gui {
 
     fn tree_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.state.busy() {
-            self.state.browser.update(action);
-            cx.notify();
+            let selection = matches!(action, Action::Select(_) | Action::Clear);
+            self.state.update_browser(action);
+            // The command panel outside this entity also displays selected paths.
+            if selection
+                && self.state.page == crate::state::Page::Extract
+                && self.panel == Some(super::Panel::Preview)
+            {
+                cx.notify();
+            } else {
+                self.notify_browser(cx);
+            }
         }
     }
 
     fn tree_row(&self, pos: usize, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let row = self.state.browser.row(pos)?;
+        let row = self.state.browser().row(pos)?;
         let index = row.index;
         let theme = cx.theme();
         let hover = theme.list_hover;
@@ -326,7 +335,7 @@ impl Gui {
         let busy = self.locked();
         let preview = self
             .state
-            .browser
+            .browser()
             .properties(index)
             .is_some_and(|e| e.regular && e.size.is_some());
         let selectable = row.selectable;
@@ -363,7 +372,7 @@ impl Gui {
                             move |_, _, cx| {
                                 let _ = copy.update(cx, |gui, cx| {
                                     if current(gui)
-                                        && let Some(entry) = gui.state.browser.properties(index)
+                                        && let Some(entry) = gui.state.browser().properties(index)
                                     {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             entry.path.to_owned(),

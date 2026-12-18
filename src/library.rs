@@ -66,27 +66,65 @@ pub(crate) fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io:
 }
 
 // Lock a stable inode across the read and atomic replacement of either JSON file.
-pub(crate) struct DirectoryLock(fs::File);
+pub(crate) struct ConfigLock(fs::File, fs::File);
 
-impl Drop for DirectoryLock {
+impl Drop for ConfigLock {
     fn drop(&mut self) {
         // A concurrent fork may keep a duplicate descriptor until exec.
         // Closing our descriptor alone would leave the next transaction locked.
         let _ = self.0.unlock();
+        let _ = self.1.unlock();
     }
 }
 
-pub(crate) fn lock_directory(path: &Path) -> io::Result<DirectoryLock> {
+pub(crate) fn lock_file(path: &Path) -> io::Result<ConfigLock> {
+    // Writers are short-lived but fsync may overlap another window's startup.
+    for delay in [1, 2, 4, 8, 16, 32, 64] {
+        match try_lock_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(delay))
+            }
+            result => return result,
+        }
+    }
+    try_lock_file(path)
+}
+
+fn try_lock_file(path: &Path) -> io::Result<ConfigLock> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("configuration path"))?;
     fs::create_dir_all(dir)?;
-    let lock = fs::File::open(dir)?;
+    // Honor both older directory-only writers and sibling-only writers.
+    // Always acquire the two nonblocking locks in the same order.
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(flags.bits() as i32)
+        .open(path.with_extension("lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::Error::other("configuration lock"));
+    }
     lock.try_lock()?;
-    Ok(DirectoryLock(lock))
+    let directory = fs::File::open(dir)?;
+    directory.try_lock()?;
+    Ok(ConfigLock(lock, directory))
 }
 
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<Vec<u8>> {
+    write_if(path, value, || Ok(()))
+}
+
+pub(crate) fn write_if(
+    path: &Path,
+    value: &impl Serialize,
+    before_commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("configuration path"))?;
@@ -97,6 +135,7 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<Vec<u8>> 
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut file, &bytes)?;
     file.as_file().sync_all()?;
+    before_commit()?;
     file.persist(path)?;
     Ok(bytes)
 }
@@ -110,12 +149,28 @@ impl Library {
     pub fn load() -> io::Result<Self> {
         read(&location()?)
     }
+    pub fn edit(edit: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let mut current = Self::default();
+        current.update_at(&location()?, edit)?;
+        Ok(current)
+    }
+
+    pub fn recording(path: String) -> io::Result<Self> {
+        Self::edit(|current| {
+            if current.remember && !path.is_empty() {
+                current.recent.retain(|p| p != &path);
+                current.recent.insert(0, path);
+                current.recent.truncate(10);
+            }
+        })
+    }
+
     pub fn update(&mut self, edit: impl FnOnce(&mut Self)) -> io::Result<()> {
         self.update_at(&location()?, edit)
     }
 
     fn update_at(&mut self, path: &Path, edit: impl FnOnce(&mut Self)) -> io::Result<()> {
-        let _lock = lock_directory(path)?;
+        let _lock = lock_file(path)?;
         let mut current: Self = read(path)?;
         edit(&mut current);
         if !current.remember {
@@ -128,13 +183,7 @@ impl Library {
 
     pub fn record(&mut self, path: String) -> io::Result<()> {
         if self.remember && !path.is_empty() {
-            self.update(|current| {
-                if current.remember {
-                    current.recent.retain(|p| p != &path);
-                    current.recent.insert(0, path);
-                    current.recent.truncate(10);
-                }
-            })?;
+            *self = Self::recording(path)?;
         }
         Ok(())
     }
@@ -228,12 +277,32 @@ mod tests {
     fn inherited_descriptor_cannot_keep_a_finished_transaction_locked() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("queue.json");
-        let lock = lock_directory(&path)?;
+        let lock = lock_file(&path)?;
         let _inherited = lock.0.try_clone()?;
-        assert!(lock_directory(&path).is_err());
+        assert!(lock_file(&path).is_err());
         drop(lock);
-        let _new_owner = lock_directory(&path)?;
+        let _new_owner = lock_file(&path)?;
         Ok(())
+    }
+
+    #[test]
+    fn directory_only_and_sibling_only_writers_both_exclude_new_clients() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.json");
+        let parent = fs::File::open(dir.path())?;
+        parent.try_lock()?;
+        assert!(lock_file(&path).is_err());
+        parent.unlock()?;
+        let both = lock_file(&path)?;
+        assert!(parent.try_lock().is_err());
+        assert!(
+            fs::File::open(path.with_extension("lock"))?
+                .try_lock()
+                .is_err()
+        );
+        drop(both);
+        parent.try_lock()?;
+        parent.unlock()
     }
 
     #[test]
@@ -245,7 +314,7 @@ mod tests {
             lib.remember = true;
             lib.recent.push("one.dwarfs".into());
         })?;
-        let _lock = lock_directory(&path)?;
+        let _lock = lock_file(&path)?;
         assert!(
             library
                 .update_at(&path, |lib| lib.remember = false)

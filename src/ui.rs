@@ -1,5 +1,8 @@
 //! GPUI adapter. State owns validation, job scheduling and all tool execution.
+mod explorer;
 mod labels;
+mod log;
+mod navigation;
 mod packing;
 mod panels;
 mod picker;
@@ -49,6 +52,11 @@ enum Edit {
     Remove,
 }
 
+const TAB_HEIGHT: f32 = 42.;
+const IMAGE_TAB_HEIGHT: f32 = 33.;
+const STATUS_HEIGHT: f32 = 33.;
+type Save = Box<dyn FnOnce() -> std::io::Result<library::Library> + Send>;
+
 struct Gui {
     state: State,
     library: library::Library,
@@ -57,13 +65,21 @@ struct Gui {
     fields: [Entity<InputState>; Field::COUNT],
     value: Entity<InputState>,
     search: Entity<InputState>,
+    image_browser: Entity<explorer::ImageBrowser>,
     filter: Entity<InputState>,
-    output: Entity<TextareaState>,
-    displayed: SharedString,
-    detail_rows: usize,
+    output_panel: Entity<log::OutputPanel>,
+    pack_panel: Entity<packing::PackingProgress>,
+    sidebar_view: Entity<view::Bar>,
+    tab_view: Entity<view::Bar>,
+    status_view: Entity<view::Bar>,
+    notice: Option<String>,
+    close_after_save: bool,
     file_view: Option<tree::FileView>,
     tree_scroll: gpui_kit::UniformListScrollHandle,
     tree_revision: u64,
+    tree_search: Option<gpui_kit::Task<()>>,
+    saving: bool,
+    saves: std::collections::VecDeque<Save>,
     tabs: Vec<Page>,
     panel: Option<Panel>,
     log: bool,
@@ -192,7 +208,21 @@ impl Gui {
         let value = cx.new(|cx| InputState::new(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx));
-        let output = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let owner = cx.weak_entity();
+        let sidebar_view = cx.new(|_| view::Bar::Sidebar(owner.clone()));
+        let tab_view = cx.new(|_| view::Bar::Tabs(owner.clone()));
+        let status_view = cx.new(|_| view::Bar::Status(owner.clone()));
+        let pack_panel = cx.new(|_| packing::PackingProgress(owner.clone()));
+        let output_panel =
+            cx.new(|cx| log::OutputPanel::new(owner.clone(), filter.clone(), window, cx));
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |gui, _| {
+                    gui.close_after_save = gui.saving;
+                    !gui.saving
+                })
+                .unwrap_or(true)
+        });
         let (language, listener) = sidebar::language_select(state.language, window, cx);
         let mut subscriptions = vec![listener];
         for f in FIELDS {
@@ -212,7 +242,7 @@ impl Gui {
                     if matches!(event, InputEvent::Change) {
                         // An edited image path is only a draft until Enter or a successful picker.
                         if f != Field::Image {
-                            *gui.state.field_mut(f) = field.read(cx).value().to_string();
+                            gui.state.set_field(f, field.read(cx).value().to_string());
                         }
                         cx.notify();
                     }
@@ -222,18 +252,7 @@ impl Gui {
         subscriptions.push(
             cx.subscribe_in(&search, window, |gui, field, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    gui.state
-                        .browser
-                        .update(browser::Action::Search(field.read(cx).value().to_string()));
-                    gui.tree_scroll = Default::default();
-                    cx.notify();
-                }
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe_in(&filter, window, |gui, _, event, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    gui.sync_output(window, cx);
+                    gui.search_tree(field.read(cx).value().to_string(), cx);
                 }
             }),
         );
@@ -266,9 +285,7 @@ impl Gui {
                                     g.log = false;
                                 } else {
                                     g.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                    g.state
-                                        .browser
-                                        .update(browser::Action::Search(String::new()));
+                                    g.search_tree(String::new(), cx);
                                     g.tree_scroll = Default::default();
                                 }
                             }
@@ -277,13 +294,14 @@ impl Gui {
                         return;
                     } else if key.modifiers.control && key.key == "f" {
                         let target = if g.in_tree()
-                            && !g.state.browser.over_limit
+                            && !g.state.browser().over_limit
                             && !g.expanded
                             && !g.log
                         {
                             &g.search
                         } else {
                             g.log = true;
+                            g.update_output(window, cx);
                             &g.filter
                         };
                         target.update(cx, |s, cx| {
@@ -301,6 +319,8 @@ impl Gui {
             }
         }));
         let page = state.page;
+        let owner = cx.weak_entity();
+        let image_browser = cx.new(|_| explorer::ImageBrowser { owner });
         let mut gui = Self {
             library,
             settings: settings::Settings::new(window, cx),
@@ -311,13 +331,21 @@ impl Gui {
             fields,
             value,
             search,
+            image_browser,
             filter,
-            output,
-            displayed: SharedString::default(),
-            detail_rows: panels::ROW_BATCH,
+            output_panel,
+            pack_panel,
+            sidebar_view,
+            tab_view,
+            status_view,
+            notice: None,
+            close_after_save: false,
             file_view: None,
             tree_scroll: Default::default(),
             tree_revision: 0,
+            tree_search: None,
+            saving: false,
+            saves: Default::default(),
             panel: None,
             expanded: false,
             picking: false,
@@ -335,7 +363,7 @@ impl Gui {
     }
 
     fn in_tree(&self) -> bool {
-        self.state.browser.is_loaded()
+        self.state.browser().is_loaded()
             && (self.state.page == Page::Inspect
                 || (self.state.page == Page::Extract && self.extract_tree))
     }
@@ -347,124 +375,7 @@ impl Gui {
         self.state.has_image() && !self.image_draft(cx)
     }
     fn locked(&self) -> bool {
-        self.state.busy() || self.picking || self.confirm.is_some()
-    }
-    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        if !self.tabs.contains(&page) {
-            self.tabs.push(page);
-        }
-        self.file_view = None;
-        self.state.packing = None;
-        self.state.page = page;
-        self.extract_tree = false;
-
-        self.panel = None;
-        self.expanded = false;
-        self.log = false;
-        if page == Page::Mount {
-            self.state.refresh_mounts();
-        }
-        cx.notify();
-    }
-    fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        if self.confirm.is_none() {
-            self.panel = (self.panel != Some(panel)).then_some(panel);
-            self.expanded = false;
-            cx.notify();
-        }
-    }
-    fn set_field(&mut self, f: Field, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if f == Field::Image {
-            self.state.select_image(path.clone());
-        } else {
-            *self.state.field_mut(f) = path.clone();
-        }
-        self.fields[f as usize].update(cx, |input, cx| input.set_value(path, window, cx));
-        cx.notify();
-    }
-    fn commit_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.page == Page::Inspect {
-            self.open_image(path, window, cx);
-        } else {
-            self.state.open_image(path);
-            self.sync_image(window, cx);
-        }
-    }
-
-    fn open_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        self.state.open_image(path);
-        self.activate_image(window, cx);
-    }
-
-    fn reset_tree_view(&mut self) {
-        self.tree_revision = self.tree_revision.wrapping_add(1);
-        self.file_view = None;
-        self.tree_scroll = Default::default();
-    }
-
-    fn sync_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_output(window, cx);
-        for field in [
-            Field::Image,
-            Field::Destination,
-            Field::Pattern,
-            Field::Mountpoint,
-        ] {
-            let value = self.state.field(field);
-            if self.fields[field as usize].read(cx).value().as_str() != value {
-                self.fields[field as usize].update(cx, |input, cx| {
-                    input.set_value(value.to_owned(), window, cx)
-                });
-            }
-        }
-        self.sync_settings(window, cx);
-        self.search.update(cx, |input, cx| {
-            input.set_value(self.state.browser.query().to_owned(), window, cx)
-        });
-        self.reset_tree_view();
-    }
-
-    fn activate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_image(window, cx);
-        self.navigate(Page::Inspect, window, cx);
-    }
-    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        if self.image_draft(cx) {
-            self.sync_image(window, cx);
-        }
-        self.go(page, cx);
-        if page == Page::Inspect && !self.state.browser.is_loaded() && self.state.has_image() {
-            self.load_tree(window, cx);
-        }
-    }
-    fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.browser.is_loaded() {
-            self.extract_tree = self.state.page == Page::Extract;
-            self.log = false;
-            cx.notify();
-        } else {
-            self.load_tree(window, cx);
-        }
-    }
-
-    fn load_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() || !self.state.has_image() {
-            return;
-        }
-        self.reset_tree_view();
-        self.extract_tree = self.state.page == Page::Extract;
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        self.start(window, cx, State::load_tree);
-        self.log = self.state.status == Status::Failed;
+        self.state.busy() || self.saving || self.picking || self.confirm.is_some()
     }
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut State)) {
         if self.locked() {
@@ -498,6 +409,28 @@ impl Gui {
             }
         }
         self.sync_output(window, cx);
+        self.watch_job(window, cx);
+    }
+
+    fn edit_queue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut State),
+    ) {
+        if self.locked() {
+            return;
+        }
+        self.read_settings(window, cx);
+        edit(&mut self.state);
+        if let Some(error) = self.state.take_queue_error() {
+            self.notice = Some(error);
+        }
+        self.watch_job(window, cx);
+        cx.notify();
+    }
+
+    fn watch_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.busy() {
             return;
         }
@@ -507,13 +440,27 @@ impl Gui {
                 executor.timer(Duration::from_millis(80)).await;
                 let active = weak.update_in(cx, |gui, window, cx| {
                     let status = gui.state.status;
+                    let editing = gui.state.editing_queue();
+                    let queued = gui.state.queued().len();
                     let progress = gui.state.percent;
                     let elapsed = gui.state.packing.as_ref().map(|p| p.elapsed.as_secs());
                     if let Some(path) = gui.state.poll()
-                        && let Err(e) = gui.library.record(path)
+                        && gui.library.remember
                     {
-                        gui.state.output.push_str(&format!("\n{e}"));
-                        gui.log = true;
+                        gui.schedule_save(
+                            window,
+                            cx,
+                            Box::new(move || library::Library::recording(path)),
+                        );
+                    }
+                    if editing {
+                        if !gui.state.busy() {
+                            if let Some(error) = gui.state.take_queue_error() {
+                                gui.notice = Some(error);
+                            }
+                            cx.notify();
+                        }
+                        return gui.state.busy();
                     }
                     if !gui.state.busy() {
                         let image = gui.state.field(Field::Image);
@@ -531,15 +478,25 @@ impl Gui {
                             gui.log = true;
                         }
                     }
-                    if elapsed != gui.state.packing.as_ref().map(|p| p.elapsed.as_secs()) {
+                    let job_changed = !gui.state.busy()
+                        || status != gui.state.status
+                        || queued != gui.state.queued().len();
+                    let progress_changed = progress != gui.state.percent;
+                    if job_changed
+                        || (progress_changed && (gui.state.packing.is_none() || gui.expanded))
+                    {
                         cx.notify();
                     }
-                    if status != gui.state.status
-                        || progress != gui.state.percent
-                        || gui.displayed.as_str() != gui.state.output
+                    // Refresh secondary counters with the clock while the percentage is stable.
+                    if !gui.expanded
+                        && gui.state.packing.is_some()
+                        && (job_changed
+                            || progress_changed
+                            || elapsed != gui.state.packing.as_ref().map(|p| p.elapsed.as_secs()))
                     {
-                        gui.sync_output(window, cx);
+                        App::notify(cx, gui.pack_panel.entity_id());
                     }
+                    gui.update_output(window, cx);
                     gui.state.busy()
                 });
                 if !matches!(active, Ok(true)) {

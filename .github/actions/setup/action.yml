@@ -1,0 +1,26 @@
+name: Prepare Studio tools
+description: Install the pinned Rust and mise tools, optionally with the desktop test environment.
+inputs:
+  desktop:
+    description: Install Linux desktop dependencies and DwarFS
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install Linux build and test dependencies
+      if: inputs.desktop == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libvulkan-dev libfontconfig1-dev libx11-dev libxi-dev libxkbcommon-x11-dev libxcb1-dev libdbus-1-dev pkg-config bubblewrap desktop-file-utils fonts-dejavu-core xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri apparmor
+        .github/scripts/install-dwarfs.sh
+    - name: Install the Rust version declared by this package
+      shell: bash
+      run: |
+        version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+        rustup toolchain install "$version" --profile minimal --component rustfmt,clippy,llvm-tools-preview
+        echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: 2026.12.9
+        cache: false

@@ -282,10 +282,12 @@ fn list_validation_cancels_before_resolving_entries_and_rejects_filters() -> std
     tools.options.input_list = list.display().to_string();
     let mut cmd = Command::new("mkdwarfs");
     assert_eq!(
-        tools
-            .options
-            .input_files(&mut cmd, Some((dir.path(), &AtomicBool::new(true))))
-            .unwrap_err(),
+        pack::input_files(
+            &tools.options,
+            &mut cmd,
+            Some((dir.path(), dir.path(), &AtomicBool::new(true)))
+        )
+        .unwrap_err(),
         message(Key::Cancelled)
     );
     tools.options.filters = "- skip".into();

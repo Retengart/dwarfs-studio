@@ -1,15 +1,19 @@
 use super::*;
-use crate::state::PackRun;
+
 use gpui_kit::component::progress::Progress;
 
-impl Gui {
-    pub(super) fn pack_view(
-        &self,
-        run: &PackRun,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + 'static {
-        let s = &self.state;
+pub(super) struct PackingProgress(pub(super) gpui_kit::WeakEntity<Gui>);
+
+impl Render for PackingProgress {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.0.upgrade() else {
+            return div().into_any_element();
+        };
+        let s = &owner.read(cx).state;
+        let Some(run) = &s.packing else {
+            return div().into_any_element();
+        };
+        let compact = window.viewport_size().height < px(645.);
         let l = s.language;
         let m = &run.metrics;
         let dim = cx.theme().muted_foreground;
@@ -144,13 +148,17 @@ impl Gui {
                             .primary()
                             .icon(IconName::FolderOpen)
                             .label(Page::Inspect.label_in(l))
-                            .on_click(cx.listener(|g, _, w, cx| g.navigate(Page::Inspect, w, cx))),
+                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                g.navigate(Page::Inspect, w, cx)
+                            })),
                     )
                     .child(
                         Button::new("pack-again")
                             .outline()
                             .label(l.text(Key::PackAgain))
-                            .on_click(cx.listener(|g, _, _, cx| g.go(Page::Pack, cx))),
+                            .on_click(
+                                window.listener_for(&owner, |g, _, _, cx| g.go(Page::Pack, cx)),
+                            ),
                     ),
             );
         } else {
@@ -163,7 +171,7 @@ impl Gui {
                             .outline()
                             .label(l.text(Key::Cancel))
                             .disabled(!s.cancellable() || s.status == Status::Cancelling)
-                            .on_click(cx.listener(|g, _, _, cx| {
+                            .on_click(window.listener_for(&owner, |g, _, _, cx| {
                                 g.state.cancel();
                                 cx.notify();
                             })),
@@ -185,9 +193,10 @@ impl Gui {
             );
         }
         div()
-            .flex_1()
+            .size_full()
             .min_h_0()
             .overflow_y_scrollbar()
             .child(v_flex().items_center().child(body))
+            .into_any_element()
     }
 }

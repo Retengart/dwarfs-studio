@@ -81,27 +81,25 @@ impl DetailSection {
         cmd.arg(format!("--detail={detail}"));
     }
 
-    pub(crate) fn load(self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Report> {
+    pub(super) fn command(self, tools: &Tools, image: &Path) -> Result<std::process::Command> {
         let mut cmd = super::sandbox(tools, super::DWARFSCK, image, None)?;
         cmd.env("TZ", "UTC");
         super::inspect_input(&mut cmd, tools, Path::new("/input.dwarfs"))?;
         self.args(&mut cmd);
-        let bytes = super::bounded_report(cmd, stop)?
+        Ok(cmd)
+    }
+
+    pub(crate) fn load(self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Report> {
+        let cmd = self.command(tools, image)?;
+        let bytes = super::bounded_report(cmd, stop, 8 * 1024 * 1024)?
             .ok_or_else(|| message(Key::DetailLimit).to_owned())?;
         let output = match self {
             Self::Overview | Self::Compression => summary(image, &bytes, self)?,
             Self::Metadata | Self::Sections => {
                 text_rows(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
             }
-            Self::Json | Self::History => {
-                let json: serde_json::Value =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if self == Self::Json {
-                    serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?
-                } else {
-                    history(&json)
-                }
-            }
+            Self::Json => json_text(bytes)?,
+            Self::History => history(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
         };
         Ok(Report {
             partial: false,
@@ -110,6 +108,16 @@ impl DetailSection {
             details: Some(self),
         })
     }
+}
+
+fn json_text(bytes: Vec<u8>) -> Result<String> {
+    if bytes.len() > 256 * 1024 {
+        // Validate without allocating a Value tree or a potentially much larger pretty print.
+        serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).map_err(|e| e.to_string())?;
+        return String::from_utf8(bytes).map_err(|e| e.to_string());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&json).map_err(|e| e.to_string())
 }
 
 // One row per line for the same filtering and clipboard semantics as the log.
@@ -282,6 +290,16 @@ mod tests {
         assert!(!output.contains("private"));
         assert_eq!(compressed(0, Some(0)), "0 B");
         assert_eq!(compressed(512, Some(1024)), "512 B  (50.00%)");
+    }
+
+    #[test]
+    fn large_json_retains_numbers_and_original_whitespace_without_pretty_expansion() {
+        let input = format!(
+            r#"{{ "path":"{}", "ratio":0.1234567890123456789 }}"#,
+            "x".repeat(262144)
+        );
+        assert_eq!(json_text(input.as_bytes().to_vec()).unwrap(), input);
+        assert!(json_text(vec![b'!'; 262145]).is_err());
     }
 
     #[test]

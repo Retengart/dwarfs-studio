@@ -1,11 +1,12 @@
 //! Browse the structured tree, never split a --list listing on newlines.
 use crate::locale::{Key, message};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub enum Action {
     Search(String),
+    ApplySearch(SearchResult),
     Expand(usize),
     Select(usize),
     Clear,
@@ -40,15 +41,23 @@ struct Entry {
     modestring: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SearchResult {
+    entries: Arc<Vec<Entry>>,
+    query: String,
+    matches: Vec<usize>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Browser {
     loaded: bool,
     pub over_limit: bool,
-    entries: Vec<Entry>,
+    entries: Arc<Vec<Entry>>,
     expanded: BTreeSet<usize>,
     selected: BTreeSet<usize>,
     query: String,
     visible: Vec<usize>,
+    matches: Vec<usize>,
 }
 
 enum TreeError {
@@ -76,20 +85,30 @@ impl Browser {
         if listing.root.kind != "directory" {
             return Err(invalid());
         }
-        let mut tree = Self::default();
-        match tree.append(listing.root.inodes.ok_or_else(invalid)?, "", 0, &mut budget) {
+        let mut entries = Vec::new();
+        match Self::append(
+            &mut entries,
+            listing.root.inodes.ok_or_else(invalid)?,
+            "",
+            0,
+            &mut budget,
+        ) {
             Err(TreeError::Limit) => return Ok(Self::limited()),
             Err(TreeError::Invalid) => return Err(invalid()),
             Ok(_) => {}
         }
-        tree.loaded = true;
+        let mut tree = Self {
+            loaded: true,
+            entries: Arc::new(entries),
+            ..Self::default()
+        };
         tree.refresh();
         Ok(tree)
     }
 
     // Limit expansion of shared path prefixes in untrusted images.
     fn append(
-        &mut self,
+        entries: &mut Vec<Entry>,
         nodes: Vec<Node>,
         prefix: &str,
         depth: usize,
@@ -105,10 +124,10 @@ impl Browser {
             *budget = budget
                 .checked_sub(path.len() + size_of::<Entry>())
                 .ok_or(TreeError::Limit)?;
-            let i = self.entries.len();
+            let i = entries.len();
             let directory = node.kind == "directory";
             let selectable = matches!(node.kind.as_str(), "file" | "link");
-            self.entries.push(Entry {
+            entries.push(Entry {
                 path,
                 depth,
                 directory,
@@ -121,16 +140,17 @@ impl Browser {
                     .filter(|m| m.len() <= 16 && m.bytes().all(|c| c.is_ascii_graphic())),
             });
             if directory {
-                let child_prefix = format!("{}/", self.entries[i].path);
+                let child_prefix = format!("{}/", entries[i].path);
                 // dwarfsextract's pattern mode skips empty directories.
-                self.entries[i].selectable = self.append(
+                entries[i].selectable = Self::append(
+                    entries,
                     node.inodes.ok_or(TreeError::Invalid)?,
                     &child_prefix,
                     depth + 1,
                     budget,
                 )?;
             }
-            any |= self.entries[i].selectable;
+            any |= entries[i].selectable;
         }
         Ok(any)
     }
@@ -177,30 +197,56 @@ impl Browser {
 
     fn refresh(&mut self) {
         self.visible.clear();
-        let query = unicase::UniCase::new(&self.query).to_folded_case();
         let mut depth = 0;
         for (i, entry) in self.entries.iter().enumerate() {
-            if query.is_empty() {
-                if entry.depth > depth {
-                    continue;
-                }
-                depth = entry.depth + usize::from(self.expanded.contains(&i));
-            } else if !unicase::UniCase::new(&entry.path)
-                .to_folded_case()
-                .contains(&query)
-            {
+            if entry.depth > depth {
                 continue;
             }
+            depth = entry.depth + usize::from(self.expanded.contains(&i));
             self.visible.push(i);
+        }
+    }
+
+    /// The worker shares only immutable paths. UI selection and expansion stay local.
+    pub fn search_job(&self, query: String) -> impl FnOnce() -> Action + Send + use<> {
+        let entries = self.entries.clone();
+        move || {
+            let needle = unicase::UniCase::new(&query).to_folded_case();
+            let mut matches = Vec::new();
+            if !needle.is_empty() {
+                let mut ascii = String::new();
+                for (i, entry) in entries.iter().enumerate() {
+                    let hit = if entry.path.is_ascii() {
+                        ascii.clear();
+                        ascii.push_str(&entry.path);
+                        ascii.make_ascii_lowercase();
+                        ascii.contains(&needle)
+                    } else {
+                        unicase::UniCase::new(&entry.path)
+                            .to_folded_case()
+                            .contains(&needle)
+                    };
+                    if hit {
+                        matches.push(i);
+                    }
+                }
+            }
+            Action::ApplySearch(SearchResult {
+                entries,
+                query,
+                matches,
+            })
         }
     }
 
     pub fn update(&mut self, action: Action) {
         match action {
-            Action::Search(query) => {
-                self.query = query;
-
-                self.refresh();
+            Action::Search(query) => self.update(self.search_job(query)()),
+            Action::ApplySearch(result) => {
+                if Arc::ptr_eq(&self.entries, &result.entries) {
+                    self.query = result.query;
+                    self.matches = result.matches;
+                }
             }
             Action::Expand(i) => {
                 if self.entries.get(i).is_some_and(|e| e.directory) {
@@ -219,11 +265,19 @@ impl Browser {
         }
     }
 
+    fn rows(&self) -> &[usize] {
+        if self.query.is_empty() {
+            &self.visible
+        } else {
+            &self.matches
+        }
+    }
+
     pub fn visible_count(&self) -> usize {
-        self.visible.len()
+        self.rows().len()
     }
     pub fn row(&self, position: usize) -> Option<Row<'_>> {
-        let index = *self.visible.get(position)?;
+        let index = *self.rows().get(position)?;
         let entry = &self.entries[index];
         let searching = !self.query.is_empty();
         Some(Row {
@@ -287,10 +341,10 @@ mod tests {
         ]}}"#,
         )
         .unwrap();
-        assert_eq!(tree.visible, [0, 2, 3]);
+        assert_eq!(tree.rows(), [0, 2, 3]);
         tree.update(Action::Select(2));
         tree.update(Action::Search("dir/X".into()));
-        assert_eq!(tree.visible, [1]);
+        assert_eq!(tree.rows(), [1]);
         tree.update(Action::Select(1));
         assert_eq!(
             tree.patterns(),
@@ -298,11 +352,26 @@ mod tests {
         );
         tree.update(Action::Search(String::new()));
         tree.update(Action::Expand(0));
-        assert_eq!(tree.visible, [0, 1, 2, 3]);
+        assert_eq!(tree.rows(), [0, 1, 2, 3]);
         tree.update(Action::Clear);
         tree.update(Action::Select(0));
         tree.update(Action::Select(3));
         assert_eq!(tree.patterns(), [":i:Dir/**"]);
+    }
+
+    #[test]
+    fn search_from_replaced_listing_cannot_supply_stale_indices() {
+        let first = Browser::parse(
+            r#"{"root":{"type":"directory","inodes":[{"name":"ΟΣ","type":"file"}]}}"#.as_bytes(),
+        )
+        .unwrap();
+        let mut other = Browser::parse(br#"{"root":{"type":"directory","inodes":[]}}"#).unwrap();
+        let result = first.search_job("Σ".into())();
+        other.update(result.clone());
+        assert_eq!(other.visible_count(), 0);
+        let mut first = first;
+        first.update(result);
+        assert_eq!(first.row(0).unwrap().name, "ΟΣ");
     }
 
     #[test]
@@ -336,7 +405,7 @@ mod tests {
         tree.update(Action::Search("entry-999".into()));
         assert_eq!(tree.row(0).unwrap().name, "entry-999");
         assert!(tree.row(1).is_none());
-        assert_eq!(tree.visible, [999]);
+        assert_eq!(tree.rows(), [999]);
     }
 
     #[test]

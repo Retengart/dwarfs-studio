@@ -39,7 +39,7 @@ impl Settings {
                     if key == Key::AdvOffset {
                         gui.update_offset(text, window, cx);
                     } else {
-                        *value(&mut gui.state.options) = text;
+                        gui.state.edit_options(|o| *value(o) = text);
                     }
                     cx.notify();
                 }
@@ -104,23 +104,23 @@ impl Gui {
     }
 
     pub(super) fn read_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut offset = None;
-        for field in &self.settings.fields {
-            let text = field.input.read(cx).value().to_string();
-            if field.key == Key::AdvOffset {
-                offset = Some(text);
-            } else {
-                *(field.value)(&mut self.state.options) = text;
+        let changed = self.state.edit_options(|o| {
+            for field in &self.settings.fields {
+                *(field.value)(o) = field.input.read(cx).value().to_string();
             }
-        }
-        if let Some(value) = offset {
-            self.update_offset(value, window, cx);
+        });
+        if changed {
+            self.reset_tree_view();
+            self.search
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            self.sync_output(window, cx);
         }
     }
 
     pub(super) fn sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut options = self.state.options().clone();
         for field in &self.settings.fields {
-            let value = (field.value)(&mut self.state.options);
+            let value = (field.value)(&mut options);
             if field.input.read(cx).value().as_str() != value.as_str() {
                 field
                     .input
@@ -134,7 +134,7 @@ impl Gui {
         let state = &self.state;
         let l = state.language;
         let busy = self.locked();
-        let o = &state.options;
+        let o = state.options();
         let mut panel = v_flex().gap_3().w_full().min_w_0();
         let choice = match state.page {
             Page::Pack => {
@@ -145,7 +145,7 @@ impl Gui {
                         .label(l.text(Key::AdvRecompress))
                         .disabled(busy)
                         .on_change(cx.listener(|gui, on: &bool, _, cx| {
-                            gui.state.options.recompress = *on;
+                            gui.state.edit_options(|o| o.recompress = *on);
                             cx.notify();
                         })),
                 );
@@ -187,8 +187,7 @@ impl Gui {
                                 button.outline()
                             };
                             button.on_click(cx.listener(move |gui, _, _, cx| {
-                                let options = &mut gui.state.options;
-                                match key {
+                                gui.state.edit_options(|options| match key {
                                     Key::AdvCodec => options.codec = value.into(),
                                     Key::AdvChecksum => options.checksum = value.into(),
                                     Key::AdvFormat => {
@@ -199,7 +198,7 @@ impl Gui {
                                         }
                                     }
                                     _ => unreachable!(),
-                                }
+                                });
                                 cx.notify();
                             }))
                         })),
@@ -271,7 +270,7 @@ impl Gui {
                     .label(l.text(Key::AdvRemoveHeader))
                     .disabled(busy)
                     .on_change(cx.listener(|gui, on: &bool, _, cx| {
-                        gui.state.options.remove_header = *on;
+                        gui.state.edit_options(|o| o.remove_header = *on);
                         cx.notify();
                     })),
             );
@@ -284,7 +283,7 @@ impl Gui {
                     .label(l.text(Key::AdvKeep))
                     .disabled(busy)
                     .on_change(cx.listener(|gui, on: &bool, _, cx| {
-                        gui.state.options.keep_times = *on;
+                        gui.state.edit_options(|o| o.keep_times = *on);
                         cx.notify();
                     })),
             );
@@ -296,14 +295,46 @@ impl Gui {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut library::Library),
+        edit: impl FnOnce(&mut library::Library) + Send + 'static,
     ) {
-        if let Err(e) = self.library.update(edit) {
-            self.state.fail(e.to_string());
-            self.log = true;
-            self.sync_output(window, cx);
+        self.schedule_save(window, cx, Box::new(move || library::Library::edit(edit)));
+    }
+
+    // One writer per window, so a slow fsync cannot reorder successive preferences.
+    pub(super) fn schedule_save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        save: Save,
+    ) {
+        if self.saving {
+            self.saves.push_back(save);
+            return;
         }
+        self.saving = true;
         cx.notify();
+        let task = cx.background_executor().spawn(async move { save() });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |gui, window, cx| {
+                gui.saving = false;
+                match result {
+                    Ok(library) => gui.library = library,
+                    Err(error) => {
+                        gui.notice = Some(error.to_string());
+                        gui.close_after_save = false;
+                    }
+                }
+                if let Some(next) = gui.saves.pop_front() {
+                    gui.schedule_save(window, cx, next);
+                } else if gui.close_after_save {
+                    window.remove_window();
+                    return;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn set_profile(
@@ -317,9 +348,9 @@ impl Gui {
         self.settings
             .name
             .update(cx, |field, cx| field.set_value(name, window, cx));
-        *self.state.field_mut(Field::Level) = level;
+        self.state.set_field(Field::Level, level);
         self.update_offset(options.offset.clone(), window, cx);
-        self.state.options = options;
+        self.state.edit_options(|o| *o = options);
         self.sync_settings(window, cx);
     }
 
@@ -363,9 +394,9 @@ impl Gui {
                                 gui.read_settings(window, cx);
                                 let profile = (
                                     gui.state.field(Field::Level).into(),
-                                    gui.state.options.profile(),
+                                    gui.state.options().profile(),
                                 );
-                                gui.save_library(window, cx, |lib| {
+                                gui.save_library(window, cx, move |lib| {
                                     lib.profiles.insert(name, profile);
                                 });
                             })),
@@ -416,7 +447,8 @@ impl Gui {
                             .disabled(busy)
                             .label(l.text(Key::Remove))
                             .on_click(cx.listener(move |gui, _, window, cx| {
-                                gui.save_library(window, cx, |lib| {
+                                let delete = delete.clone();
+                                gui.save_library(window, cx, move |lib| {
                                     lib.profiles.remove(&delete);
                                 });
                             })),
@@ -436,7 +468,8 @@ impl Gui {
                         .label(l.text(Key::Remember))
                         .disabled(busy)
                         .on_change(cx.listener(|gui, on: &bool, window, cx| {
-                            gui.save_library(window, cx, |lib| lib.remember = *on);
+                            let remember = *on;
+                            gui.save_library(window, cx, move |lib| lib.remember = remember);
                         })),
                 ),
         );

@@ -1,7 +1,4 @@
 use super::*;
-use crate::operations::DetailSection;
-pub(super) const ROW_BATCH: usize = 100;
-use gpui_kit::{ClipboardItem, component::progress::Progress};
 
 impl Panel {
     fn title(self) -> Key {
@@ -16,35 +13,7 @@ impl Panel {
     }
 }
 
-pub(super) fn filtered(output: &str, query: &str) -> SharedString {
-    if query.is_empty() {
-        return output.to_owned().into();
-    }
-    let needle = unicase::UniCase::new(query).to_folded_case();
-    output
-        .lines()
-        .filter(|s| unicase::UniCase::new(s).to_folded_case().contains(&needle))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into()
-}
-
 impl Gui {
-    pub(super) fn sync_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = filtered(&self.state.output, &self.filter.read(cx).value());
-        if shown != self.displayed {
-            self.displayed = shown.clone();
-            self.detail_rows = ROW_BATCH;
-            let text = if matches!(self.state.details, None | Some(DetailSection::Json)) {
-                shown
-            } else {
-                SharedString::default()
-            };
-            self.output
-                .update(cx, |out, cx| out.set_value(text, window, cx));
-        }
-        cx.notify();
-    }
     pub(super) fn panel_view(
         &self,
         panel: Panel,
@@ -72,13 +41,7 @@ impl Gui {
                                 )
                                 .label(action.label_in(l))
                                 .on_click(cx.listener(move |g, _, w, cx| {
-                                    g.read_settings(w, cx);
-                                    if let Err(e) = g.state.enqueue(action) {
-                                        g.state.fail(e);
-                                        g.log = true;
-                                        g.sync_output(w, cx);
-                                    }
-                                    cx.notify();
+                                    g.edit_queue(w, cx, |s| s.enqueue_async(action));
                                 })),
                         );
                     }
@@ -107,11 +70,7 @@ impl Gui {
                                         .tooltip(l.text(Key::Remove))
                                         .icon(IconName::Close)
                                         .on_click(cx.listener(move |g, _, w, cx| {
-                                            if !g.state.dequeue(i) {
-                                                g.log = true;
-                                                g.sync_output(w, cx);
-                                            }
-                                            cx.notify();
+                                            g.edit_queue(w, cx, |s| s.dequeue_async(i));
                                         })),
                                 ),
                         );
@@ -123,7 +82,7 @@ impl Gui {
                     (Export::Files, l.text(Key::FileList)),
                     (Export::Json, "JSON"),
                     (Export::Raw, l.text(Key::RawMetadata)),
-                    (Export::Sha256, s.options.checksum.as_str()),
+                    (Export::Sha256, s.options().checksum.as_str()),
                 ]
                 .into_iter()
                 .enumerate()
@@ -266,290 +225,6 @@ impl Gui {
                                 }
                             })),
                     ),
-            )
-    }
-
-    pub(super) fn log_view(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + 'static {
-        let l = self.state.language;
-        let h = if self.expanded {
-            window.viewport_size().height - px(76.)
-        } else {
-            px(184.)
-        };
-        let details = self.state.details.is_some();
-        let body_h = h - px(if details { 92. } else { 54. });
-        let body = if details && self.state.details != Some(DetailSection::Json) {
-            let mut rows = v_flex().w_full();
-            for (index, line) in self.displayed.lines().enumerate() {
-                if index == self.detail_rows {
-                    rows = rows.child(
-                        Button::new("more-detail-rows")
-                            .small()
-                            .outline()
-                            .label(l.text(Key::DetailMore))
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                g.detail_rows += ROW_BATCH;
-                                cx.notify();
-                            })),
-                    );
-                    break;
-                }
-                let (key, value) = line.split_once('\t').unwrap_or(("", line));
-                rows = rows.child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap_3()
-                        .py_2()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .w(px(250.))
-                                .flex_shrink_0()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(key.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(value.to_owned()),
-                        ),
-                );
-            }
-            if self.displayed.is_empty() {
-                rows = rows.child(div().p_3().child(l.text(Key::DetailEmpty)));
-            }
-            div()
-                .h(body_h)
-                .bg(cx.theme().background)
-                .overflow_y_scrollbar()
-                .child(rows)
-                .into_any_element()
-        } else {
-            Textarea::new(&self.output)
-                .readonly(true)
-                .aria_label(l.text(Key::Output))
-                .h(body_h)
-                .into_any_element()
-        };
-        v_flex()
-            .h(h)
-            .flex_shrink_0()
-            .bg(cx.theme().sidebar)
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .px_3()
-            .pb_2()
-            .child(
-                h_flex()
-                    .h(px(42.))
-                    .gap_2()
-                    .child(
-                        Icon::new(if details {
-                            IconName::HardDrive
-                        } else {
-                            IconName::SquareTerminal
-                        })
-                        .small(),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(if details {
-                        l.text(Key::ActionInfo)
-                    } else {
-                        l.text(Key::Output)
-                    }))
-                    .child(
-                        div().w(px(180.)).child(
-                            Input::new(&self.filter)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small())
-                                .aria_label(l.text(Key::Filter)),
-                        ),
-                    )
-                    .child(
-                        Button::new("copy")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Copy)
-                            .tooltip(l.text(Key::Copy))
-                            .disabled(self.displayed.is_empty())
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    g.displayed.to_string(),
-                                ))
-                            })),
-                    )
-                    .child(
-                        Button::new("clear")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Delete)
-                            .tooltip(l.text(Key::Clear))
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|g, _, w, cx| {
-                                g.state.output.clear();
-                                g.state.details = None;
-                                if g.state.packing.is_none() {
-                                    g.state.status = Status::Ready;
-                                }
-                                g.filter.update(cx, |s, cx| s.set_value("", w, cx));
-                                g.sync_output(w, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("expand")
-                            .small()
-                            .ghost()
-                            .icon(if self.expanded {
-                                IconName::Minimize
-                            } else {
-                                IconName::Maximize
-                            })
-                            .tooltip(l.text(Key::Expand))
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                g.expanded = !g.expanded;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("close-log")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .tooltip(l.text(Key::ClosePanel))
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                g.log = false;
-                                g.expanded = false;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(self.state.details, |panel, active| {
-                let mut tabs = h_flex()
-                    .id("detail-tabs")
-                    .overflow_x_scroll()
-                    .flex_none()
-                    .h(px(38.))
-                    .gap_1();
-                for (section, title) in [
-                    (DetailSection::Overview, l.text(Key::DetailOverview)),
-                    (DetailSection::Compression, l.text(Key::DetailCompression)),
-                    (DetailSection::Metadata, l.text(Key::DetailMemory)),
-                    (DetailSection::Sections, l.text(Key::DetailSections)),
-                    (DetailSection::History, l.text(Key::DetailHistory)),
-                    (DetailSection::Json, "JSON"),
-                ] {
-                    tabs = tabs.child(
-                        Button::new(("detail-section", section as usize))
-                            .small()
-                            .label(title)
-                            .map(|b| {
-                                if active == section {
-                                    b.primary()
-                                } else {
-                                    b.ghost()
-                                }
-                            })
-                            .when(
-                                matches!(section, DetailSection::Json | DetailSection::History),
-                                |b| b.tooltip(l.text(Key::DetailSensitive)),
-                            )
-                            .disabled(self.locked())
-                            .on_click(cx.listener(move |g, _, w, cx| {
-                                if active != section {
-                                    g.start(w, cx, |s| s.show_details(section));
-                                    g.expanded = true;
-                                }
-                            })),
-                    );
-                }
-                panel.child(tabs)
-            })
-            .child(body)
-    }
-
-    pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
-        let l = self.state.language;
-        let s = &self.state;
-        let color = match s.status {
-            Status::Failed => cx.theme().danger,
-            Status::Done => cx.theme().success,
-            _ => cx.theme().muted_foreground,
-        };
-        h_flex()
-            .h(px(33.))
-            .px_3()
-            .flex_shrink_0()
-            .gap_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .text_xs()
-            .child(
-                Icon::new(if s.status == Status::Failed {
-                    IconName::CircleAlert
-                } else {
-                    IconName::CircleCheck
-                })
-                .small()
-                .text_color(color),
-            )
-            .child(div().text_color(color).child(if self.picking {
-                l.text(Key::RunningPicker)
-            } else {
-                s.status.label_in(l)
-            }))
-            .when(s.busy() && (s.packing.is_none() || self.expanded), |row| {
-                row.child(
-                    div().w(px(120.)).child(
-                        Progress::new("progress")
-                            .loading(s.percent.is_none())
-                            .value(s.percent.unwrap_or_default() as f32),
-                    ),
-                )
-                .when_some(s.percent, |r, n| r.child(format!("{n}%")))
-                .when(s.cancellable(), |r| {
-                    r.child(
-                        Button::new("cancel")
-                            .small()
-                            .ghost()
-                            .label(l.text(Key::Cancel))
-                            .disabled(s.status == Status::Cancelling)
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                g.state.cancel();
-                                cx.notify();
-                            })),
-                    )
-                })
-            })
-            .child(div().flex_1())
-            .child(div().text_color(cx.theme().muted_foreground).child(l.text(
-                if cfg!(feature = "bundled") {
-                    Key::EditionBundled
-                } else {
-                    Key::EditionSystem
-                },
-            )))
-            .child(
-                Button::new("log")
-                    .small()
-                    .ghost()
-                    .icon(IconName::PanelBottom)
-                    .label(l.text(Key::LogTab))
-                    .disabled(self.confirm.is_some())
-                    .on_click(cx.listener(|g, _, _, cx| {
-                        g.log = !g.log;
-                        g.expanded = false;
-                        cx.notify();
-                    })),
             )
     }
 }

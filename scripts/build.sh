@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Release builds require Linux x86_64' >&2; exit 1; }
 target=$(cargo metadata --locked --format-version 1 --no-deps | jq -er .target_directory)
 mkdir -p "$target" dist/bin
-work=$(mktemp -d "$target/.studio.XXXXXXXX")
+work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 flags=()
 name=dwarfs-studio
@@ -25,7 +25,9 @@ case ${1:-system} in
     *) echo 'Expected system, bundled or test-bundled' >&2; exit 2 ;;
 esac
 cargo build --locked --release "${flags[@]}"
-raw="$target/release/dwarfs-studio"
+# Keep the verified input and compressed copy outside disposable Cargo caches.
+raw="$work/studio.raw"
+cp "$target/release/dwarfs-studio" "$raw"
 if LC_ALL=C grep -aFq -- "$HOME/" "$raw"; then
     echo 'Found a local home path in the executable. Check RUSTFLAGS.' >&2
     exit 1

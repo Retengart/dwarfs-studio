@@ -1,8 +1,10 @@
 //! Read a single regular file through a bounded archive pipe. Never unpack paths.
-use super::{ControlFlow, DWARFSEXTRACT, Key, Path, Result, Tools, message, process, sandbox};
+use super::{DWARFSEXTRACT, Key, Result, Tools, message, process, sandbox};
 use image::{ImageFormat, ImageReader, Limits};
 use std::{
     io::{Cursor, Read},
+    ops::ControlFlow,
+    path::Path,
     sync::atomic::AtomicBool,
 };
 

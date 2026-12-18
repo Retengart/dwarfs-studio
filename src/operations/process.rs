@@ -61,9 +61,12 @@ pub(super) fn checked_pack(
 ) -> Result<String> {
     let mut pack = PackProgress::default();
     let log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
-    let size = image.metadata().ok().map(|m| m.len());
+    let size = image.metadata().map_err(|e| e.to_string())?.len();
+    if size == 0 {
+        return Err(message(Key::InvalidOutput).into());
+    }
     super::publish(image, output, stop)?;
-    pack.metrics.image_bytes = size;
+    pack.metrics.image_bytes = Some(size);
     on_update(Update {
         output: log.clone(),
         percent: pack.percent,

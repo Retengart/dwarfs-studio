@@ -15,17 +15,7 @@ pub(super) struct Image {
 impl State {
     /// Returns true if the displayed filesystem changed, including an invalid edit.
     pub fn set_image_offset(&mut self, offset: String) -> bool {
-        if self.busy() {
-            return false;
-        }
-        let previous = self.options.offset();
-        self.options.offset = offset;
-        if previous == self.options.offset() {
-            return false;
-        }
-        self.clear_image_details();
-        self.browser = Browser::default();
-        true
+        self.edit_options(|o| o.offset = offset)
     }
 
     pub fn images(&self) -> impl Iterator<Item = (&str, bool)> {

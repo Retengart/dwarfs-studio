@@ -3,11 +3,11 @@ use super::*;
 #[test]
 fn filter_is_case_insensitive_and_preserves_original_paths() {
     let output = "a/b.txt\nПапка/ФАЙЛ.txt\nÄnderung";
-    assert_eq!(panels::filtered(output, "файл").as_str(), "Папка/ФАЙЛ.txt");
-    assert_eq!(panels::filtered(output, "änder").as_str(), "Änderung");
-    assert_eq!(panels::filtered(output, "").as_str(), output);
-    assert_eq!(panels::filtered("ΟΣ\nStraße", "Σ").as_str(), "ΟΣ");
-    assert_eq!(panels::filtered("ΟΣ\nStraße", "STRASSE").as_str(), "Straße");
+    assert_eq!(log::filtered(output, "файл").as_str(), "Папка/ФАЙЛ.txt");
+    assert_eq!(log::filtered(output, "änder").as_str(), "Änderung");
+    assert_eq!(log::filtered(output, "").as_str(), output);
+    assert_eq!(log::filtered("ΟΣ\nStraße", "Σ").as_str(), "ΟΣ");
+    assert_eq!(log::filtered("ΟΣ\nStraße", "STRASSE").as_str(), "Straße");
 }
 
 #[test]

@@ -76,6 +76,7 @@ fn command_paths_never_leak_even_when_rewriting_a_legacy_image() -> Result<()> {
 fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source");
+    use std::os::unix::fs::MetadataExt;
     let header = dir.path().join("header");
     let list = dir.path().join("list");
     let image = dir.path().join("image");
@@ -99,9 +100,11 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     fs::write(&list, b"../header\n")?;
     assert!(pack().run(&tools, &stop, &mut |_| {}).is_err());
     assert!(!image.exists());
-    fs::write(&list, b"keep a\n")?;
+    // Preserve an EOF-terminated record when forwarding the list on stdin.
+    fs::write(&list, b"keep a")?;
     pack().run(&tools, &stop, &mut |_| {})?;
     assert!(fs::read(&image)?.starts_with(b"test"));
+    assert_eq!(image.metadata()?.mode() & 0o777, 0o600);
     tools.options.offset = "4".into();
     tools.options.disk_writers = "2".into();
     let extract = |name: &str| Operation::Extract {
@@ -116,6 +119,7 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     tools.options.archive_filter = "zstd".into();
     tools.options.archive_level = "3".into();
     extract("archive").run(&tools, &stop, &mut |_| {})?;
+    assert_eq!(dir.path().join("archive").metadata()?.mode() & 0o777, 0o600);
     assert!(fs::read(dir.path().join("archive"))?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]));
     tools.options.recompress = true;
     tools.options.remove_header = true;
@@ -126,6 +130,7 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
         level: 1,
     }
     .run(&tools, &stop, &mut |_| {})?;
+    assert_eq!(bare.metadata()?.mode() & 0o777, 0o600);
     assert!(fs::read(bare)?.starts_with(b"DWARFS"));
     Ok(())
 }
