@@ -29,6 +29,9 @@ archive() {
 printf '%s\n' "$commit" >"$src/REVISION"
 archive "$root" "$root-source"
 upx_dir=$(dirname "$(mise which upx)")
+# The exported configuration must match the one already trusted by the caller.
+cmp "$repo/mise.toml" "$src/mise.toml"
+export MISE_TRUSTED_CONFIG_PATHS="$src"
 cd "$src"
 scripts/build.sh bundled
 scripts/build.sh system
