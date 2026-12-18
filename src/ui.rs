@@ -125,6 +125,12 @@ pub fn run() -> ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(780.), px(520.))),
                 app_id: Some("io.github.Retengart.DwarfsStudio".into()),
+                icon: Some(
+                    image::load_from_memory(include_bytes!("../assets/dwarfs.png"))
+                        .expect("embedded DwarFS Studio icon")
+                        .into_rgba8()
+                        .into(),
+                ),
                 titlebar: Some(TitlebarOptions {
                     title: Some("DwarFS Studio".into()),
                     ..Default::default()
