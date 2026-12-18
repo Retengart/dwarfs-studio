@@ -52,7 +52,7 @@ impl Gui {
             Target::Report(_) | Target::Field(Field::Archive | Field::Destination)
         );
         let folder = matches!(field, Some(Field::Mountpoint))
-            || (field == Some(Field::Source) && !self.state.options.recompress);
+            || (field == Some(Field::Source) && !self.state.options().recompress);
         self.picking = true;
         cx.notify();
         let directory = initial
@@ -93,7 +93,7 @@ impl Gui {
                         Target::OpenImage => gui.open_image(path, window, cx),
                         Target::Field(Field::Image) => gui.commit_image(path, window, cx),
                         Target::Setting(value) => {
-                            *value(&mut gui.state.options) = path;
+                            gui.state.edit_options(|o| *value(o) = path);
                             gui.sync_settings(window, cx);
                         }
                         Target::Field(Field::Archive) => {

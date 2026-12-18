@@ -46,7 +46,7 @@ fn unpack() -> Result<tempfile::TempDir> {
     let parent = std::env::temp_dir()
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    super::trusted_directory(&parent, true)?;
+    super::paths::trusted_directory(&parent, true)?;
     let dir = tempfile::Builder::new()
         .prefix("dwarfs-studio-")
         .permissions(fs::Permissions::from_mode(0o700))

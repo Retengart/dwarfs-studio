@@ -47,9 +47,8 @@ pub(super) fn language_select(
     let listener = cx.subscribe_in(&state, window, |gui, _, event, window, cx| {
         if let SelectEvent::Confirm(Some(language)) = event {
             gui.state.language = *language;
-            gui.save_library(window, cx, |lib| {
-                lib.locale = Some(language.code().to_owned())
-            });
+            let code = language.code();
+            gui.save_library(window, cx, move |lib| lib.locale = Some(code.to_owned()));
         }
     });
     (state, listener)
@@ -222,7 +221,7 @@ impl Gui {
                                     },
                                     cx,
                                 );
-                                gui.save_library(window, cx, |lib| lib.light = light);
+                                gui.save_library(window, cx, move |lib| lib.light = light);
                             })),
                     ),
             );

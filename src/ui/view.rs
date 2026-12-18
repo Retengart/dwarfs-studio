@@ -2,11 +2,11 @@ use super::*;
 use gpui_kit::{ExternalPaths, component::switch::Switch};
 
 impl Gui {
-    fn field(&self, f: Field, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+    pub(super) fn field(&self, f: Field, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
         let label = match f {
-            Field::Source if self.state.options.recompress => l.text(Key::FieldImage),
-            Field::Destination if !self.state.options.archive.is_empty() => {
+            Field::Source if self.state.options().recompress => l.text(Key::FieldImage),
+            Field::Destination if !self.state.options().archive.is_empty() => {
                 l.text(Key::ArchiveTarget)
             }
             _ => f.label_in(l),
@@ -80,7 +80,7 @@ impl Gui {
                     .flex_1()
                     .disabled(self.locked())
                     .on_click(cx.listener(move |gui, _, _, cx| {
-                        *gui.state.field_mut(Field::Level) = n.to_string();
+                        gui.state.set_field(Field::Level, n.to_string());
                         cx.notify();
                     })),
             );
@@ -141,17 +141,17 @@ impl Gui {
                     )
                     .child(
                         Switch::new("privacy")
-                            .checked(self.state.options.privacy)
+                            .checked(self.state.options().privacy)
                             .disabled(self.locked())
                             .on_change(cx.listener(|g, v: &bool, _, cx| {
-                                g.state.options.privacy = *v;
+                                g.state.edit_options(|o| o.privacy = *v);
                                 cx.notify();
                             })),
                     ),
             )
     }
 
-    fn run_button(
+    pub(super) fn run_button(
         &self,
         a: Action,
         primary: bool,
@@ -159,7 +159,7 @@ impl Gui {
     ) -> impl IntoElement + 'static {
         let l = self.state.language;
         let label = match a {
-            Action::Extract if self.state.browser.selected_count() > 0 => {
+            Action::Extract if self.state.browser().selected_count() > 0 => {
                 l.text(Key::TreeExtract).to_owned()
             }
             _ => a.label_in(l).to_owned(),
@@ -174,7 +174,7 @@ impl Gui {
                 }
             })
             .when(a == Action::Inspect(Inspect::Sha256), |b| {
-                b.tooltip(self.state.options.checksum.to_uppercase())
+                b.tooltip(self.state.options().checksum.to_uppercase())
             })
             .disabled(
                 self.locked()
@@ -285,11 +285,11 @@ impl Gui {
                     .child(Input::new(&self.value).disabled(self.locked())),
             );
         }
-        if p == Page::Extract && s.browser.selected_count() > 0 {
+        if p == Page::Extract && s.browser().selected_count() > 0 {
             form = form.child(div().text_color(cx.theme().primary).child(format!(
                 "{}: {}. {}",
                 l.text(Key::BrowserSelected),
-                s.browser.selected_count(),
+                s.browser().selected_count(),
                 l.text(Key::TreePriority)
             )));
         }
@@ -346,124 +346,6 @@ impl Gui {
             .min_h_0()
             .overflow_y_scrollbar()
             .child(v_flex().items_center().child(form))
-    }
-
-    fn explorer(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
-        let l = self.state.language;
-        let extract = self.state.page == Page::Extract;
-        let mut area = v_flex().flex_1().min_h_0().min_w_0();
-        let top = h_flex()
-            .gap_2()
-            .p_3()
-            .flex_shrink_0()
-            .child(
-                Icon::new(IconName::HardDrive)
-                    .small()
-                    .text_color(cx.theme().primary),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.state.field(Field::Image).to_owned()),
-            )
-            .child(
-                div().w(px(215.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small())
-                        .aria_label(l.text(Key::BrowserSearch))
-                        .disabled(self.state.browser.over_limit),
-                ),
-            )
-            .child(
-                Button::new("reload")
-                    .small()
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(l.text(Key::RefreshList))
-                    .disabled(self.locked())
-                    .on_click(cx.listener(|g, _, w, cx| g.load_tree(w, cx))),
-            );
-        let loaded = self.state.browser.is_loaded();
-        if loaded {
-            area = area.child(top);
-            if self.state.browser.over_limit {
-                area = area.child(div().flex_1().p_3().child(l.text(Key::TreeLimit)));
-            } else {
-                area = area.child(self.tree(cx));
-            }
-        } else {
-            area = area
-                .child(div().p_3().child(self.field(Field::Image, cx)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .px_4()
-                        .child(
-                            Icon::new(IconName::FolderOpen)
-                                .with_size(px(32.))
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .child(div().font_weight(FontWeight::MEDIUM).child(l.text(
-                            if self.state.busy() {
-                                Key::RunningInspect
-                            } else {
-                                Key::OpenImage
-                            },
-                        )))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(l.text(Key::HintInspect)),
-                        ),
-                );
-        }
-        let mut bottom = h_flex().flex_wrap().p_3().gap_2().flex_shrink_0();
-        if extract {
-            bottom = bottom.child(
-                Button::new("back-form")
-                    .primary()
-                    .label(l.text(Key::Back))
-                    .on_click(cx.listener(|g, _, _, cx| {
-                        g.extract_tree = false;
-                        cx.notify();
-                    })),
-            );
-        } else {
-            for &action in Page::Inspect.actions() {
-                bottom = bottom.child(self.run_button(action, false, cx));
-            }
-            bottom = bottom
-                .child(
-                    Button::new("export")
-                        .outline()
-                        .label(l.text(Key::Report))
-                        .disabled(self.locked() || !self.image_ready(cx))
-                        .on_click(cx.listener(|g, _, _, cx| g.toggle(Panel::Export, cx))),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("extract-selection")
-                        .primary()
-                        .icon(IconName::ArrowDown)
-                        .label(l.text(if self.state.browser.selected_count() > 0 {
-                            Key::TreeExtract
-                        } else {
-                            Key::ActionExtract
-                        }))
-                        .disabled(self.locked() || !self.image_ready(cx))
-                        .on_click(cx.listener(|g, _, _, cx| g.go(Page::Extract, cx))),
-                );
-        }
-        area.child(bottom)
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
@@ -587,10 +469,10 @@ impl Render for Gui {
                         return;
                     };
                     if path.is_dir() {
-                        g.state.options.recompress = false;
+                        g.state.edit_options(|o| o.recompress = false);
                         g.go(Page::Pack, cx);
                         g.set_field(Field::Source, name.into(), w, cx);
-                    } else if g.state.page == Page::Pack && g.state.options.recompress {
+                    } else if g.state.page == Page::Pack && g.state.options().recompress {
                         g.set_field(Field::Source, name.into(), w, cx);
                     } else {
                         g.open_image(name.into(), w, cx);

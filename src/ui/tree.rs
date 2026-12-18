@@ -46,7 +46,7 @@ impl Gui {
         if self.locked() {
             return;
         }
-        let Some(entry) = self.state.browser.properties(index) else {
+        let Some(entry) = self.state.browser().properties(index) else {
             return;
         };
         let l = self.state.language;
@@ -152,8 +152,8 @@ impl Gui {
                 .child(header)
                 .child(div().flex_1().min_h_0().child(body));
         }
-        let count = self.state.browser.visible_count();
-        let selected = self.state.browser.selected_count();
+        let count = self.state.browser().visible_count();
+        let selected = self.state.browser().selected_count();
         let theme = cx.theme();
         let header = h_flex()
             .h(px(32.))
@@ -233,13 +233,13 @@ impl Gui {
 
     fn tree_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.state.busy() {
-            self.state.browser.update(action);
+            self.state.update_browser(action);
             cx.notify();
         }
     }
 
     fn tree_row(&self, pos: usize, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let row = self.state.browser.row(pos)?;
+        let row = self.state.browser().row(pos)?;
         let index = row.index;
         let theme = cx.theme();
         let hover = theme.list_hover;
@@ -326,7 +326,7 @@ impl Gui {
         let busy = self.locked();
         let preview = self
             .state
-            .browser
+            .browser()
             .properties(index)
             .is_some_and(|e| e.regular && e.size.is_some());
         let selectable = row.selectable;
@@ -363,7 +363,7 @@ impl Gui {
                             move |_, _, cx| {
                                 let _ = copy.update(cx, |gui, cx| {
                                     if current(gui)
-                                        && let Some(entry) = gui.state.browser.properties(index)
+                                        && let Some(entry) = gui.state.browser().properties(index)
                                     {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             entry.path.to_owned(),

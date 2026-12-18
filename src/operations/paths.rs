@@ -5,7 +5,7 @@ use crate::locale::{message, with_path};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     fs, io,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -62,13 +62,35 @@ pub(super) fn staging(output: &Path) -> Result<tempfile::TempDir> {
         .ok_or_else(|| message(Key::MissingParent).to_owned())?;
     tempfile::Builder::new()
         .prefix(".dwarfs-gui-")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)
         .map_err(|e| format!("{}: {e}", with_path(PathKey::Staging, parent)))
+}
+
+pub(super) fn private_file(path: &Path) -> Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(super) fn publish(staged: &Path, output: &Path, stop: &AtomicBool) -> Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(message(Key::Cancelled).into());
+    }
+    let metadata = staged.symlink_metadata().map_err(|e| e.to_string())?;
+    if metadata.is_file() {
+        // Only a new, unshared regular file may have its permissions changed.
+        if metadata.nlink() != 1 || metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(message(Key::InvalidOutput).into());
+        }
+        fs::set_permissions(staged, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    } else if !metadata.is_dir() {
+        return Err(message(Key::InvalidOutput).into());
     }
     renameat_with(CWD, staged, CWD, output, RenameFlags::NOREPLACE)
         .map_err(|e| format!("{}: {e}", with_path(PathKey::Publishing, output)))
@@ -125,4 +147,22 @@ fn mount_creation_is_private_and_never_follows_a_dangling_link() {
     std::os::unix::fs::symlink(dir.path().join("unexpected"), &link).unwrap();
     assert!(mount_directory(&link).is_err());
     assert!(!dir.path().join("unexpected").exists());
+}
+
+#[test]
+fn private_staging_and_publication_do_not_inherit_public_permissions() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = dir.path().join("image");
+    let stage = staging(&output)?;
+    let permissions = |path: &Path| path.metadata().unwrap().mode() & 0o777;
+    assert_eq!(permissions(stage.path()), 0o700);
+    let src = stage.path().join("staged");
+    private_file(&src)?;
+    assert_eq!(permissions(&src), 0o600);
+    assert!(private_file(&src).is_err());
+    fs::write(&src, b"content").map_err(|e| e.to_string())?;
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+    publish(&src, &output, &AtomicBool::new(false))?;
+    assert_eq!(permissions(&output), 0o600);
+    Ok(())
 }
