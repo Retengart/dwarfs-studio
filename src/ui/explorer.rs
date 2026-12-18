@@ -39,6 +39,14 @@ impl Gui {
                     .truncate()
                     .child(self.state.field(Field::Image).to_owned()),
             )
+            .when(self.state.browser().disk_backed(), |top| {
+                top.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.text(Key::TreeDisk)),
+                )
+            })
             .child(
                 div().w(px(215.)).child(
                     Input::new(&self.search)

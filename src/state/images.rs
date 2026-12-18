@@ -166,7 +166,7 @@ fn switching_preserves_search_selection_and_extraction_target() {
     s.open_image("/a/test".into());
     assert_eq!(s.images().count(), 2);
     assert_eq!(s.browser.query(), "fil");
-    assert_eq!(s.browser.patterns(), [":file"]);
+    assert_eq!(s.browser.patterns().unwrap(), [":file"]);
     assert_eq!(s.options.offset, "42");
     assert_eq!(s.field(Field::Destination), "/out");
     s.close_image(0);
@@ -189,7 +189,7 @@ fn changing_effective_offset_discards_old_selections_and_preview() {
     assert!(s.file_preview(0).is_some());
     assert!(s.set_image_offset("43".into()));
     assert!(!s.browser.is_loaded());
-    assert!(s.browser.patterns().is_empty());
+    assert!(s.browser.patterns().unwrap().is_empty());
     assert!(s.file_preview(0).is_none());
 }
 
@@ -223,5 +223,5 @@ fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
     super::tests::wait(&mut state);
     assert!(state.output.contains("- \"old\""));
     assert_eq!(state.field(Field::Image), "/old");
-    assert_eq!(state.browser.patterns(), [":old"]);
+    assert_eq!(state.browser.patterns().unwrap(), [":old"]);
 }

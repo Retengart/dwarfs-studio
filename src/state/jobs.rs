@@ -29,7 +29,10 @@ impl State {
     }
 
     pub(super) fn launch(&mut self, operation: Operation) {
-        let tools = self.for_operation(&operation);
+        let tools = match self.for_operation(&operation) {
+            Ok(t) => t,
+            Err(e) => return self.fail(e),
+        };
         let packing = self.prepare_operation(&operation);
         self.start(
             operation.active_key(),

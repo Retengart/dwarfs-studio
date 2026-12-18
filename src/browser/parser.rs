@@ -1,24 +1,34 @@
 //! Decode directly into preorder rows. JSON keys may appear in any order,
 //! so a directory's name is not necessarily known when its children arrive.
-use super::{Browser, Entry, Key, message};
+use super::{Browser, Entry, Key, Rows, message};
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, io::Read, sync::Arc};
 
 const INDEX_BUDGET: usize = 128 * 1024 * 1024;
 
-struct Index {
-    rows: Vec<Entry>,
+struct Index<'a> {
+    stop: &'a AtomicBool,
+    rows: Rows,
     remaining: usize,
-    limited: bool,
+    failure: Option<String>,
 }
 
-impl Index {
+impl Index<'_> {
     fn charge<E: Error>(&mut self, bytes: usize) -> Result<(), E> {
-        self.remaining = self.remaining.checked_sub(bytes).ok_or_else(|| {
-            self.limited = true;
-            E::custom("tree index budget")
-        })?;
+        if let Some(left) = self.remaining.checked_sub(bytes) {
+            self.remaining = left;
+        } else if let Err(e) = self.rows.spill(self.stop) {
+            self.failure = Some(e);
+            return Err(E::custom("index storage"));
+        }
         Ok(())
+    }
+    fn put<E: Error>(&mut self, at: usize, entry: Entry) -> Result<(), E> {
+        self.rows.put(at, entry).map_err(|e| {
+            self.failure = Some(e);
+            E::custom("index storage")
+        })
     }
 }
 
@@ -28,35 +38,51 @@ impl Browser {
         Self::parse_with_budget(bytes, INDEX_BUDGET)
     }
 
-    pub(crate) fn read_tree(input: impl Read) -> Result<Self, String> {
-        Self::parse_with_budget(input, INDEX_BUDGET)
+    pub(crate) fn read_tree(input: impl Read, stop: &AtomicBool) -> Result<Self, String> {
+        Self::build(input, INDEX_BUDGET, stop)
     }
 
+    #[cfg(test)]
     pub(super) fn parse_with_budget(input: impl Read, budget: usize) -> Result<Self, String> {
+        Self::build(input, budget, &AtomicBool::new(false))
+    }
+
+    fn build(input: impl Read, budget: usize, stop: &AtomicBool) -> Result<Self, String> {
         let mut index = Index {
-            rows: Vec::new(),
+            stop,
+            rows: Rows::default(),
             remaining: budget,
-            limited: false,
+            failure: None,
         };
         let mut json = serde_json::Deserializer::from_reader(input);
         use serde::Deserializer;
         let result = json
             .deserialize_map(Listing(&mut index))
             .and_then(|_| json.end());
-        if index.limited {
-            return Ok(Self::limited());
+        if let Some(e) = index.failure {
+            return Err(e);
         }
         result.map_err(|_| message(Key::BrowserInvalid).to_owned())?;
         let mut prefix = String::new();
         let mut offsets = vec![0];
-        for row in &mut index.rows {
-            offsets.truncate(usize::from(row.depth) + 1);
-            prefix.truncate(offsets[usize::from(row.depth)]);
-            let Some(left) = index.remaining.checked_sub(prefix.len()) else {
-                return Ok(Self::limited());
-            };
-            index.remaining = left;
+        for i in 0..index.rows.outline.len() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(message(Key::Cancelled).to_owned());
+            }
+            let info = &index.rows.outline[i];
+            let depth = usize::from(info.depth);
+            offsets.truncate(depth + 1);
+            prefix.truncate(offsets[depth]);
+            if depth == 0 && !info.directory {
+                continue;
+            }
+            let mut row = index.rows.get(i)?;
             if !prefix.is_empty() {
+                if let Some(left) = index.remaining.checked_sub(prefix.len()) {
+                    index.remaining = left;
+                } else {
+                    index.rows.spill(stop)?;
+                }
                 row.path = format!("{prefix}{}", row.path).into_boxed_str();
             }
             if row.directory {
@@ -65,7 +91,11 @@ impl Browser {
                 prefix.push('/');
                 offsets.push(prefix.len());
             }
+            if depth > 0 {
+                index.rows.put(i, row)?;
+            }
         }
+        index.rows.finish()?;
         let mut tree = Self {
             loaded: true,
             entries: Arc::new(index.rows),
@@ -76,9 +106,9 @@ impl Browser {
     }
 }
 
-struct Listing<'a>(&'a mut Index);
+struct Listing<'a, 's>(&'a mut Index<'s>);
 
-impl<'de> Visitor<'de> for Listing<'_> {
+impl<'de> Visitor<'de> for Listing<'_, '_> {
     type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("DwarFS listing")
@@ -105,12 +135,12 @@ impl<'de> Visitor<'de> for Listing<'_> {
     }
 }
 
-struct Node<'a> {
-    index: &'a mut Index,
+struct Node<'a, 's> {
+    index: &'a mut Index<'s>,
     depth: usize,
 }
 
-impl<'de> DeserializeSeed<'de> for Node<'_> {
+impl<'de> DeserializeSeed<'de> for Node<'_, '_> {
     type Value = bool;
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
         d.deserialize_map(self)
@@ -130,14 +160,14 @@ enum Field {
     Other,
 }
 
-impl<'de> Visitor<'de> for Node<'_> {
+impl<'de> Visitor<'de> for Node<'_, '_> {
     type Value = bool;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("DwarFS inode")
     }
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<bool, M::Error> {
         let index = self.index;
-        let start = index.rows.len();
+        let start = index.rows.outline.len();
         let mut seen = 0u8;
         let mut name = String::new();
         let mut kind = None;
@@ -163,8 +193,8 @@ impl<'de> Visitor<'de> for Node<'_> {
                 Field::Modestring => mode = map.next_value::<Option<String>>()?,
                 Field::Inodes => {
                     if self.depth > 0 {
-                        index.charge(size_of::<Entry>())?;
-                        index.rows.push(Entry::default());
+                        index.charge(size_of::<Entry>() + size_of::<super::Outline>())?;
+                        index.put(start, Entry::default())?;
                     }
                     children = Some(map.next_value_seed(Children(Node {
                         index,
@@ -199,25 +229,23 @@ impl<'de> Visitor<'de> for Node<'_> {
             size,
             modestring: modestring.map(String::into_boxed_str),
         };
-        if directory {
-            index.rows[start] = entry;
-        } else {
-            index.charge(size_of::<Entry>())?;
-            index.rows.push(entry);
+        if !directory {
+            index.charge(size_of::<Entry>() + size_of::<super::Outline>())?;
         }
+        index.put(start, entry)?;
         Ok(selectable)
     }
 }
 
-struct Children<'a>(Node<'a>);
+struct Children<'a, 's>(Node<'a, 's>);
 
-impl<'de> DeserializeSeed<'de> for Children<'_> {
+impl<'de> DeserializeSeed<'de> for Children<'_, '_> {
     type Value = bool;
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
         d.deserialize_seq(self)
     }
 }
-impl<'de> Visitor<'de> for Children<'_> {
+impl<'de> Visitor<'de> for Children<'_, '_> {
     type Value = bool;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("inode array")

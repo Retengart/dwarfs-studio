@@ -2,12 +2,15 @@
 use crate::locale::{Key, message};
 mod compare;
 mod parser;
+mod storage;
 use std::{collections::BTreeSet, sync::Arc};
+use storage::{Outline, Rows};
 
 #[derive(Clone, Debug)]
 pub enum Action {
     Search(String),
     ApplySearch(SearchResult),
+    IndexError(SearchResult),
     Expand(usize),
     Select(usize),
     Clear,
@@ -27,7 +30,7 @@ struct Entry {
 
 #[derive(Debug, Clone)]
 pub struct SearchResult {
-    entries: Arc<Vec<Entry>>,
+    entries: Arc<Rows>,
     query: String,
     matches: Vec<usize>,
 }
@@ -50,9 +53,9 @@ impl Default for SelectionTotals {
 // Entries are in preorder. A selected directory covers its descendants even
 // when collapsed or filtered. Ignore explicit selections inside that range.
 fn selected_entries<'a>(
-    entries: &'a [Entry],
+    entries: &'a [Outline],
     selected: &'a BTreeSet<usize>,
-) -> impl Iterator<Item = &'a Entry> {
+) -> impl Iterator<Item = usize> {
     let mut roots = selected.iter().copied();
     let mut next = 0;
     let mut depth = 0;
@@ -65,7 +68,7 @@ fn selected_entries<'a>(
             let entry = &entries[next];
             next += 1;
             if entry.selectable && !entry.directory {
-                return Some(entry);
+                return Some(next - 1);
             }
         }
     })
@@ -75,7 +78,7 @@ fn selected_entries<'a>(
 pub struct Browser {
     loaded: bool,
     pub over_limit: bool,
-    entries: Arc<Vec<Entry>>,
+    entries: Arc<Rows>,
     expanded: BTreeSet<usize>,
     selected: BTreeSet<usize>,
     totals: SelectionTotals,
@@ -94,6 +97,10 @@ impl Browser {
             ..Self::default()
         }
     }
+    pub fn disk_backed(&self) -> bool {
+        self.entries.on_disk()
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -115,7 +122,8 @@ impl Browser {
         move |stop| {
             let mut inodes = std::collections::HashSet::new();
             let mut bytes = Some(0u64);
-            for entry in selected_entries(&entries, &selected) {
+            for i in selected_entries(&entries.outline, &selected) {
+                let entry = entries.get(i)?;
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(message(Key::Cancelled).into());
                 }
@@ -126,24 +134,28 @@ impl Browser {
             Ok(bytes)
         }
     }
-    pub(crate) fn patterns(&self) -> Vec<String> {
+    pub(crate) fn patterns(&self) -> Result<Vec<String>, String> {
+        if self.over_limit && !self.selected.is_empty() {
+            return Err(message(Key::BrowserInvalid).to_owned());
+        }
         self.selected.iter().map(|&i| self.pattern(i)).collect()
     }
     pub fn query(&self) -> &str {
         &self.query
     }
-    pub fn properties(&self, index: usize) -> Option<Properties<'_>> {
-        let entry = self.entries.get(index)?;
+    pub fn properties(&self, index: usize) -> Option<Properties> {
+        self.entries.outline.get(index)?;
+        let entry = self.entries.get(index).ok()?;
         Some(Properties {
-            path: &entry.path,
+            path: entry.path.into_string(),
             inode: entry.inode,
             size: entry.size,
-            mode: entry.modestring.as_deref(),
+            mode: entry.modestring.map(String::from),
             regular: entry.regular,
         })
     }
-    pub(crate) fn pattern(&self, index: usize) -> String {
-        let entry = &self.entries[index];
+    pub(crate) fn pattern(&self, index: usize) -> Result<String, String> {
+        let entry = self.entries.get(index)?;
         // Leading ':' prevents 'i:' in a filename enabling case-insensitive matching.
         let mut glob = String::from(":");
         for c in entry.path.chars() {
@@ -155,13 +167,13 @@ impl Browser {
         if entry.directory {
             glob.push_str("/**");
         }
-        glob
+        Ok(glob)
     }
 
     fn refresh(&mut self) {
         self.visible.clear();
         let mut depth = 0;
-        for (i, entry) in self.entries.iter().enumerate() {
+        for (i, entry) in self.entries.outline.iter().enumerate() {
             if entry.depth > depth {
                 continue;
             }
@@ -178,20 +190,27 @@ impl Browser {
             let mut matches = Vec::new();
             if !needle.is_empty() {
                 let mut ascii = String::new();
-                for (i, entry) in entries.iter().enumerate() {
-                    let hit = if entry.path.is_ascii() {
+                let result = entries.visit_paths(|i, path| {
+                    let hit = if path.is_ascii() {
                         ascii.clear();
-                        ascii.push_str(&entry.path);
+                        ascii.push_str(path);
                         ascii.make_ascii_lowercase();
                         ascii.contains(&needle)
                     } else {
-                        unicase::UniCase::new(entry.path.as_ref())
+                        unicase::UniCase::new(path)
                             .to_folded_case()
                             .contains(&needle)
                     };
                     if hit {
                         matches.push(i);
                     }
+                });
+                if result.is_err() {
+                    return Action::IndexError(SearchResult {
+                        entries,
+                        query,
+                        matches: Vec::new(),
+                    });
                 }
             }
             Action::ApplySearch(SearchResult {
@@ -205,6 +224,11 @@ impl Browser {
     pub fn update(&mut self, action: Action) {
         match action {
             Action::Search(query) => self.update(self.search_job(query)()),
+            Action::IndexError(result) => {
+                if Arc::ptr_eq(&self.entries, &result.entries) {
+                    self.over_limit = true;
+                }
+            }
             Action::ApplySearch(result) => {
                 if Arc::ptr_eq(&self.entries, &result.entries) {
                     self.query = result.query;
@@ -212,7 +236,7 @@ impl Browser {
                 }
             }
             Action::Expand(i) => {
-                if self.entries.get(i).is_some_and(|e| e.directory) {
+                if self.entries.outline.get(i).is_some_and(|e| e.directory) {
                     if !self.expanded.remove(&i) {
                         self.expanded.insert(i);
                     }
@@ -220,16 +244,19 @@ impl Browser {
                 }
             }
             Action::Select(i) => {
-                if self.entries.get(i).is_some_and(|e| e.selectable) && !self.selected.remove(&i) {
+                if self.entries.outline.get(i).is_some_and(|e| e.selectable)
+                    && !self.selected.remove(&i)
+                {
                     self.selected.insert(i);
                 }
                 let mut totals = SelectionTotals::default();
-                for entry in selected_entries(&self.entries, &self.selected) {
+                for i in selected_entries(&self.entries.outline, &self.selected) {
+                    let entry = &self.entries.outline[i];
                     totals.paths += 1;
                     if entry.regular {
                         totals.bytes = totals
                             .bytes
-                            .and_then(|total| total.checked_add(entry.size?));
+                            .and_then(|total| total.checked_add(entry.size()?));
                     }
                 }
                 self.totals = totals;
@@ -252,16 +279,16 @@ impl Browser {
     pub fn visible_count(&self) -> usize {
         self.rows().len()
     }
-    pub fn row(&self, position: usize) -> Option<Row<'_>> {
+    pub fn row(&self, position: usize) -> Option<Row> {
         let index = *self.rows().get(position)?;
-        let entry = &self.entries[index];
+        let entry = self.entries.get(index).ok()?;
         let searching = !self.query.is_empty();
         Some(Row {
             index,
             name: if searching {
-                &entry.path
+                entry.path.into_string()
             } else {
-                entry.path.rsplit('/').next()?
+                entry.path.rsplit('/').next()?.to_owned()
             },
             depth: if searching {
                 0
@@ -274,28 +301,29 @@ impl Browser {
                 && !searching
                 && self
                     .entries
+                    .outline
                     .get(index + 1)
                     .is_some_and(|e| e.depth > entry.depth),
             selectable: entry.selectable,
             selected: self.selected.contains(&index),
             size: entry.size,
-            mode: entry.modestring.as_deref(),
+            mode: entry.modestring.map(String::from),
         })
     }
 }
 
-pub struct Properties<'a> {
-    pub path: &'a str,
+pub struct Properties {
+    pub path: String,
     pub inode: Option<u64>,
     pub size: Option<u64>,
-    pub mode: Option<&'a str>,
+    pub mode: Option<String>,
     pub regular: bool,
 }
 
-/// A borrowed row for the current viewport, keyed by its stable index in the full tree.
-pub struct Row<'a> {
+/// A row for the current viewport, keyed by its stable index in the full tree.
+pub struct Row {
     pub index: usize,
-    pub name: &'a str,
+    pub name: String,
     pub depth: usize,
     pub directory: bool,
     pub expanded: bool,
@@ -303,7 +331,7 @@ pub struct Row<'a> {
     pub selectable: bool,
     pub selected: bool,
     pub size: Option<u64>,
-    pub mode: Option<&'a str>,
+    pub mode: Option<String>,
 }
 
 #[cfg(test)]
@@ -327,7 +355,7 @@ mod tests {
         assert_eq!(tree.rows(), [1]);
         tree.update(Action::Select(1));
         assert_eq!(
-            tree.patterns(),
+            tree.patterns().unwrap(),
             [r":i:Dir/x\{a,b\}\[\*\]\?\\file", ":second"]
         );
         tree.update(Action::Search(String::new()));
@@ -336,7 +364,7 @@ mod tests {
         tree.update(Action::Clear);
         tree.update(Action::Select(0));
         tree.update(Action::Select(3));
-        assert_eq!(tree.patterns(), [":i:Dir/**"]);
+        assert_eq!(tree.patterns().unwrap(), [":i:Dir/**"]);
     }
 
     #[test]
@@ -355,13 +383,48 @@ mod tests {
     }
 
     #[test]
-    fn expanded_paths_can_exhaust_the_tree_budget_without_losing_export() {
+    fn expanded_paths_move_to_disk_without_losing_selection() {
         let listing = br#"{"root":{"type":"directory","inodes":[{"name":"a","type":"directory","inodes":[{"name":"b","type":"file"}]}]}}"#;
-        let tree = Browser::parse_with_budget(&listing[..], 2 * size_of::<Entry>() + 3).unwrap();
-        assert!(tree.is_loaded() && tree.over_limit);
-        assert_eq!(tree.visible_count(), 0);
+        let mut tree = Browser::parse_with_budget(
+            &listing[..],
+            2 * (size_of::<Entry>() + size_of::<Outline>()) + 3,
+        )
+        .unwrap();
+        assert!(tree.is_loaded() && !tree.over_limit && tree.entries.on_disk());
+        tree.update(Action::Expand(0));
+        assert_eq!(tree.visible_count(), 2);
+        tree.update(Action::Search("a/b".into()));
+        let index = tree.row(0).unwrap().index;
+        tree.update(Action::Select(index));
+        assert_eq!(tree.patterns().unwrap(), [":a/b"]);
         let invalid = br#"{"root":{"type":"directory","inodes":[{"name":"..","type":"file"}]}}"#;
         assert!(Browser::parse_with_budget(&invalid[..], 0).is_err());
+    }
+
+    #[test]
+    fn disk_index_preserves_out_of_order_directories_links_and_unsigned_metadata() {
+        let json = br#"{"root":{"inodes":[{"inodes":[
+          {"type":"file","name":"x*","size":9,"inode":18446744073709551615,"modestring":"-rw-------"},
+          {"type":"file","name":"other","size":9,"inode":18446744073709551615}
+        ],"name":"folder","type":"directory"}],"type":"directory"}}"#;
+        let mut tree = Browser::parse_with_budget(&json[..], 0).unwrap();
+        assert!(tree.disk_backed());
+        let properties = tree.properties(1).unwrap();
+        assert_eq!(properties.inode, Some(u64::MAX));
+        assert_eq!(properties.mode.as_deref(), Some("-rw-------"));
+        tree.update(Action::Select(0));
+        tree.update(Action::Select(1));
+        assert_eq!(tree.selection_totals().bytes, Some(18));
+        assert_eq!(
+            tree.unique_size_job()(&std::sync::atomic::AtomicBool::new(false)).unwrap(),
+            Some(9)
+        );
+        assert_eq!(tree.patterns().unwrap(), [":folder/**", r":folder/x\*"]);
+        let other = Browser::parse(json).unwrap();
+        let compare = tree.comparison(&other, "disk".into(), "ram".into());
+        drop(tree);
+        let report = compare(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert!(report.output.contains("+ 0   - 0   ~ 0   = 3"));
     }
 
     #[test]
@@ -421,6 +484,7 @@ mod tests {
         let mut tree = browse(&tools, &image, &stop)?;
         let index = tree
             .entries
+            .memory
             .iter()
             .position(|e| e.path.as_ref() == "test.png")
             .unwrap();
@@ -429,8 +493,8 @@ mod tests {
         let preview = crate::operations::read_file(
             &tools,
             &image,
-            properties.path,
-            &tree.pattern(index),
+            &properties.path,
+            &tree.pattern(index).unwrap(),
             properties.size.unwrap(),
             &stop,
         )?;
@@ -438,6 +502,7 @@ mod tests {
         for path in ["folder/deep/ok", "*", "i:test"] {
             let index = tree
                 .entries
+                .memory
                 .iter()
                 .position(|e| e.path.as_ref() == path)
                 .unwrap();
@@ -445,7 +510,7 @@ mod tests {
                 &tools,
                 &image,
                 path,
-                &tree.pattern(index),
+                &tree.pattern(index).unwrap(),
                 path.len() as u64,
                 &stop,
             )?;
@@ -454,12 +519,13 @@ mod tests {
         for path in chosen {
             let index = tree
                 .entries
+                .memory
                 .iter()
                 .position(|e| e.path.as_ref() == path)
                 .expect("fixture entry");
             tree.update(Action::Select(index));
         }
-        tools.patterns = tree.patterns();
+        tools.patterns = tree.patterns().unwrap();
         Operation::Extract {
             image,
             output: output.clone(),

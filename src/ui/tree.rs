@@ -67,7 +67,7 @@ impl Gui {
                 l.text(Key::TreeSize),
                 bytes,
                 l.text(Key::TreeMode),
-                entry.mode.unwrap_or("—"),
+                entry.mode.as_deref().unwrap_or("—"),
                 inode
             )
         };
@@ -333,7 +333,7 @@ impl Gui {
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
-                    .child(row.mode.unwrap_or("—").to_owned()),
+                    .child(row.mode.as_deref().unwrap_or("—").to_owned()),
             );
         let owner = cx.weak_entity();
         // Indices are stable only within the listing that opened this menu.

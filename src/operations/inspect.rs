@@ -167,8 +167,11 @@ fn stream_tree(cmd: Command, stop: &AtomicBool) -> Result<crate::browser::Browse
     // stdout. A bounded pipe provides backpressure, even on very large trees.
     let (reader, mut writer) = io::pipe().map_err(|e| e.to_string())?;
     std::thread::scope(|scope| {
-        let parser =
-            scope.spawn(move || crate::browser::Browser::read_tree(BufReader::new(reader)));
+        let language = crate::locale::worker_language();
+        let parser = scope.spawn(move || {
+            crate::locale::set_worker_language(language);
+            crate::browser::Browser::read_tree(BufReader::new(reader), stop)
+        });
         let mut guard = JsonGuard::default();
         let status = process::stream_report(cmd, stop, |chunk| {
             if !guard.accept(chunk) {
@@ -188,7 +191,7 @@ fn stream_tree(cmd: Command, stop: &AtomicBool) -> Result<crate::browser::Browse
         if guard.exceeded {
             return Ok(crate::browser::Browser::limited());
         }
-        tree.map_err(|_| message(Key::BrowserInvalid).to_owned())
+        tree
     })
 }
 
@@ -281,15 +284,16 @@ mod tests {
         command.arg(r#"BEGIN {
             printf "{\"root\":{\"inodes\":["
             for (i=0;i<1000000;i++)
-                printf "{\"type\":\"file\",\"name\":\"file-%d.jpg\",\"inode\":%d,\"size\":12345,\"modestring\":\"-rw-r--r--\"},", i, i
+                printf "{\"type\":\"file\",\"name\":\"long-filename-in-a-large-archive-%d.jpg\",\"inode\":%d,\"size\":12345,\"modestring\":\"-rw-r--r--\"},", i, i
             print "{\"inodes\":[{\"type\":\"file\",\"name\":\"last*\"}],\"name\":\"end\",\"type\":\"directory\"}],\"type\":\"directory\"}}"
         }"#);
         let mut tree = stream_tree(command, &AtomicBool::new(false)).unwrap();
+        assert!(tree.disk_backed());
         assert_eq!(tree.visible_count(), 1_000_001);
         tree.update(Action::Search("end/last".into()));
         assert_eq!(tree.visible_count(), 1);
         tree.update(Action::Select(tree.row(0).unwrap().index));
-        assert_eq!(tree.patterns(), [r":end/last\*"]);
+        assert_eq!(tree.patterns().unwrap(), [r":end/last\*"]);
     }
 
     #[test]

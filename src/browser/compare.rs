@@ -21,75 +21,39 @@ impl Browser {
                 }
             };
             cancelled()?;
-            let mut a: Vec<_> = left.iter().collect();
-            let mut b: Vec<_> = right.iter().collect();
-            for rows in [&mut a, &mut b] {
-                rows.sort_unstable_by(|x, y| x.path.cmp(&y.path));
-                if rows.windows(2).any(|p| p[0].path == p[1].path) {
-                    return Err(message(Key::BrowserInvalid).to_owned());
-                }
-                cancelled()?;
+            let mut files = crate::operations::compare::Files::new()?;
+            for rows in [left, right] {
+                rows.visit(|_, entry| {
+                    cancelled()?;
+                    files.insert(
+                        std::path::Path::new(entry.path.as_ref()),
+                        metadata_key(entry),
+                    )
+                })?;
+                files.right = true;
             }
-            let mut counts = [0usize; 4];
-            let mut lines = String::new();
-            let mut partial = false;
-            let (mut i, mut j) = (0, 0);
-            loop {
-                cancelled()?;
-                let (status, entry) = match (a.get(i), b.get(j)) {
-                    (None, None) => break,
-                    (Some(x), Some(y)) if x.path == y.path => {
-                        i += 1;
-                        j += 1;
-                        (if same_metadata(x, y) { 3 } else { 2 }, *x)
-                    }
-                    (_, Some(y)) if a.get(i).is_none_or(|x| x.path > y.path) => {
-                        j += 1;
-                        (0, *y)
-                    }
-                    (Some(x), _) => {
-                        i += 1;
-                        (1, *x)
-                    }
-                    _ => unreachable!(),
-                };
-                counts[status] += 1;
-                if status < 3 && !partial {
-                    let line = format!("{} {:?}\n", ["+", "-", "~"][status], entry.path);
-                    if lines.len() + line.len() > 20 * 1024 {
-                        partial = true;
-                    } else {
-                        lines.push_str(&line);
-                    }
-                }
-            }
-            let output = format!(
-                "{from:?} → {to:?}\n{}\n+ {}   - {}   ~ {}   = {}\n{lines}{}",
-                message(Key::ComparisonScope),
-                counts[0],
-                counts[1],
-                counts[2],
-                counts[3],
-                if partial { "…" } else { "" }
-            );
-            Ok(Report {
-                output,
-                partial,
-                details: None,
-                image: None,
-            })
+            files.report(from.as_ref(), to.as_ref(), stop, Key::ComparisonScope)
         }
     }
 }
 
-fn same_metadata(a: &Entry, b: &Entry) -> bool {
-    a.directory == b.directory
-        && a.regular == b.regular
-        && (a.directory || a.selectable == b.selectable)
-        && a.size == b.size
-        && a.modestring == b.modestring
+// A fixed-width, lossless key for the fields shown in metadata comparison.
+// Inode numbers are only meaningful inside a single image.
+fn metadata_key(entry: &Entry) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[0] = u8::from(entry.directory);
+    key[1] = u8::from(entry.regular);
+    key[2] = u8::from(!entry.directory && entry.selectable);
+    if let Some(size) = entry.size {
+        key[3] = 1;
+        key[4..12].copy_from_slice(&size.to_le_bytes());
+    }
+    if let Some(mode) = &entry.modestring {
+        key[12] = 1;
+        key[13..13 + mode.len()].copy_from_slice(mode.as_bytes());
+    }
+    key
 }
-
 #[test]
 fn diff_uses_paths_not_inode_numbers_or_view_filters() {
     use super::Action;

@@ -362,7 +362,7 @@ impl State {
     fn with_job(&self, action: Action) -> Result<Queue, String> {
         let operation = self.operation(action)?;
         let mut job = Pending {
-            tools: self.for_operation(&operation),
+            tools: self.for_operation(&operation)?,
             operation,
             title: String::new(),
         };

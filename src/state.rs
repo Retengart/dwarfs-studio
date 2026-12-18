@@ -306,12 +306,12 @@ impl State {
         tools.options = self.options.clone();
         tools
     }
-    fn for_operation(&self, op: &Operation) -> operations::Tools {
+    fn for_operation(&self, op: &Operation) -> Result<operations::Tools, String> {
         let mut tools = self.configured();
         if matches!(op, Operation::Extract { .. }) {
-            tools.patterns = self.browser.patterns();
+            tools.patterns = self.browser.patterns()?;
         }
-        tools
+        Ok(tools)
     }
     pub fn file_preview(
         &self,
@@ -324,7 +324,7 @@ impl State {
         }
         let path = entry.path.to_owned();
         let size = entry.size?;
-        let pattern = self.browser.pattern(index);
+        let pattern = self.browser.pattern(index).ok()?;
         let image = std::path::PathBuf::from(self.field(Field::Image));
         let tools = self.configured();
         let language = self.language;
@@ -335,7 +335,7 @@ impl State {
     }
     pub fn preview(&self, action: Action) -> Result<String, String> {
         let op = self.operation(action)?;
-        op.preview(&self.for_operation(&op))
+        op.preview(&self.for_operation(&op)?)
     }
     fn clear_image_details(&mut self) {
         if self.details.take().is_some() {

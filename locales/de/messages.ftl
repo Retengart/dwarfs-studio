@@ -330,3 +330,4 @@ content-images = Reguläre Dateien nach Pfad und SHA-256 mit diesem Abbild vergl
 content-running = Dateiinhalte werden verglichen (SHA-256)…
 content-invalid = Ungültiger oder unvollständiger Datenstrom. Vergleich abgebrochen.
 content-scope = Nur reguläre Dateien nach Pfad und SHA-256. Hinzugefügt (+), entfernt (-), geändert (~), gleich (=). Ohne Metadaten, Ordner und symbolische Links.
+tree-disk = Index auf Datenträger
