@@ -2,6 +2,7 @@
 # Run only inside a disposable distribution container with /release mounted read-only.
 set -euo pipefail
 export LC_ALL=C
+trap 'echo "Installation check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 format=${1:?expected deb, rpm or arch}
 tools=(desktop-file-utils shared-mime-info hicolor-icon-theme gtk-update-icon-cache)
 case "$format" in
@@ -50,11 +51,16 @@ for edition in system bundled; do
         echo "Unexpectedly accepted both editions" >&2
         exit 1
     fi
-    cat /tmp/conflict.log
-    grep -Fq "$name" /tmp/conflict.log
-    grep -Eiq 'conflict|remov' /tmp/conflict.log
+    echo "Checking conflict and installed files for $name"
+    if ! grep -Fq "$name" /tmp/conflict.log || ! grep -Eiq 'conflict|remov' /tmp/conflict.log; then
+        cat /tmp/conflict.log >&2
+        exit 1
+    fi
     test -x "$binary"
-    test -s "$doc/LICENSE"
+    # Minimal images can exclude /usr/share/doc at installation time.
+    # native-packages.sh already compares the extracted notices byte for byte.
+    cmp "$binary" "/release/$name"-*-linux-x86_64.bin
+    if [[ -d $doc ]]; then test -s "$doc/LICENSE"; fi
     test -s "$icon"
     test -s "$mime"
     desktop-file-validate "$desktop"
