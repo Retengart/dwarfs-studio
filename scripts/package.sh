@@ -20,6 +20,7 @@ src="$stage/$root"
 app=io.github.Retengart.DwarfsStudio
 doc="$stage/common/share/doc/dwarfs-studio"
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
+install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xml"
 install -Dm644 "$src/assets/dwarfs.svg" "$stage/common/share/icons/hicolor/scalable/apps/$app.svg"
 install -Dm644 "$src"/{README,SECURITY,CONTRIBUTING,THIRD_PARTY_NOTICES}.md "$src/LICENSE" -t "$doc"
 cp -R "$src/docs" "$doc/"
@@ -29,6 +30,15 @@ install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 
 # cargo-about resolves Cargo metadata for all targets, even on a Linux-only build.
 cargo fetch --locked
+# Preserve the exact renderer and icon notices from Cargo's locked sources.
+metadata=$(cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-unknown-linux-gnu)
+crate_dir() {
+    jq -er --arg name "$1" '[.packages[] | select(.name == $name) | .manifest_path] |
+        if length == 1 then .[0] | rtrimstr("/Cargo.toml") else error("expected one " + $name) end' <<<"$metadata"
+}
+install -m644 "$(crate_dir gpui-fast)/LICENSE" "$doc/GPUI-FAST-LICENSE"
+install -m644 "$(crate_dir gpui-kit-assets)/LICENSE-LUCIDE" "$doc/LICENSE-LUCIDE"
+unset metadata
 cargo about generate --locked --offline --format json |
     jq -er '
       if (.licenses | length) == 0 then error("missing license data") else
@@ -55,7 +65,8 @@ for suffix in '' -bundled; do
     upx -t "$stage/$bin/bin/dwarfs-studio"
     if [[ $suffix == -bundled ]]; then
         notices="$stage/$bin/share/doc/dwarfs-studio"
-        tar -xJOf "$stage/$vendor"/dwarfs-*.tar.xz --wildcards '*/LICENSE' >"$notices/DWARFS-LICENSE"
+        tar -xJOf "$stage/$vendor"/dwarfs-*.tar.xz --wildcards --no-wildcards-match-slash '*/LICENSE' >"$notices/DWARFS-LICENSE"
+        scripts/dwarfs-notices.sh "$stage/$vendor" >"$notices/DWARFS-DEPENDENCY-LICENSES.txt"
         tar -xJOf "$stage/$vendor"/dwarfs-*.tar.xz --wildcards '*/LICENSES/GPL-3.0-or-later.txt' >"$notices/GPL-3.0.txt"
         cp "$src/packaging/dwarfs.lock" "$notices/"
         printf 'DwarFS Universal source and build scripts: %s.tar.gz\nhttps://github.com/Retengart/dwarfs-studio/releases/download/v%s/%s.tar.gz\n' \

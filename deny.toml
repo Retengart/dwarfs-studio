@@ -9,7 +9,7 @@ unmaintained = "workspace"
 version = 2
 allow = [
     "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
-    "CC0-1.0", "ISC", "MIT", "MPL-2.0", "Unicode-3.0", "Unlicense", "Zlib",
+    "0BSD", "BSL-1.0", "CC0-1.0", "ISC", "MIT", "MPL-2.0", "Unicode-3.0", "Unlicense", "Zlib",
 ]
 
 [licenses.private]
@@ -22,40 +22,3 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = [
-    "https://github.com/iced-rs/cryoglyph",
-    "https://github.com/jackpot51/rust-atomicwrites",
-    "https://github.com/pop-os/cosmic-protocols",
-    "https://github.com/pop-os/dbus-settings-bindings",
-    "https://github.com/pop-os/freedesktop-icons",
-    "https://github.com/pop-os/libcosmic",
-    "https://github.com/pop-os/smithay-clipboard",
-    "https://github.com/pop-os/softbuffer",
-    "https://github.com/pop-os/window_clipboard",
-    "https://github.com/pop-os/winit",
-]
-
-[[licenses.clarify]]
-crate = "cosmic-config@1.0.0"
-expression = "MPL-2.0"
-license-files = [{ path = "../LICENSE", hash = 0x3b6981e6 }]
-
-[[licenses.clarify]]
-crate = "cosmic-config-derive@1.0.0"
-expression = "MPL-2.0"
-license-files = [{ path = "../LICENSE", hash = 0x3b6981e6 }]
-
-[[licenses.clarify]]
-crate = "cosmic-theme@1.0.0"
-expression = "MPL-2.0"
-license-files = [{ path = "../LICENSE", hash = 0x3b6981e6 }]
-
-[[licenses.clarify]]
-crate = "dnd@0.1.0"
-expression = "MIT"
-license-files = [{ path = "../LICENSE", hash = 0xfd9601dd }]
-
-[[licenses.clarify]]
-crate = "mime@0.1.0"
-expression = "MIT"
-license-files = [{ path = "../LICENSE", hash = 0xfd9601dd }]
