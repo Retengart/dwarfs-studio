@@ -31,7 +31,7 @@ pub(crate) fn location() -> io::Result<PathBuf> {
     Ok(base.join("dwarfs-studio/library.json"))
 }
 
-const LIMIT: usize = 1024 * 1024;
+pub(crate) const LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -97,6 +97,13 @@ fn try_lock_file(path: &Path) -> io::Result<ConfigLock> {
     fs::create_dir_all(dir)?;
     // Honor both older directory-only writers and sibling-only writers.
     // Always acquire the two nonblocking locks in the same order.
+    let lock = sibling_lock(path)?;
+    let directory = fs::File::open(dir)?;
+    directory.try_lock()?;
+    Ok(ConfigLock(lock, directory))
+}
+
+pub(crate) fn sibling_lock(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let lock = fs::File::options()
@@ -111,11 +118,8 @@ fn try_lock_file(path: &Path) -> io::Result<ConfigLock> {
         return Err(io::Error::other("configuration lock"));
     }
     lock.try_lock()?;
-    let directory = fs::File::open(dir)?;
-    directory.try_lock()?;
-    Ok(ConfigLock(lock, directory))
+    Ok(lock)
 }
-
 pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<Vec<u8>> {
     write_if(path, value, || Ok(()))
 }

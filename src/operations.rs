@@ -1,19 +1,33 @@
 //! Typed DwarFS commands. Arguments are always passed directly to the executable.
 mod attributes;
+mod audit;
+mod auto;
+pub(crate) mod diagnostics;
+pub(crate) mod duplicates;
+pub(crate) mod filters;
+pub(crate) use auto::choose_level;
+pub(crate) mod compare;
+mod local_compare;
+pub(crate) use compare::compare_content;
 mod extract;
 mod inspect;
 mod mount;
 mod pack;
+mod preflight;
 pub use attributes::valid_attribute_name;
 use inspect::{bounded_report, inspect_input};
 pub(crate) use inspect::{browse, export, original_size};
+pub(crate) use preflight::analyze;
 mod details;
 #[cfg(test)]
 mod integration;
 pub use details::{DetailSection, size};
+pub(crate) use details::{exact, row};
 mod pack_progress;
+mod pack_report;
 pub use pack_progress::PackMetrics;
 mod paths;
+pub(crate) use paths::{batch_image, batch_output, temporary_index};
 mod preview;
 pub use preview::FilePreview;
 pub(crate) use preview::read_file;
@@ -97,9 +111,25 @@ pub enum Inspect {
     Json,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReportView {
+    Image(DetailSection),
+    Folder,
+    Diagnostics,
+    Queue,
+    Duplicates,
+    Filters,
+    Comparison {
+        filter: Option<u8>,
+        selectable: [bool; 2],
+    },
+    Trials,
+    Space,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
-    pub(crate) details: Option<DetailSection>,
+    pub(crate) details: Option<ReportView>,
     pub(crate) partial: bool,
     pub(crate) output: String,
     pub(crate) image: Option<PathBuf>,
@@ -180,6 +210,41 @@ impl Operation {
     }
 }
 
+// Identify the exact descriptor passed to the sandbox, not an earlier path lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageStamp {
+    device: u64,
+    inode: u64,
+    length: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl ImageStamp {
+    pub(crate) fn from_metadata(m: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: m.dev(),
+            inode: m.ino(),
+            length: m.len(),
+            changed: (m.ctime(), m.ctime_nsec()),
+            modified: (m.mtime(), m.mtime_nsec()),
+        }
+    }
+
+    pub(crate) fn verify(self, path: &Path) -> Result<()> {
+        if path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && Self::from_metadata(&m) == self)
+        {
+            Ok(())
+        } else {
+            Err(message(Key::ComparisonChanged).into())
+        }
+    }
+}
+
 fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) -> Result<Command> {
     sandbox_command(tools, program, image, writable, false)
 }
@@ -190,6 +255,15 @@ fn sandbox_command(
     writable: Option<&Path>,
     proc_fd: bool,
 ) -> Result<Command> {
+    sandbox_with_identity(tools, program, image, writable, proc_fd).map(|(cmd, _)| cmd)
+}
+fn sandbox_with_identity(
+    tools: &Tools,
+    program: &str,
+    image: &Path,
+    writable: Option<&Path>,
+    proc_fd: bool,
+) -> Result<(Command, ImageStamp)> {
     let image = resolve(image)?;
     let fd = open(
         &image,
@@ -198,7 +272,8 @@ fn sandbox_command(
     )
     .map_err(|e| format!("{}: {e}", image.display()))?;
     let image_file = fs::File::from(fd);
-    if !image_file.metadata().map_err(|e| e.to_string())?.is_file() {
+    let metadata = image_file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
         return Err(with_path(PathKey::RegularImage, &image));
     }
     let mut cmd = tool(BWRAP);
@@ -223,7 +298,7 @@ fn sandbox_command(
         cmd.arg("--bind").arg(dir).arg("/output");
     }
     cmd.arg("--").arg(program);
-    Ok(cmd)
+    Ok((cmd, ImageStamp::from_metadata(&metadata)))
 }
 
 impl Operation {
@@ -238,6 +313,16 @@ impl Operation {
                 let mut cmd = Command::new("mkdwarfs");
                 pack::pack_args(&mut cmd, tools, source, output, *level)?;
                 pack::input_files(&tools.options, &mut cmd, None)?;
+                if tools.options.verify_pack {
+                    let mut check = Command::new("dwarfsck");
+                    inspect::inspect_args(
+                        &mut check,
+                        &tools.pack_checker(),
+                        Inspect::Verify,
+                        output,
+                    )?;
+                    return Ok(format!("{cmd:?}\n{check:?}"));
+                }
                 cmd
             }
             Self::Inspect { mode, image } => {

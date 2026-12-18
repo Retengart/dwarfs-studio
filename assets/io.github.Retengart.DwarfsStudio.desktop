@@ -4,6 +4,7 @@ Name=DwarFS Studio
 Exec=dwarfs-studio %f
 TryExec=dwarfs-studio
 Icon=io.github.Retengart.DwarfsStudio
+StartupWMClass=io.github.Retengart.DwarfsStudio
 Terminal=false
 Categories=Utility;Archiving;Compression;
 MimeType=application/x-dwarfs;

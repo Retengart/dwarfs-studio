@@ -13,6 +13,29 @@ pub struct PackMetrics {
     pub ram: String,
     pub speed: String,
     pub image_bytes: Option<u64>,
+    pub(super) published: Option<std::sync::Arc<(std::path::PathBuf, super::ImageStamp)>>,
+    pub verify: bool,
+    pub pack_time: std::time::Duration,
+}
+
+impl PackMetrics {
+    // The ASCII progress report rounds the source size, so all derived values are estimates.
+    pub fn estimates(&self) -> Option<(f64, f64, u64)> {
+        let (amount, unit) = self.original.split_once(' ')?;
+        let power = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+            .iter()
+            .position(|u| *u == unit)?;
+        let source = amount.parse::<f64>().ok()? * (1_u64 << (10 * power)) as f64;
+        let size = self.image_bytes? as f64;
+        if !source.is_finite() || source < 1. || size == 0. || self.pack_time.is_zero() {
+            return None;
+        }
+        Some((
+            100. * (1. - size / source),
+            source / size,
+            (source / self.pack_time.as_secs_f64()) as u64,
+        ))
+    }
 }
 
 #[derive(Default)]

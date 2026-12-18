@@ -6,12 +6,23 @@ use std::{path::PathBuf, process::Command};
 pub(crate) struct Tools {
     pub(crate) options: crate::advanced::Options,
     pub(crate) patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_image: Option<super::ImageStamp>,
     #[cfg(feature = "bundled")]
     #[serde(skip)]
     directory: std::sync::Arc<std::sync::OnceLock<Result<tempfile::TempDir>>>,
 }
 
 impl Tools {
+    // The open image's offset, cache and checksum settings do not describe the new image.
+    pub(super) fn pack_checker(&self) -> Self {
+        let mut checker = self.clone();
+        checker.options = crate::advanced::Options {
+            workers: self.options.workers.clone(),
+            ..Default::default()
+        };
+        checker
+    }
     #[cfg(feature = "bundled")]
     pub(crate) fn share_directory(&mut self, tools: &Self) {
         self.directory = tools.directory.clone();
@@ -62,4 +73,21 @@ fn unpack() -> Result<tempfile::TempDir> {
     file.set_permissions(fs::Permissions::from_mode(0o500))
         .map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+#[cfg(all(test, feature = "bundled"))]
+#[test]
+fn failed_unpack_still_reports_other_diagnostics() {
+    let tools = Tools::default();
+    assert!(tools.directory.set(Err("unpack failed".into())).is_ok());
+    let report = super::diagnostics::run(
+        &tools,
+        Some(("sample GPU".into(), false)),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(report.partial);
+    assert!(report.output.contains("Sandbox test\tUnavailable"));
+    assert!(report.output.contains("FUSE device access\t"));
+    assert!(report.output.contains("sample GPU"));
 }

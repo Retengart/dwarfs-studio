@@ -67,7 +67,7 @@ impl Gui {
                 l.text(Key::TreeSize),
                 bytes,
                 l.text(Key::TreeMode),
-                entry.mode.unwrap_or("—"),
+                entry.mode.as_deref().unwrap_or("—"),
                 inode
             )
         };
@@ -153,7 +153,7 @@ impl Gui {
                 .child(div().flex_1().min_h_0().child(body));
         }
         let count = self.state.browser().visible_count();
-        let selected = self.state.browser().selected_count();
+        let selected = self.state.browser().selection_totals();
         let theme = cx.theme();
         let header = h_flex()
             .h(px(32.))
@@ -170,6 +170,7 @@ impl Gui {
                     .pl(px(28.))
                     .child(format!("{}  ({count})", l.text(Key::TreeName))),
             )
+            .child(div().w(px(76.)).text_right().child(l.text(Key::TreeCount)))
             .child(
                 div()
                     .w(px(SIZE_WIDTH))
@@ -191,19 +192,34 @@ impl Gui {
             .gap_3()
             .text_color(theme.muted_foreground)
             .text_xs()
-            .child(format!("{}  {selected}", l.text(Key::BrowserSelected)))
-            .when(selected > 0, |bar| {
-                bar.child(
-                    Button::new("clear-selection")
-                        .small()
-                        .ghost()
-                        .label(l.text(Key::BrowserClear))
-                        .disabled(self.state.busy())
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.tree_action(Action::Clear, cx)),
-                        ),
-                )
-            });
+            .when(self.state.browser().selection_limit, |bar| {
+                bar.child(l.text(Key::SelectionLimit))
+            })
+            .child(format!(
+                "{}  {}",
+                l.text(Key::BrowserSelected),
+                selected.paths
+            ))
+            .when(
+                selected.paths > 0 || self.state.browser().selection_limit,
+                |bar| {
+                    bar.child(
+                        selected
+                            .bytes
+                            .map_or_else(|| "—".into(), crate::operations::size),
+                    )
+                    .child(
+                        Button::new("clear-selection")
+                            .small()
+                            .ghost()
+                            .label(l.text(Key::BrowserClear))
+                            .disabled(self.state.busy())
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.tree_action(Action::Clear, cx)),
+                            ),
+                    )
+                },
+            );
         let body = uniform_list(
             "image-tree",
             count,
@@ -231,18 +247,17 @@ impl Gui {
             .child(footer)
     }
 
-    fn tree_action(&mut self, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn tree_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.state.busy() {
-            let selection = matches!(action, Action::Select(_) | Action::Clear);
+            let selection = matches!(
+                action,
+                Action::Select(_) | Action::Clear | Action::All | Action::Invert
+            );
             self.state.update_browser(action);
-            // The command panel outside this entity also displays selected paths.
-            if selection
-                && self.state.page == crate::state::Page::Extract
-                && self.panel == Some(super::Panel::Preview)
-            {
+            // The cached tree and the extraction form/preview have separate owners.
+            self.notify_browser(cx);
+            if selection && self.state.page == crate::state::Page::Extract {
                 cx.notify();
-            } else {
-                self.notify_browser(cx);
             }
         }
     }
@@ -307,6 +322,18 @@ impl Gui {
             .child(div().flex_1().pl_2().min_w_0().truncate().child(name))
             .child(
                 div()
+                    .w(px(76.))
+                    .text_right()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if row.directory {
+                        row.files.to_string()
+                    } else {
+                        String::new()
+                    }),
+            )
+            .child(
+                div()
                     .w(px(SIZE_WIDTH))
                     .text_right()
                     .text_xs()
@@ -324,7 +351,7 @@ impl Gui {
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
-                    .child(row.mode.unwrap_or("—").to_owned()),
+                    .child(row.mode.as_deref().unwrap_or("—").to_owned()),
             );
         let owner = cx.weak_entity();
         // Indices are stable only within the listing that opened this menu.

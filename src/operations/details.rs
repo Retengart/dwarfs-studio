@@ -48,7 +48,7 @@ fn compressed(bytes: u64, original: Option<u64>) -> String {
     }
 }
 
-fn exact(bytes: u64) -> String {
+pub(crate) fn exact(bytes: u64) -> String {
     if bytes < 1024 {
         return size(bytes);
     }
@@ -62,6 +62,7 @@ pub enum DetailSection {
     Metadata,
     Sections,
     History,
+    Privacy,
     Json,
 }
 
@@ -76,6 +77,7 @@ impl DetailSection {
             Self::Metadata => "frozen_analysis,metadata_details",
             Self::Sections => "section_details",
             Self::History => "history",
+            Self::Privacy => "version,metadata_summary,metadata_details,history",
             Self::Json => "3",
         };
         cmd.arg(format!("--detail={detail}"));
@@ -99,13 +101,24 @@ impl DetailSection {
                 text_rows(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
             }
             Self::Json => json_text(bytes)?,
+            Self::Privacy => {
+                let mut output = super::audit::audit(&bytes)?;
+                if tools.options.offset()?.is_some() {
+                    row(
+                        &mut output,
+                        message(Key::PrivacyCopy),
+                        message(Key::AuditOffset),
+                    );
+                }
+                output
+            }
             Self::History => history(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
         };
         Ok(Report {
             partial: false,
             image: None,
             output,
-            details: Some(self),
+            details: Some(super::ReportView::Image(self)),
         })
     }
 }
@@ -121,7 +134,7 @@ fn json_text(bytes: Vec<u8>) -> Result<String> {
 }
 
 // One row per line for the same filtering and clipboard semantics as the log.
-fn row(out: &mut String, label: &str, value: &str) {
+pub(crate) fn row(out: &mut String, label: &str, value: &str) {
     if !out.is_empty() {
         out.push('\n');
     }
@@ -130,13 +143,68 @@ fn row(out: &mut String, label: &str, value: &str) {
     out.push_str(&value.replace(char::is_control, " "));
 }
 
+// Keep unknown fields as JSON. Escape controls before building searchable TSV rows.
+fn history_field(out: &mut String, number: usize, key: &str, value: &serde_json::Value) {
+    let mut add = |name: &str, data: &serde_json::Value| {
+        let text = match data.as_str() {
+            Some(s) if !s.is_empty() && !s.contains(char::is_control) => s.to_owned(),
+            _ => data.to_string(),
+        };
+        row(out, &format!("#{number}  {name}"), &text);
+    };
+    match key {
+        "compiler_id" => add(message(Key::HistoryCompiler), value),
+        "system_id" => add(message(Key::HistorySystem), value),
+        "arguments"
+            if value
+                .as_array()
+                .is_some_and(|a| (1..=64).contains(&a.len())) =>
+        {
+            add(message(Key::HistoryTool), &value[0]);
+            for i in 1..value.as_array().unwrap().len() {
+                add(&format!("{} {i}", message(Key::HistoryArgument)), &value[i]);
+            }
+        }
+        "timestamp" | "libdwarfs_version" if value.as_object().is_some_and(|o| !o.is_empty()) => {
+            for (field, data) in value.as_object().unwrap() {
+                let name = match (key, field.as_str()) {
+                    ("timestamp", "local") => message(Key::HistoryTime).to_owned(),
+                    ("timestamp", _) => format!("timestamp.{field}"),
+                    _ => format!("DwarFS {field}"),
+                };
+                add(&name, data);
+            }
+        }
+        "library_versions" => {
+            let libs = value.as_array().and_then(|a| match a.as_slice() {
+                [group] if group.is_array() => group.as_array(),
+                _ => Some(a),
+            });
+            if let Some(items) = libs.filter(|a| !a.is_empty() && a.iter().all(|v| v.is_string())) {
+                let list = items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                add(
+                    message(Key::HistoryLibraries),
+                    &serde_json::Value::String(list),
+                );
+            } else {
+                add(key, value);
+            }
+        }
+        _ => row(out, &format!("#{number}  {key}"), &value.to_string()),
+    }
+}
+
 fn history(json: &serde_json::Value) -> String {
     let mut out = String::new();
     if let Some(entries) = json.get("history").and_then(|v| v.as_array()) {
         for (i, entry) in entries.iter().enumerate() {
             if let Some(fields) = entry.as_object() {
                 for (key, value) in fields {
-                    row(&mut out, &format!("#{}  {key}", i + 1), &value.to_string());
+                    history_field(&mut out, i + 1, key, value);
                 }
             } else {
                 row(&mut out, &(i + 1).to_string(), &entry.to_string());
@@ -308,8 +376,26 @@ mod tests {
             serde_json::json!({"history":[{"arguments":["a\tb\nc"],"new_field":{"nested":123}}]});
         let output = history(&data);
         assert_eq!(output.lines().count(), 2);
-        assert!(output.contains(r#"["a\tb\nc"]"#));
+        assert!(output.contains(r#""a\tb\nc""#));
         assert!(output.contains(r#"{"nested":123}"#));
+    }
+
+    #[test]
+    fn history_separates_build_fields_and_preserves_argument_boundaries() {
+        let data = serde_json::json!({"history":[{"arguments":["mkdwarfs","-i","a b"],
+            "library_versions":[["zstd-1","lz4-2"]],"libdwarfs_version":{"git_desc":"v1"},
+            "timestamp":{"epoch":123,"local":"1970-01-01T00:02:03"}}]});
+        let output = history(&data);
+        for expected in [
+            "Tool\tmkdwarfs",
+            "Argument 2\ta b",
+            "Libraries\tzstd-1, lz4-2",
+            "DwarFS git_desc\tv1",
+            "Timestamp (UTC)\t1970-01-01T00:02:03",
+            "timestamp.epoch\t123",
+        ] {
+            assert!(output.contains(expected), "{output}");
+        }
     }
 
     #[test]

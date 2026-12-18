@@ -119,17 +119,25 @@ pub(crate) fn export(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<Report> {
-    let output = destination(path)?;
-    let stage = staging(&output)?;
-    let file = stage.path().join("report");
     let cmd = match kind {
         Export::Files => inspect_command(tools, image, Inspect::List)?,
         Export::Raw => inspect_command(tools, image, Inspect::Raw)?,
         Export::Json => DetailSection::Json.command(tools, image)?,
         Export::Sha256 => inspect_command(tools, image, Inspect::Sha256)?,
     };
+    save_report(path, stop, |report| write_report(cmd, stop, report))
+}
+
+pub(super) fn save_report(
+    path: &Path,
+    stop: &AtomicBool,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<Report> {
+    let output = destination(path)?;
+    let stage = staging(&output)?;
+    let file = stage.path().join("report");
     let mut report = super::paths::private_file(&file)?;
-    write_report(cmd, stop, &mut report)?;
+    write(&mut report)?;
     report
         .sync_all()
         .map_err(|e| format!("{}: {e}", message(Key::WriteReport)))?;
@@ -148,11 +156,92 @@ pub(crate) fn browse(
     image: &Path,
     stop: &AtomicBool,
 ) -> Result<crate::browser::Browser> {
-    let mut cmd = inspect_command(tools, image, Inspect::Json)?;
+    let (mut cmd, stamp) = super::sandbox_with_identity(tools, DWARFSCK, image, None, false)?;
+    inspect_args(&mut cmd, tools, Inspect::Json, Path::new("/input.dwarfs"))?;
     cmd.arg("--detail=4");
-    match bounded_report(cmd, stop, 64 * 1024 * 1024)? {
-        Some(bytes) => crate::browser::Browser::parse(&bytes),
-        None => Ok(crate::browser::Browser::limited()),
+    let mut tree = stream_tree(cmd, stop)?;
+    stamp.verify(image)?;
+    tree.image_stamp = Some(stamp);
+    Ok(tree)
+}
+
+fn stream_tree(cmd: Command, stop: &AtomicBool) -> Result<crate::browser::Browser> {
+    use std::io::{self, BufReader};
+    // Keep draining diagnostics and checking cancellation while serde pulls
+    // stdout. A bounded pipe provides backpressure, even on very large trees.
+    let (reader, mut writer) = io::pipe().map_err(|e| e.to_string())?;
+    std::thread::scope(|scope| {
+        let language = crate::locale::worker_language();
+        let parser = scope.spawn(move || {
+            crate::locale::set_worker_language(language);
+            crate::browser::Browser::read_tree(BufReader::new(reader), stop)
+        });
+        let mut guard = JsonGuard::default();
+        let status = process::stream_report(cmd, stop, |chunk| {
+            if !guard.accept(chunk) {
+                return Ok(ControlFlow::Break(()));
+            }
+            match writer.write_all(chunk) {
+                Ok(()) => Ok(ControlFlow::Continue(())),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(ControlFlow::Break(())),
+                Err(e) => Err(e),
+            }
+        });
+        drop(writer);
+        let _ = status?;
+        let tree = parser
+            .join()
+            .map_err(|_| message(Key::BrowserInvalid).to_owned())?;
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(message(Key::Cancelled).into());
+        }
+        if guard.exceeded {
+            return Ok(crate::browser::Browser::limited());
+        }
+        tree
+    })
+}
+
+// Bound individual tokens and nesting, including ignored metadata. serde_json
+// otherwise grows its scratch buffers before a visitor can reject a value.
+#[derive(Default)]
+struct JsonGuard {
+    quoted: bool,
+    escaped: bool,
+    length: usize,
+    depth: usize,
+    exceeded: bool,
+}
+
+impl JsonGuard {
+    fn accept(&mut self, chunk: &[u8]) -> bool {
+        for &byte in chunk {
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.quoted = false;
+                }
+            } else {
+                match byte {
+                    b'"' => self.quoted = true,
+                    b'[' | b'{' => self.depth += 1,
+                    b']' | b'}' => self.depth = self.depth.saturating_sub(1),
+                    _ => {}
+                }
+                if byte.is_ascii_whitespace() || b"[]{}:,".contains(&byte) {
+                    self.length = 0;
+                }
+            }
+            self.length += 1;
+            if self.length > 1024 * 1024 || self.depth >= 128 {
+                self.exceeded = true;
+                return false;
+            }
+        }
+        true
     }
 }
 pub(crate) fn original_size(tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<u64> {
@@ -188,4 +277,72 @@ pub(super) fn bounded_report(
         return Ok(None);
     }
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::Action;
+
+    #[test]
+    fn tree_stream_keeps_search_and_extraction_beyond_64_mib() {
+        // Generate a million rows (>80 MiB) without storing a large fixture in memory or on disk.
+        let mut command = Command::new("awk");
+        command.arg(r#"BEGIN {
+            printf "{\"root\":{\"inodes\":["
+            for (i=0;i<1000000;i++)
+                printf "{\"type\":\"file\",\"name\":\"long-filename-in-a-large-archive-%d.jpg\",\"inode\":%d,\"size\":12345,\"modestring\":\"-rw-r--r--\"},", i, i
+            print "{\"inodes\":[{\"type\":\"file\",\"name\":\"last*\"}],\"name\":\"end\",\"type\":\"directory\"}],\"type\":\"directory\"}}"
+        }"#);
+        let mut tree = stream_tree(command, &AtomicBool::new(false)).unwrap();
+        assert!(tree.disk_backed());
+        assert_eq!(tree.visible_count(), 1_000_001);
+        tree.update(Action::Search("end/last".into()));
+        assert_eq!(tree.visible_count(), 1);
+        tree.update(Action::Select(tree.row(0).unwrap().index));
+        assert_eq!(tree.patterns().unwrap(), [r":end/last\*"]);
+    }
+
+    #[test]
+    fn incomplete_or_failed_commands_never_supply_partial_rows() {
+        let stop = AtomicBool::new(false);
+        for script in [
+            r#"printf '%s' '{"root":{"type":"directory","inodes":['"#,
+            r#"printf '%s' '{"root":{"type":"directory","inodes":[]}}'; exit 1"#,
+            r#"printf '%s' '{"root":{"type":"directory","inodes":[]}} garbage'"#,
+        ] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            assert!(stream_tree(command, &stop).is_err());
+        }
+        let stopped = AtomicBool::new(true);
+        assert!(stream_tree(Command::new("true"), &stopped).is_err());
+    }
+
+    #[test]
+    fn cancelling_while_waiting_for_more_json_releases_the_parser() {
+        let stop = AtomicBool::new(false);
+        let mut command = Command::new("sh");
+        command.args(["-c", r#"printf '%s' '{"root":'; exec sleep 10"#]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            assert_eq!(
+                stream_tree(command, &stop).unwrap_err(),
+                message(Key::Cancelled)
+            );
+        });
+    }
+
+    #[test]
+    fn ignored_metadata_cannot_force_unbounded_parser_scratch_space() {
+        let mut guard = JsonGuard::default();
+        assert!(guard.accept(b"\"escape\\"));
+        assert!(guard.accept(b"\"[[["));
+        assert_eq!(guard.depth, 0);
+        assert!(!guard.accept(&vec![b'a'; 1024 * 1024]));
+        assert!(!JsonGuard::default().accept(&[b'['; 128]));
+    }
 }

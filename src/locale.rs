@@ -90,6 +90,10 @@ thread_local! {
     static LANGUAGE: Cell<Language> = const { Cell::new(Language::English) };
 }
 
+pub(crate) fn worker_language() -> Language {
+    LANGUAGE.get()
+}
+
 pub(crate) fn set_worker_language(language: Language) {
     LANGUAGE.set(language);
 }

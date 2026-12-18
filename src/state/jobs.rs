@@ -29,7 +29,10 @@ impl State {
     }
 
     pub(super) fn launch(&mut self, operation: Operation) {
-        let tools = self.for_operation(&operation);
+        let tools = match self.for_operation(&operation) {
+            Ok(t) => t,
+            Err(e) => return self.fail(e),
+        };
         let packing = self.prepare_operation(&operation);
         self.start(
             operation.active_key(),
@@ -55,16 +58,27 @@ impl State {
         // Receive completion first so the final counters cannot arrive between polls and be lost.
         let result = job.finished.try_recv();
         // A claimed operation may keep running after its queue update is durable.
-        if let Some(rx) = &self.queue_commit
-            && let Ok(queue) = rx.try_recv()
-        {
-            self.queue = queue;
-            self.queue_commit = None;
+        if let Some(rx) = &self.queue_commit {
+            for commit in rx.try_iter() {
+                match commit {
+                    Ok(queue) => self.queue = queue,
+                    Err(error) => {
+                        if let Some(run) = &mut self.queue_run {
+                            run.acknowledgement_error = Some(error);
+                        }
+                    }
+                }
+            }
         }
         if !job.editing_queue
             && let Some(pack) = &mut self.packing
         {
             pack.elapsed = pack.started.elapsed();
+        }
+        if self.draining
+            && let Some(run) = &mut self.queue_run
+        {
+            run.tick();
         }
         let pending = job.latest.lock().ok().and_then(|mut slot| slot.take());
 
@@ -75,14 +89,46 @@ impl State {
             }
             self.output = update.output;
         }
-        let result = match result {
+        let mut result = match result {
             Ok(result) => result,
             Err(TryRecvError::Disconnected) => Err(self.language.text(Key::Disconnected).into()),
             Err(TryRecvError::Empty) => return None,
         };
         let stopped = job.stop.load(Ordering::Relaxed);
+        let cancelled = job.language.text(Key::Cancelled);
+        // Discard read-only results if Cancel arrived between worker completion
+        // and this poll. Never reinterpret errors or already published outputs.
+        if stopped
+            && let Ok(report) = &result
+            && (job.filter_only
+                || self.tree.is_some()
+                || self.pending_comparison.is_some()
+                || matches!(
+                    report.details,
+                    Some(
+                        operations::ReportView::Diagnostics
+                            | operations::ReportView::Duplicates
+                            | operations::ReportView::Space
+                            | operations::ReportView::Folder
+                            | operations::ReportView::Filters
+                    )
+                ))
+        {
+            result = Err(cancelled.into());
+        }
+        if let Some(level) = &job.auto_level
+            && result.is_ok()
+        {
+            if stopped {
+                result = Err(cancelled.into());
+            } else if let Ok(level) = level.try_recv() {
+                self.fields[Field::Level as usize] = level.to_string();
+            } else {
+                result = Err(self.language.text(Key::Disconnected).into());
+            }
+        }
         let editing = self.editing_queue();
-        self.job = None;
+        let report = self.job.take().and_then(|mut job| job.pack_report.take());
         self.queue_commit = None;
         if editing {
             self.queue_error = result.err();
@@ -94,6 +140,22 @@ impl State {
                 };
             }
             return None;
+        }
+        if let Some((right, rx)) = self.pending_selection.take()
+            && result.is_ok()
+        {
+            if stopped {
+                result = Err(cancelled.into());
+            } else if let Err(error) = rx
+                .try_recv()
+                .map_err(|e| e.to_string())
+                .and_then(|tree| self.commit_selection(right, tree))
+            {
+                result = Err(error);
+            }
+        }
+        if let Some(rx) = self.pending_comparison.take() {
+            self.comparison = result.is_ok().then(|| rx.try_recv().ok()).flatten();
         }
         if let Some(rx) = self.tree.take()
             && result.is_ok()
@@ -121,7 +183,17 @@ impl State {
                     Status::Done
                 };
             }
-            Err(error) if stopped => {
+            Err(error) if self.comparison.is_some() => {
+                let key = if stopped && error == cancelled {
+                    self.status = Status::Cancelled;
+                    Key::Cancelled
+                } else {
+                    self.status = Status::Failed;
+                    Key::StatusFailed
+                };
+                self.output = format!("{}\t{error:?}\n{}", self.language.text(key), self.output);
+            }
+            Err(error) if stopped && error == cancelled => {
                 self.status = Status::Cancelled;
                 self.output = error;
             }
@@ -131,25 +203,20 @@ impl State {
         if !success {
             self.packing = None;
         }
+        if let Some(run) = report {
+            self.packing = Some(*run);
+        }
         let used = self.used_image.take().filter(|_| success);
         if self.draining {
-            if !self.queue_log.is_empty() {
-                self.queue_log.push_str("\n\n");
-            }
-            if let Some(path) = &used {
-                self.queue_log.push_str(path);
-                self.queue_log.push('\n');
-            }
-            self.queue_log.push_str(&self.output);
-            let start = self
-                .queue_log
-                .ceil_char_boundary(self.queue_log.len().saturating_sub(24 * 1024));
-            self.queue_log.drain(..start);
-            if !stopped && success && self.queued().next().is_some() {
+            self.queue_outcome();
+            if !stopped
+                && success
+                && self.unfinished_job().is_none()
+                && self.queued().next().is_some()
+            {
                 self.next();
             } else {
-                self.draining = false;
-                self.output = std::mem::take(&mut self.queue_log);
+                self.finish_queue();
             }
         }
         used
@@ -172,6 +239,7 @@ impl State {
     ) {
         let editing = label == Key::Queue;
         if !editing {
+            self.comparison = None;
             self.packing = None;
             self.details = None;
         }
@@ -198,6 +266,10 @@ impl State {
         match worker {
             Ok(handle) => {
                 self.job = Some(Job {
+                    language,
+                    pack_report: None,
+                    auto_level: None,
+                    filter_only: false,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -217,6 +289,8 @@ impl State {
                 }
             }
             Err(error) => {
+                self.tree = None;
+                self.pending_comparison = None;
                 self.draining = false;
                 self.used_image = None;
                 let error = format!("{}: {error}", self.language.text(Key::Spawn));
@@ -230,6 +304,10 @@ impl State {
     }
 }
 pub(super) struct Job {
+    language: Language,
+    pub(super) pack_report: Option<Box<PackRun>>,
+    pub(super) auto_level: Option<Receiver<u8>>,
+    pub(super) filter_only: bool,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
@@ -261,4 +339,63 @@ impl Drop for Job {
             eprintln!("DwarFS worker panicked");
         }
     }
+}
+
+#[test]
+fn cancel_after_reservation_failure_preserves_the_error_and_failure_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(Some("/sample.dwarfs".into()));
+    state.load_queue(dir.path().join("queue.json")).unwrap();
+    state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+    let _holder = crate::library::sibling_lock(&dir.path().join("queue-run.lock")).unwrap();
+    state.next();
+    // Complete the worker, then click cancel before the UI observes its result.
+    state
+        .job
+        .as_mut()
+        .unwrap()
+        .handle
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    state.cancel();
+    state.poll();
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.output.contains(state.language.text(Key::QueueActive)));
+    assert!(state.queue_summary().unwrap().contains("Failed: 1"));
+    assert_eq!(state.queued().len(), 1);
+}
+
+#[test]
+fn late_cancel_discards_only_unpublished_comparison_results() {
+    let (dir, mut state) = super::images::compared_images();
+    let original = state.output.clone();
+    let view = state.details;
+    let finish_then_cancel = |state: &mut State| {
+        state
+            .job
+            .as_mut()
+            .unwrap()
+            .handle
+            .take()
+            .unwrap()
+            .join()
+            .unwrap();
+        state.cancel();
+        state.poll();
+    };
+    state.filter_comparison(Some(1), None);
+    finish_then_cancel(&mut state);
+    assert_eq!(state.status, Status::Cancelled);
+    assert_eq!(state.details, view);
+    assert!(state.output.ends_with(&original));
+    assert!(state.has_comparison());
+
+    let output = dir.path().join("saved.json");
+    state.filter_comparison(None, Some((output.to_str().unwrap().into(), true)));
+    finish_then_cancel(&mut state);
+    assert_eq!(state.status, Status::Done);
+    assert!(output.is_file());
+    assert!(state.output.contains("saved.json"));
 }

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn wait(state: &mut State) {
+pub(super) fn wait(state: &mut State) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while state.busy() {
         assert!(Instant::now() < deadline, "worker did not finish");
@@ -25,7 +25,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
         });
         gate.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(stop.load(Ordering::Relaxed));
-        Err("cancelled".into())
+        Err(locale::message(Key::Cancelled).into())
     });
     state.check_space();
     state.run(Action::Unmount);
@@ -36,7 +36,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
     wait(&mut state);
     assert_eq!(state.status, Status::Cancelled);
     assert_eq!(state.percent, None);
-    assert_eq!(state.output, "cancelled");
+    assert_eq!(state.output, state.language.text(Key::Cancelled));
 }
 
 #[test]
@@ -152,8 +152,8 @@ fn invalid_queue_cannot_schedule_privileged_actions_or_supply_display_text() {
     state.load_queue(path.clone()).unwrap();
     state.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
     let mut data: serde_json::Value = crate::library::read(&path).unwrap();
-    data[0]["operation"] = serde_json::json!({"Unmount":{"mountpoint":"/tmp"}});
-    data[0]["title"] = "Inspect".into();
+    data["jobs"][0]["operation"] = serde_json::json!({"Unmount":{"mountpoint":"/tmp"}});
+    data["jobs"][0]["title"] = "Inspect".into();
     crate::library::write(&path, &data).unwrap();
     let mut again = State::new(None);
     assert!(again.load_queue(path).is_err());
@@ -253,6 +253,17 @@ fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_see
     assert_eq!(metrics.dedup_saved, "0 B");
     assert_eq!(metrics.segment_saved, "0 B");
     assert!(!s.output.contains("compressed filesystem:"));
+    let elapsed = s.packing.as_ref().unwrap().elapsed;
+    s.export_pack(dest.display().to_string());
+    wait(&mut s);
+    assert_eq!(s.status, Status::Failed);
+    assert_eq!(s.packing.as_ref().unwrap().elapsed, elapsed);
+    let report = dir.path().join("pack.json");
+    s.export_pack(report.display().to_string());
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    assert!(report.is_file());
+    assert_eq!(s.packing.as_ref().unwrap().elapsed, elapsed);
     s.run(Action::Pack);
     wait(&mut s);
     assert_eq!(s.status, Status::Failed);
@@ -302,12 +313,12 @@ fn inspection_migrates_unrelated_paths_out_of_legacy_queues() {
     assert_eq!(state.status, Status::Done, "{}", state.output);
     let mut json: serde_json::Value = crate::library::read(&path).unwrap();
     assert_eq!(
-        json[0]["tools"]["options"],
+        json["jobs"][0]["tools"]["options"],
         serde_json::json!({"workers":"3","offset":"240"})
     );
-    json[0]["tools"]["options"] = serde_json::to_value(state.options()).unwrap();
-    json[0]["tools"]["patterns"] = serde_json::json!(["/unrelated/pattern"]);
-    crate::library::write(&path, &json).unwrap();
+    json["jobs"][0]["tools"]["options"] = serde_json::to_value(state.options()).unwrap();
+    json["jobs"][0]["tools"]["patterns"] = serde_json::json!(["/unrelated/pattern"]);
+    crate::library::write(&path, &json["jobs"]).unwrap();
     let mut restored = State::new(None);
     restored.load_queue(path.clone()).unwrap();
     assert!(restored.queued().eq(state.queued()));
@@ -319,7 +330,10 @@ fn inspection_migrates_unrelated_paths_out_of_legacy_queues() {
     restored.dequeue_async(0);
     wait(&mut restored);
     assert_eq!(restored.status, Status::Done);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "[]");
+    assert_eq!(
+        crate::library::read::<serde_json::Value>(&path).unwrap()["jobs"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -337,6 +351,7 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
         o.checksum = "sha512".into();
         o.disk_writers = "4".into();
         o.keep_times = true;
+        o.verify_pack = true;
     });
     for action in [
         Action::Pack,
@@ -345,17 +360,18 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
     ] {
         state.enqueue(action).unwrap();
     }
+    assert!(state.queued().next().unwrap().contains("--check-integrity"));
     let data: serde_json::Value = crate::library::read(&path).unwrap();
     assert_eq!(
-        data[0]["tools"]["options"],
-        serde_json::json!({"input_list":"/list","header":"/header","keep_times":true})
+        data["jobs"][0]["tools"]["options"],
+        serde_json::json!({"input_list":"/list","header":"/header","keep_times":true,"verify_pack":true})
     );
     assert_eq!(
-        data[1]["tools"]["options"],
+        data["jobs"][1]["tools"]["options"],
         serde_json::json!({"disk_writers":"4"})
     );
     assert_eq!(
-        data[2]["tools"]["options"],
+        data["jobs"][2]["tools"]["options"],
         serde_json::json!({"checksum":"sha512"})
     );
     let mut restored = State::new(None);
@@ -387,13 +403,20 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
     state.load_queue(path.clone()).unwrap();
     state.status = Status::Done;
     state.output = "{}".into();
-    state.details = Some(operations::DetailSection::Json);
+    state.details = Some(operations::ReportView::Image(
+        operations::DetailSection::Json,
+    ));
     state.enqueue_async(Action::Inspect(Inspect::Verify));
     assert!(state.editing_queue());
     assert_eq!(state.output, "{}");
     wait(&mut state);
     assert_eq!(state.queued().len(), 1);
-    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Image(
+            operations::DetailSection::Json
+        ))
+    );
     assert_eq!(state.output, "{}");
     assert!(state.take_queue_error().is_none());
     std::fs::write(&path, b"[]").unwrap();
@@ -402,6 +425,258 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
     assert_eq!(state.queued().len(), 1);
     assert!(state.take_queue_error().is_some());
     assert_eq!(state.status, Status::Done);
-    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Image(
+            operations::DetailSection::Json
+        ))
+    );
     assert_eq!(state.output, "{}");
+}
+
+#[test]
+fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_copies() {
+    use crate::browser::{Action::Select, Browser, SelectionTotals};
+    let mut state = State::new(None);
+    state.page = Page::Extract;
+    state.browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+        {"name":"dir","type":"directory","inodes":[
+            {"name":"a","type":"file","size":3000,"inode":1},
+            {"name":"b","type":"file","size":3000,"inode":1},
+            {"name":"link","type":"link"}]},
+        {"name":"skip","type":"file","size":999999},
+        {"name":"copy","type":"file","size":3000,"inode":2}
+    ]}}"#,
+    )
+    .unwrap();
+    for index in [1, 0, 5] {
+        state.update_browser(Select(index));
+    }
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 4,
+            bytes: Some(9000)
+        }
+    );
+    state.check_space();
+    wait(&mut state);
+    assert_eq!(state.details, Some(operations::ReportView::Space));
+    assert!(state.output.contains("(6000 B)"), "{}", state.output);
+    assert!(state.output.contains("(9000 B)"));
+    // There is no destination yet. Selection totals should be independent of host storage.
+    assert!(
+        state
+            .output
+            .contains(&format!("{}\t—", state.language.text(Key::SpaceFree)))
+    );
+    assert!(
+        !state
+            .output
+            .contains(state.language.text(Key::SpaceSurplus))
+    );
+    assert!(
+        !state
+            .output
+            .contains(state.language.text(Key::SpaceDeficit))
+    );
+    assert!(
+        !state
+            .output
+            .contains(state.language.text(Key::SpaceOriginal))
+    );
+    state.update_browser(Select(0));
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 2,
+            bytes: Some(6000)
+        }
+    );
+    state.update_browser(crate::browser::Action::Clear);
+    assert_eq!(state.browser.selection_totals(), SelectionTotals::default());
+}
+
+#[test]
+fn selection_space_never_wraps_or_counts_unknown_file_sizes_as_zero() {
+    use crate::browser::{Action::Select, Browser};
+    let mut browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+        {"name":"a","type":"file","size":18446744073709551615},
+        {"name":"b","type":"file","size":1},
+        {"name":"c","type":"file"}
+    ]}}"#,
+    )
+    .unwrap();
+    browser.update(Select(0));
+    browser.update(Select(1));
+    assert_eq!(browser.selection_totals().bytes, None);
+    assert_eq!(
+        browser.unique_size_job()(&AtomicBool::new(false)).unwrap(),
+        None
+    );
+    browser.update(Select(0));
+    browser.update(Select(2));
+    assert_eq!(browser.selection_totals().bytes, None);
+    assert_eq!(
+        browser.unique_size_job()(&AtomicBool::new(false)).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn reload_does_not_replace_queue_or_report_with_invalid_disk_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/sample.dwarfs".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+    state.output = "prior report".into();
+    std::fs::write(&path, b"{").unwrap();
+    state.reload_queue();
+    wait(&mut state);
+    assert!(state.take_queue_error().is_some());
+    assert_eq!(state.queued().len(), 1);
+    assert_eq!(state.output, "prior report");
+    assert_eq!(std::fs::read(path).unwrap(), b"{");
+}
+
+#[test]
+fn auto_level_applies_only_a_successful_trial_and_keeps_manual_slow_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    assert_eq!(state.field(Field::Level), "7");
+    state.set_field(Field::Source, dir.path().display().to_string());
+    state.set_field(Field::Level, "9".into());
+    state.auto_level();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.field(Field::Level), "9");
+    std::fs::write(dir.path().join("input"), b"sample content".repeat(8192)).unwrap();
+    state.auto_level();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(matches!(state.field(Field::Level), "1" | "4" | "7"));
+    assert_eq!(state.details, Some(operations::ReportView::Trials));
+    for level in [1, 4, 7] {
+        assert!(state.output.contains(&format!("Level {level}\t")));
+    }
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    state.set_field(Field::Level, "8".into());
+    state.auto_level();
+    state.cancel();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Cancelled);
+    assert_eq!(state.field(Field::Level), "8");
+}
+
+#[test]
+fn restored_rewrite_preserves_only_the_active_metadata_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(None);
+    state.load_queue(path.clone()).unwrap();
+    state.set_field(Field::Source, "/source.dwarfs".into());
+    state.set_field(Field::Archive, "/out.dwarfs".into());
+    state.edit_options(|o| {
+        o.clean_metadata();
+        o.owner = "123".into();
+        o.scanner_workers = "45".into();
+        o.mount_uid = "1000".into();
+        o.normalize_permissions = true;
+        o.metadata_codec = "lz4".into();
+    });
+    state.enqueue(Action::Pack).unwrap();
+    state.edit_options(|o| o.rebuild_metadata = true);
+    state.enqueue(Action::Pack).unwrap();
+    let mut restored = State::new(None);
+    restored.load_queue(path.clone()).unwrap();
+    let data: serde_json::Value = crate::library::read(&path).unwrap();
+    let first = &data["jobs"][0]["tools"]["options"];
+    assert_eq!(first["recompress_mode"], "metadata");
+    assert_eq!(first["metadata_codec"], "lz4");
+    assert_eq!(first["verify_pack"], true);
+    for key in [
+        "owner",
+        "scanner_workers",
+        "mount_uid",
+        "normalize_permissions",
+    ] {
+        assert!(first.get(key).is_none());
+    }
+    let second = &data["jobs"][1]["tools"]["options"];
+    assert_eq!(second["owner"], "123");
+    assert_eq!(second["normalize_permissions"], true);
+    assert!(restored.queued().eq(state.queued()));
+}
+
+#[test]
+fn successful_folder_batch_then_verification_have_separate_totals_and_preserve_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    state.load_queue(dir.path().join("queue.json")).unwrap();
+    let folders: Vec<_> = ["one", "two"].map(|name| dir.path().join(name)).into();
+    for path in &folders {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("payload"), b"still here").unwrap();
+    }
+    state.enqueue_batch(folders.clone(), Some(dir.path().to_owned()));
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 2);
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert_eq!(state.details, Some(operations::ReportView::Queue));
+    assert!(state.output.contains("#2  Completed"));
+    let mut images = Vec::new();
+    for folder in folders {
+        assert_eq!(
+            std::fs::read(folder.join("payload")).unwrap(),
+            b"still here"
+        );
+        images.push(folder.with_extension("dwarfs"));
+    }
+    state.enqueue_batch(images, None);
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 2);
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(state.output.contains("Completed\t2"));
+    assert_eq!(state.queued().len(), 0);
+}
+
+#[test]
+fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
+    for details in [
+        None,
+        Some(operations::ReportView::Diagnostics),
+        Some(operations::ReportView::Space),
+        Some(operations::ReportView::Duplicates),
+    ] {
+        let mut state = State::new(None);
+        if details.is_none() {
+            let (tx, rx) = mpsc::sync_channel(1);
+            tx.send(crate::browser::Browser::limited()).unwrap();
+            state.tree = Some(rx);
+        }
+        let (ready, wait_ready) = mpsc::sync_channel(0);
+        state.start(Key::RunningInspect, true, move |_, _| {
+            ready.send(()).unwrap();
+            Ok(Report {
+                image: None,
+                details,
+                output: "stale".into(),
+                partial: false,
+            })
+        });
+        wait_ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        state.cancel();
+        wait(&mut state);
+        assert_eq!(state.status, Status::Cancelled);
+        assert!(!state.browser.is_loaded());
+        assert!(state.details.is_none());
+        assert!(!state.output.contains("stale"));
+    }
 }

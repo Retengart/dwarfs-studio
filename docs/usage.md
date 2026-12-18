@@ -1,0 +1,146 @@
+# Working with DwarFS images
+
+Use **Ctrl+O** to open an image, drop it on the window, or enter its path in **Inspect** and press **Enter**. The first tab row switches operations. The second switches images. Hover over a name to check the full path. Opening the same path again selects its tab. Refresh the tree after an image changes on disk.
+
+Each image tab keeps its tree, query, selection, pattern, extraction destination, mount point and offset. In **Extract** and **Mount**, press **Enter** after editing an image path to enable actions for that image. Drag the sidebar edge to resize it or double-click to reset its width.
+
+See [capabilities and limitations](capabilities.md) for the scope of each check.
+
+## Create and verify an image
+
+1. In **Create**, choose a source folder and a new file outside it. Studio adds `.dwarfs` if you omit the extension. It preserves an explicit extension. Avoid symlinks and directories another user could replace in the source path.
+2. Select **Analyze folder** to check the entire source before filters or input lists. Search by label or value. Copy transfers the filtered rows as tab-separated text. Look for read errors, links, special files, extended attributes and POSIX ACLs. Files using fewer disk blocks than their logical size suggests may be sparse or compressed. Test restoration before deleting originals.
+3. Choose a compression level. The default is 7. Lower levels favor speed. Levels 8 and 9 may use LZMA and slow down reads.
+4. Enable **Verify integrity before saving** to check blocks before publishing a new or recompressed image. This option starts off. A failed check or cancellation before publication leaves the requested destination unused.
+5. Start creation. The progress panel reports elapsed time, scanned data, blocks, memory and available tool counters. Whole-file duplicates and savings from segmentation are separate measurements. The final ratio, savings or growth and average packing speed use rounded input counters. Speed excludes verification.
+6. **Save JSON with SHA-256** reads the published image again and computes its digest in Studio. If the file changes or is replaced, export fails without publishing the report. The report contains the whole-image digest and counters. It omits paths and command logs.
+
+### Choose a level automatically
+
+**Auto** runs levels 1, 4 and 7 with one worker on the same sample. Studio applies the fastest level within 3% of the smallest result. The table shows sample size, elapsed time and image size per trial. Failure or cancellation preserves the previous level. Levels 8 and 9 remain available manually.
+
+The trial uses up to 8 MiB from up to 32 readable nonempty regular files among the first 4,096 entries. It needs private scratch space in `/dev/shm`. Use a folder, the automatic codec and no filters, input list, hotness list, categories or header. File mix, deduplication and worker count can change the full result.
+
+### Configure input and compression
+
+- For an input list, provide the root folder and an absolute path to a UTF-8 file containing one relative path per line. The limits are 1,000,000 entries and 4,095 bytes per path. Input lists and filters are mutually exclusive.
+- Input lists, hotness lists and binary headers must be regular files up to 64 MiB each, owned by you or root without group or other write access. Studio rejects links and unsafe directories and takes private snapshots when the job starts. Profiles omit these paths.
+- Enter categories separated by commas without spaces. A hotness list uses image paths such as `/bin/tool`, one per line, and enables the `hotness` category.
+- Choose a file hash for deduplication. Use `none` to disable content matching. Set one ordering method, such as `path` or `similarity`. Specify time resolution as an interval such as `1s`.
+- Scanner and segmenter worker counts each range from 1 to 256. Increase nice from 0 toward 19 to lower scheduling priority. The hash window and step settings accept 0–24 and 0–8 respectively. Lookback is limited to 10 blocks. Larger settings may require more memory.
+- Advanced settings also control data, schema and metadata compression, metadata table packing, empty directories, sparse files and permission normalization.
+
+### Preview filters
+
+Enter ordered rules separated by semicolons, for example `+ *.txt; - *`. Select **Preview filters** to run the engine rules without creating an image. The report counts regular files and logical bytes by path, including descendants of excluded folders. Each hard link path counts separately.
+
+Search or collapse folders in the preview. It shows up to 20 KiB of path rows. Export reruns the scan and writes all regular file results as JSON Lines to a new file outside the source. Keep inputs stable. Paths with line breaks or names the engine output cannot represent unambiguously stop the preview.
+
+## Inspect and export
+
+**Ctrl+F** focuses tree search or filters the open log. Search ignores case. Copy preserves original spelling. **Esc** clears tree search or closes the active confirmation, expanded panel or log. The log preview is limited to 24 KiB.
+
+Open **Details** to inspect sections on demand.
+
+| Section | Contents |
+|---|---|
+| Overview | Format, original size, inode count, UTC time and image options |
+| Compression | Algorithms and compressed sizes relative to original data |
+| Metadata | Memory breakdown and internal tables |
+| Sections | Section offsets, sizes and compression |
+| Privacy audit | Indicators of identifying metadata without displaying recorded arguments |
+| History | Creation and rewrite records stored in the image. Opening an image in Studio does not add a record |
+| JSON | Level-3 report without the file tree |
+
+Each section accepts up to 8 MiB. Tables show 100 rows per page and JSON up to 32 KiB per page. JSON over 256 KiB keeps the tool formatting. Search and copy span all pages of the loaded section. Clear the filter to copy the whole section. Check history and JSON for private paths before sharing.
+
+**Export** reads the image again and writes a new file independently of the preview filter. Choose the full file list, level-3 JSON, raw metadata or per-file checksums. Use this when a preview is too large.
+
+## Privacy and rewriting
+
+New image files, exported archives and reports use mode 0600. Temporary directories use 0700. Choose another filesystem if it cannot enforce those permissions. When extracting to a directory, consider the permissions stored in the image.
+
+Privacy defaults to on. It omits history, image creation time and metadata version history. With privacy off, new images still omit the command line. Rewriting removes inherited command history. Names, file contents, owners, timestamps and any custom header may identify people. Privacy does not encrypt data.
+
+### Prepare a clean copy
+
+In **Inspect → Details → Privacy audit**, review the counts of recorded arguments and likely absolute paths, indicators for system and build information, prefix size, UID/GID table counts and timestamp mode. To see the recorded values, open **History** or **JSON**. Those sections may contain sensitive data. A count of zero does not establish anonymity.
+
+The rewrite tool detects the image offset automatically. If you specified a manual offset, clear it and repeat the audit with automatic detection before preparing a clean copy. Verify that the detected image is the intended one.
+
+**Prepare clean copy** sets the current image as the source, clears the destination and enables metadata rewriting, privacy, header removal and integrity verification. Choose a new file and select **Save new copy**. Before publishing, Studio checks that history, the prefix and image creation time are absent. File names, contents, link targets, owners and modification times can remain. Separate access and change times may be lost. Keep the original until you verify the result.
+
+### Optimize an image
+
+In **Create**, choose **Optimize image**. Rewriting requires Bubblewrap and a static mkdwarfs. Select a mode in **Options**.
+
+| Mode | Effect |
+|---|---|
+| All | Recompress blocks and metadata. To resize blocks, enable resizing and specify a power-of-two exponent from 10 to 30 |
+| Blocks | Recompress file data without rebuilding metadata |
+| Metadata | Rewrite metadata without recompressing file data |
+| Copy only | Rewrite the container without recompression. Output bytes may change |
+
+Privacy and explicit metadata overrides require **All** or **Metadata**. During rewriting, owner, group, time and permission changes require **Apply metadata overrides**. These changes can discard information permanently in the copy. To restrict block recompression, specify categories such as `hotness,binary/elf` or `!hotness`. Category selection cannot be combined with block resizing.
+
+## Browse and compare
+
+**Inspect** opens the tree automatically. In **Extract**, select **Browse files**. Queries include collapsed folders. Try `ext:png min:1MiB max:10MiB`, `type:file sort:size`, `type:dir sort:size` or `sort:name`. Folder sizes sum logical file sizes. **Select all** and **Invert** operate on displayed rows. Selecting a folder includes its descendants. Narrow the selection if the command budget is exceeded. Allow around 1 MiB overall and 128 KiB per escaped pattern.
+
+Right-click a row to inspect properties, copy a path, change selection or preview a file. Preview supports UTF-8 text up to 256 KiB and PNG, JPEG, GIF and WebP up to 8 MiB and 4,096 pixels on either axis. Animated files show the first frame. Press **Esc** to return.
+
+**Duplicates** groups regular files by SHA-256. Additional hard links count separately. The logical size of duplicate files is not a measure of physical savings inside a deduplicated image.
+
+### Large trees
+
+Studio streams JSON without a total input size limit. Individual tokens are limited to 1 MiB and nesting to 127 levels. Above an estimated 128 MiB per tree, paths, inode numbers and permissions move to a temporary SQLite index. The **Disk index** indicator appears. The tree structure, sizes, selections and search results still use RAM.
+
+Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
+
+### Compare sources
+
+The active image is the first source. The other image or local folder is the second source.
+
+- Open two images and wait for both trees. Use **⇄** on the other tab to compare loaded paths, types, sizes, permissions and available link targets, UID, GID and timestamps. Use the link comparison control to restrict the report to symlinks. After replacing an image on disk, refresh its tree and repeat the comparison. Opening the same path again only selects the existing tab.
+- Use **SHA-256** on another tab or **Compare with folder** to compare regular files by relative path and content, including each hard link path. This streams file data without unpacking a directory. It excludes directories, symlinks and metadata. Keep both sources stable. A read error stops the operation. Scanning a folder cannot provide an atomic snapshot.
+
+Status filters cover the entire index. The screen shows complete totals and up to 20 KiB of matching path rows with available before and after sizes. Text search and copy operate on the displayed report. CSV and JSON include all statuses. The `path_hex` field preserves exact path bytes. CSV protects formula prefixes with an apostrophe.
+
+The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, independently of the display filter. Review the selection before extracting. Local folders cannot be selected as an extraction source. If a changed path cannot be represented in the tree, use the full export to inspect its exact path bytes. A failed export keeps the comparison available for retry. If the image changes after selection, reload its tree and repeat the comparison before extracting. Older queued selections without an image identity cannot detect a replacement. Recreate those selections if the image may have changed.
+
+## Extract and mount
+
+Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, Studio extracts everything except devices and special files. Empty directories cannot be selected individually.
+
+Check free space first. A dash means Studio could not measure the destination directory. Choose an output path in an accessible parent and try again. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
+
+Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify a new TAR file. Choose disk writers for directory output or an archive filter and compression level where supported. Reading, extraction and mounting support an explicit byte offset. Leave it empty for automatic detection.
+
+Mount only trusted images. Choose an empty directory or a new path in a protected parent. Leave the field blank for `~/DwarFS-<image-stem>`. Use the folder icon to open it. Refresh the list and choose the mount point to disconnect. Closing Studio leaves the mount active. Close open files and leave the directory in terminals if unmounting fails. The directory remains after unmounting.
+
+Mount options include UID/GID overrides, I/O block size in KiB, embedded image size in bytes, case-insensitive lookup, category preloading, kernel caching and metadata locking. Cache cleanup supports `none`, `time` and `swap` with intervals in seconds. Requiring locked memory can prevent mounting.
+
+## Profiles and queue
+
+Save a named profile to reuse settings, including filters. Saving under an existing name replaces it. Recent images are opt-in and limited to ten paths. Disabling recent images clears that list. Language, theme and profiles persist in `library.json` under `$XDG_CONFIG_HOME/dwarfs-studio` or `~/.config/dwarfs-studio`.
+
+Preview arguments in **Command**. Add the current operation to the queue, then change fields for the next job. For a batch, select several folders and one destination, or several images to verify. Each folder name receives a `.dwarfs` suffix. A target conflict rejects the batch. Start the queue explicitly.
+
+The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
+
+Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. Studio upgrades older queues on load. Older releases that expect a list of jobs cannot read the versioned format. They cannot silently remove verification settings from pending jobs. Do not edit the file to downgrade it. If the first running job would exceed the size limit, Studio leaves the original queue on disk and disables Start. Record the settings of some waiting jobs, remove them, then add them later. The reduced queue is migrated on save. Until then, an older version could still read the legacy queue and drop verification settings. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. If saving completion fails after publication, check the operation result and destination before retrying. The completion warning concerns the queue record and the output may already exist. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Each attempt has its own identifier. Refresh the queue before recovery if another window has changed it. Retrying starts from the beginning.
+
+## Local attributes and diagnostics
+
+Use **Attributes** to list or read local extended attributes. Only text values in the `user.*` namespace, such as `user.comment`, can be edited. Check the path and name before confirming a write or deletion. Avoid entering secrets.
+
+Use **About Studio → Diagnostics** to check tools, codecs, sandbox startup, FUSE device access, scratch space, index storage and rendering information. Device access alone does not guarantee a successful mount.
+
+| Symptom | Action |
+|---|---|
+| Destination already exists | Choose another name. Studio preserves existing files |
+| Directory access denied | Check the directory and its parents. Try a private directory under your home folder |
+| Sandbox launch fails | Check user namespace availability and static DwarFS executables |
+| No file chooser | Check the XDG Desktop Portal FileChooser service or enter the path manually |
+
+Use the language selector and theme control at the bottom of the sidebar. On first launch Studio checks LC_ALL, LC_MESSAGES and LANG in order and falls back to English. Changing language does not translate existing logs, external tool output or system dialogs.

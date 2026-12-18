@@ -23,7 +23,10 @@ fn tools_round_trip_an_image_without_overwriting_data() -> Result<()> {
         mode: Inspect::Summary,
     }
     .run(&tools, &stop, &mut |_| {})?;
-    assert_eq!(details.details, Some(DetailSection::Overview));
+    assert_eq!(
+        details.details,
+        Some(ReportView::Image(DetailSection::Overview))
+    );
     assert!(details.output.contains("18 B"));
     assert!(!details.output.contains("mkdwarfs"));
     for (section, expected) in [

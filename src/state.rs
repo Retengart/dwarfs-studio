@@ -121,12 +121,16 @@ pub struct State {
     active: usize,
     browser: crate::browser::Browser,
     tree: Option<Receiver<crate::browser::Browser>>,
+    comparison: Option<images::Snapshot>,
+    pending_comparison: Option<Receiver<images::Snapshot>>,
+    pending_selection: Option<(bool, Receiver<crate::browser::Browser>)>,
     options: Options,
     queue: Queue,
-    queue_commit: Option<Receiver<Queue>>,
+    queue_commit: Option<Receiver<Result<Queue, String>>>,
     queue_error: Option<String>,
     draining: bool,
     queue_log: String,
+    queue_run: Option<queue::QueueRun>,
     used_image: Option<String>,
     pub mounts: Vec<(String, String)>,
     pub page: Page,
@@ -134,7 +138,7 @@ pub struct State {
     pub status: Status,
     pub percent: Option<u8>,
     pub output: String,
-    pub details: Option<operations::DetailSection>,
+    pub details: Option<operations::ReportView>,
     fields: [String; Field::COUNT],
     job: Option<Job>,
     tools: operations::Tools,
@@ -176,10 +180,14 @@ impl State {
             queue: Default::default(),
             draining: false,
             queue_log: String::new(),
+            queue_run: None,
             used_image: None,
             mounts: Vec::new(),
             browser: Default::default(),
             tree: None,
+            comparison: None,
+            pending_comparison: None,
+            pending_selection: None,
             tools: operations::Tools::default(),
         }
     }
@@ -235,7 +243,8 @@ impl State {
 
     pub fn can_run(&self, action: Action) -> bool {
         match action {
-            Action::Inspect(_) | Action::Extract | Action::Mount => self.has_image(),
+            Action::Inspect(_) | Action::Mount => self.has_image(),
+            Action::Extract => self.has_image() && !self.browser.selection_limit,
             Action::Unmount => !self.field(Field::Mountpoint).trim().is_empty(),
             _ => true,
         }
@@ -259,6 +268,26 @@ impl State {
     }
 
     /// Stream the complete report directly to a new file, keeping only diagnostics in memory.
+    pub fn export_pack(&mut self, path: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(run) = self.packing.take() else {
+            return;
+        };
+        let metrics = run.metrics.clone();
+        let elapsed = run.elapsed;
+        self.start(Key::RunningExport, true, move |stop, _| {
+            metrics.export_report(std::path::Path::new(&path), elapsed, stop)
+        });
+        // Keep the finished job available for retries even if the destination is invalid.
+        if let Some(job) = &mut self.job {
+            job.pack_report = Some(Box::new(run));
+        } else {
+            self.packing = Some(run);
+        }
+    }
+
     pub fn export(&mut self, kind: Export, path: String) {
         if self.busy() || !self.has_image() {
             return;
@@ -286,12 +315,15 @@ impl State {
         tools.options = self.options.clone();
         tools
     }
-    fn for_operation(&self, op: &Operation) -> operations::Tools {
+    fn for_operation(&self, op: &Operation) -> Result<operations::Tools, String> {
         let mut tools = self.configured();
         if matches!(op, Operation::Extract { .. }) {
-            tools.patterns = self.browser.patterns();
+            tools.patterns = self.browser.patterns()?;
+            if !tools.patterns.is_empty() {
+                tools.selected_image = self.browser.image_stamp;
+            }
         }
-        tools
+        Ok(tools)
     }
     pub fn file_preview(
         &self,
@@ -304,7 +336,7 @@ impl State {
         }
         let path = entry.path.to_owned();
         let size = entry.size?;
-        let pattern = self.browser.pattern(index);
+        let pattern = self.browser.pattern(index).ok()?;
         let image = std::path::PathBuf::from(self.field(Field::Image));
         let tools = self.configured();
         let language = self.language;
@@ -315,11 +347,16 @@ impl State {
     }
     pub fn preview(&self, action: Action) -> Result<String, String> {
         let op = self.operation(action)?;
-        op.preview(&self.for_operation(&op))
+        op.preview(&self.for_operation(&op)?)
+    }
+    pub fn clear_report(&mut self) {
+        self.comparison = None;
+        self.details = None;
+        self.output.clear();
     }
     fn clear_image_details(&mut self) {
-        if self.details.take().is_some() {
-            self.output.clear();
+        if self.details.is_some() {
+            self.clear_report();
         }
     }
     fn select_image(&mut self, path: String) {
@@ -363,6 +400,71 @@ impl State {
             Err(e) => self.fail(e.to_string()),
         }
     }
+    pub fn auto_level(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        let tools = self.configured();
+        let (send, receive) = mpsc::sync_channel(1);
+        self.start(Key::AutoRunning, true, move |stop, update| {
+            let (level, report) = operations::choose_level(tools, &source, stop, update)?;
+            let _ = send.send(level);
+            Ok(report)
+        });
+        if let Some(job) = &mut self.job {
+            job.auto_level = Some(receive);
+        }
+    }
+
+    pub fn diagnostics(&mut self, gpu: Option<(String, bool)>) {
+        if self.busy() {
+            return;
+        }
+        let tools = self.configured();
+        self.start(Key::Diagnostics, true, move |stop, _| {
+            operations::diagnostics::run(&tools, gpu, stop)
+        });
+    }
+
+    pub fn duplicates(&mut self) {
+        if self.busy() || !self.has_image() {
+            return;
+        }
+        let tools = self.configured();
+        let image = std::path::PathBuf::from(self.field(Field::Image));
+        self.start(Key::Duplicates, true, move |stop, _| {
+            operations::duplicates::find(&tools, &image, stop)
+        });
+    }
+
+    pub fn preview_filters(&mut self, export: Option<String>) {
+        if self.busy() || self.field(Field::Source).is_empty() {
+            return;
+        }
+        let tools = self.configured();
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        self.start(Key::FilterPreview, true, move |stop, _| {
+            operations::filters::preview(
+                &tools,
+                &source,
+                export.as_deref().map(std::path::Path::new),
+                stop,
+            )
+        });
+    }
+
+    pub fn analyze_source(&mut self) {
+        if self.busy() || self.options.recompress || self.field(Field::Source).is_empty() {
+            return;
+        }
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        let target = std::path::PathBuf::from(self.field(Field::Archive));
+        self.start(Key::ScanRunning, true, move |stop, _| {
+            operations::analyze(&source, &target, stop)
+        });
+    }
+
     pub fn check_space(&mut self) {
         if self.busy() {
             return;
@@ -376,22 +478,44 @@ impl State {
         let image = std::path::PathBuf::from(self.field(Field::Image));
         let tools = self.configured();
         let l = self.language;
+        let selection = (extract && self.browser.selected_count() > 0).then(|| {
+            (
+                self.browser.selection_totals(),
+                self.browser.unique_size_job(),
+            )
+        });
         self.start(Key::RunningInspect, true, move |stop, _| {
-            let mut output = format!(
-                "{}: {}",
-                l.text(Key::SpaceFree),
-                crate::advanced::space(&path)
-            );
+            let display = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), operations::exact);
+            let free = crate::advanced::destination_space(&path);
+            let mut output = String::new();
+            let mut add = |key, value: &str| operations::row(&mut output, l.text(key), value);
             if extract {
+                add(Key::SpaceFree, &display(free));
+            }
+            if let Some((totals, unique_size)) = selection {
+                let unique = unique_size(stop)?;
+                add(Key::BrowserSelected, &totals.paths.to_string());
+                add(Key::SpaceLogical, &display(totals.bytes));
+                add(Key::SpaceUnique, &display(unique));
+                if tools.options.archive.is_empty()
+                    && let (Some(free), Some(bytes)) = (free, unique)
+                {
+                    let label = if free >= bytes {
+                        Key::SpaceSurplus
+                    } else {
+                        Key::SpaceDeficit
+                    };
+                    add(label, &operations::exact(free.abs_diff(bytes)));
+                }
+                add(Key::ScanCaution, l.text(Key::SpaceEstimate));
+            } else if extract {
                 let size = operations::original_size(&tools, &image, stop)?;
-                output.push_str(&format!(
-                    "\n{}: {:.2} MiB ({size} B)",
-                    l.text(Key::SpaceOriginal),
-                    size as f64 / 1048576.
-                ));
+                add(Key::SpaceOriginal, &operations::exact(size));
+            } else {
+                output = format!("{}: {}", l.text(Key::SpaceFree), display(free));
             }
             Ok(Report {
-                details: None,
+                details: extract.then_some(operations::ReportView::Space),
                 image: None,
                 partial: false,
                 output,

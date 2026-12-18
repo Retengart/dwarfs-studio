@@ -57,15 +57,59 @@ pub(super) fn checked_pack(
     stop: &AtomicBool,
     image: &Path,
     output: &Path,
+    tools: &super::Tools,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
     let mut pack = PackProgress::default();
-    let log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
-    let size = image.metadata().map_err(|e| e.to_string())?.len();
+    let started = Instant::now();
+    let mut log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
+    pack.metrics.pack_time = started.elapsed();
+    // Keep the staging inode pinned across publication. chmod and rename both
+    // change ctime, so the digest report needs a stamp taken after publication.
+    let pinned = std::fs::File::from(
+        rustix::fs::open(
+            image,
+            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let size = pinned.metadata().map_err(|e| e.to_string())?.len();
     if size == 0 {
         return Err(message(Key::InvalidOutput).into());
     }
+    if tools.options.verify_pack {
+        pack.metrics.verify = true;
+        on_update(Update {
+            output: format!("{}\n{log}", message(Key::RunningVerify)),
+            percent: None,
+            pack: Some(pack.metrics.clone()),
+        });
+        let result = super::inspect::run(
+            &tools.pack_checker(),
+            image,
+            super::Inspect::Verify,
+            stop,
+            &mut |_| {},
+        )
+        .map_err(|error| {
+            if error == message(Key::Cancelled) {
+                message(Key::Cancelled).to_owned()
+            } else {
+                format!("{}\n{error}", message(Key::PackCheckFailed))
+            }
+        })?;
+        log = format!("{}\n{log}", result.output);
+    }
+    if tools.options.recompress && tools.options.privacy && tools.options.remove_header {
+        super::audit::verify_cleanup(&tools.pack_checker(), image, stop)?;
+    }
     super::publish(image, output, stop)?;
+    // Failure to obtain a stamp disables export without masking a successful publish.
+    pack.metrics.published = pinned
+        .metadata()
+        .ok()
+        .map(|m| std::sync::Arc::new((output.to_owned(), super::ImageStamp::from_metadata(&m))));
     pack.metrics.image_bytes = Some(size);
     on_update(Update {
         output: log.clone(),
@@ -190,11 +234,15 @@ pub(super) fn read_command(
         if stop.load(Ordering::Relaxed) {
             return Err(message(Key::Cancelled).into());
         }
-        let finished = child.0.try_wait().map_err(|e| e.to_string())?;
+        let mut finished = child.0.try_wait().map_err(|e| e.to_string())?;
         let mut has_data = false;
+        let mut eof = false;
         for _ in 0..16 {
             match reader.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
                 Ok(size) => {
                     has_data = true;
                     let chunk = if let Some(progress) = &mut pack {
@@ -213,6 +261,9 @@ pub(super) fn read_command(
                     return Err(format!("{}: {e}", message(Key::Reading)));
                 }
             }
+        }
+        if eof && finished.is_none() {
+            finished = child.0.try_wait().map_err(|e| e.to_string())?;
         }
         let now = Instant::now();
         if finished.is_some()
@@ -243,7 +294,23 @@ pub(super) fn read_command(
             break status;
         }
         if !has_data {
-            thread::sleep(Duration::from_millis(35));
+            // A fixed sleep rounds short compression trials up to the cancellation
+            // interval. Wake as soon as the child writes or closes its pipe.
+            if eof {
+                // A helper can close both descriptors before it exits.
+                thread::sleep(Duration::from_millis(1));
+            } else {
+                use rustix::event::{PollFd, PollFlags, Timespec, poll};
+                let mut fds = [PollFd::new(&reader, PollFlags::IN)];
+                let timeout = Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 35_000_000,
+                };
+                match poll(&mut fds, Some(&timeout)) {
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
         }
     };
     Ok((status, bytes, truncated))

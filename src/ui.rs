@@ -85,6 +85,7 @@ struct Gui {
     log: bool,
     expanded: bool,
     picking: bool,
+    queue_notify: bool,
     confirm: Option<Edit>,
     sidebar_width: gpui_kit::Pixels,
     sidebar_open: bool,
@@ -125,6 +126,12 @@ pub fn run() -> ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(780.), px(520.))),
                 app_id: Some("io.github.Retengart.DwarfsStudio".into()),
+                icon: Some(
+                    image::load_from_memory(include_bytes!("../assets/dwarfs.png"))
+                        .expect("embedded DwarFS Studio icon")
+                        .into_rgba8()
+                        .into(),
+                ),
                 titlebar: Some(TitlebarOptions {
                     title: Some("DwarFS Studio".into()),
                     ..Default::default()
@@ -349,6 +356,7 @@ impl Gui {
             panel: None,
             expanded: false,
             picking: false,
+            queue_notify: false,
             confirm: None,
             sidebar_width: px(211.),
             sidebar_open: true,
@@ -430,6 +438,28 @@ impl Gui {
         cx.notify();
     }
 
+    fn notify_queue(&self, summary: String, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            use std::process::{Command, Stdio};
+            Command::new("/usr/bin/notify-send")
+                .args(["--app-name=DwarFS Studio", "--", "DwarFS Studio", &summary])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if !task.await {
+                let _ = this.update(cx, |gui, cx| {
+                    gui.notice = Some(gui.state.language.text(Key::QueueNotifyFailed).into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn watch_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.busy() {
             return;
@@ -441,7 +471,9 @@ impl Gui {
                 let active = weak.update_in(cx, |gui, window, cx| {
                     let status = gui.state.status;
                     let editing = gui.state.editing_queue();
+                    let applying_selection = gui.state.applying_selection();
                     let queued = gui.state.queued().len();
+                    let queue_clock = gui.state.queue_seconds();
                     let progress = gui.state.percent;
                     let elapsed = gui.state.packing.as_ref().map(|p| p.elapsed.as_secs());
                     if let Some(path) = gui.state.poll()
@@ -453,6 +485,14 @@ impl Gui {
                             Box::new(move || library::Library::recording(path)),
                         );
                     }
+                    if queue_clock.is_some() && !gui.state.busy() {
+                        gui.log = true;
+                        if gui.queue_notify
+                            && let Some(summary) = gui.state.queue_summary()
+                        {
+                            gui.notify_queue(summary, window, cx);
+                        }
+                    }
                     if editing {
                         if !gui.state.busy() {
                             if let Some(error) = gui.state.take_queue_error() {
@@ -463,6 +503,9 @@ impl Gui {
                         return gui.state.busy();
                     }
                     if !gui.state.busy() {
+                        if applying_selection && gui.state.status == Status::Done {
+                            gui.notify_browser(cx);
+                        }
                         let image = gui.state.field(Field::Image);
                         if gui.fields[Field::Image as usize].read(cx).value().as_str() != image {
                             gui.sync_image(window, cx);
@@ -483,6 +526,7 @@ impl Gui {
                         || queued != gui.state.queued().len();
                     let progress_changed = progress != gui.state.percent;
                     if job_changed
+                        || queue_clock != gui.state.queue_seconds()
                         || (progress_changed && (gui.state.packing.is_none() || gui.expanded))
                     {
                         cx.notify();

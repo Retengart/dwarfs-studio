@@ -37,6 +37,24 @@ pub(super) fn existing(path: &Path, directory: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn batch_output(source: &Path, directory: &Path) -> Result<PathBuf> {
+    trusted_directory(source, false)?;
+    let mut name = source
+        .file_name()
+        .ok_or_else(|| message(Key::OutsideSource).to_owned())?
+        .to_owned();
+    name.push(".dwarfs");
+    let output = destination(&directory.join(name))?;
+    if output.starts_with(resolve(source)?) {
+        return Err(message(Key::OutsideSource).into());
+    }
+    Ok(output)
+}
+
+pub(crate) fn batch_image(image: &Path) -> Result<PathBuf> {
+    existing(image, false)
+}
+
 pub(super) fn destination(path: &Path) -> Result<PathBuf> {
     let name = path
         .file_name()
@@ -62,6 +80,52 @@ fn verify_private(metadata: fs::Metadata, mode: u32) -> Result<()> {
         return Err(message(Key::PrivateMode).into());
     }
     Ok(())
+}
+
+pub(super) fn cache_directory() -> Result<PathBuf> {
+    // /tmp is often tmpfs. Prefer the user's cache filesystem for spill data.
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join(".cache")))
+        .ok_or_else(|| "XDG_CACHE_HOME".to_owned())?;
+    Ok(cache)
+}
+
+fn prepare_cache(cache: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    // Validate from the root before creating each missing component.
+    for dir in cache.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::DirBuilder::new().mode(0o700).create(dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                dir.symlink_metadata().map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        check_directory(dir, &metadata, dir != cache)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
+    let cache = cache_directory()?;
+    prepare_cache(&cache)?;
+    let dir = staging(&cache.join("index"))?;
+    let path = dir.path().join("index.sqlite");
+    private_file(&path)?;
+    let db = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+    // Private scratch data, never recovered or reused after an error.
+    db.execute_batch("PRAGMA page_size=4096; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+                      PRAGMA max_page_count=1048576; PRAGMA cache_size=-4096; PRAGMA temp_store=MEMORY;")
+        .map_err(|e| e.to_string())?;
+    dir.close().map_err(|e| e.to_string())?;
+    Ok(db)
 }
 
 pub(super) fn staging(output: &Path) -> Result<tempfile::TempDir> {
@@ -119,13 +183,30 @@ pub(super) fn trusted_directory(path: &Path, allow_sticky_leaf: bool) -> Result<
         let metadata = ancestor
             .symlink_metadata()
             .map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        let sticky = metadata.mode() & 0o1000 != 0 && (allow_sticky_leaf || ancestor != path);
-        let writable_by_others = metadata.mode() & 0o022 != 0;
-        if !metadata.is_dir() || !trusted_owner(&metadata) || (writable_by_others && !sticky) {
-            return Err(with_path(PathKey::UnsafeDirectory, ancestor));
-        }
+        check_directory(ancestor, &metadata, allow_sticky_leaf || ancestor != path)?;
     }
     Ok(())
+}
+
+fn check_directory(path: &Path, metadata: &fs::Metadata, allow_sticky: bool) -> Result<()> {
+    let sticky = metadata.mode() & 0o1000 != 0 && allow_sticky;
+    let writable_by_others = metadata.mode() & 0o022 != 0;
+    if !metadata.is_dir() || !trusted_owner(metadata) || (writable_by_others && !sticky) {
+        return Err(with_path(PathKey::UnsafeDirectory, path));
+    }
+    Ok(())
+}
+
+#[test]
+fn cache_creation_cannot_cross_a_symlink_before_refusing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    assert!(prepare_cache(&alias.join("unwanted")).is_err());
+    assert!(!root.path().join("unwanted").exists());
+    let nested = root.path().join("trusted/cache");
+    prepare_cache(&nested).unwrap();
+    assert_eq!(nested.metadata().unwrap().mode() & 0o777, 0o700);
 }
 
 pub(super) fn trusted_owner(metadata: &fs::Metadata) -> bool {

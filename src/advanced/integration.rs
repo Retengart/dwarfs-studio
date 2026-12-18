@@ -42,10 +42,12 @@ fn command_paths_never_leak_even_when_rewriting_a_legacy_image() -> Result<()> {
     for privacy in [true, false] {
         for recompress in [false, true] {
             tools.options.privacy = privacy;
+            tools.options.verify_pack = true;
             tools.options.recompress = recompress;
             let image = dir
                 .path()
                 .join(format!("test-{privacy}-{recompress}.dwarfs"));
+            let mut checking = false;
             Operation::Pack {
                 source: if recompress {
                     legacy.clone()
@@ -55,7 +57,16 @@ fn command_paths_never_leak_even_when_rewriting_a_legacy_image() -> Result<()> {
                 output: image.clone(),
                 level: 1,
             }
-            .run(&tools, &AtomicBool::new(false), &mut |_| {})?;
+            .run(&tools, &AtomicBool::new(false), &mut |update| {
+                if update
+                    .pack
+                    .is_some_and(|metrics| metrics.verify && metrics.image_bytes.is_none())
+                {
+                    assert!(!image.exists());
+                    checking = true;
+                }
+            })?;
+            assert!(checking);
             let report = inspect(&tools, &image, &detail)?;
             assert!(!report.contains("args:"));
             assert!(!report.contains("private-source-path"));
@@ -106,6 +117,19 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     assert!(fs::read(&image)?.starts_with(b"test"));
     assert_eq!(image.metadata()?.mode() & 0o777, 0o600);
     tools.options.offset = "4".into();
+    let audit = crate::operations::DetailSection::Privacy.load(&tools, &image, &stop)?;
+    assert!(
+        audit
+            .output
+            .contains(crate::locale::message(crate::locale::Key::AuditOffset))
+    );
+    let automatic =
+        crate::operations::DetailSection::Privacy.load(&Tools::default(), &image, &stop)?;
+    assert!(
+        !automatic
+            .output
+            .contains(crate::locale::message(crate::locale::Key::AuditOffset))
+    );
     tools.options.disk_writers = "2".into();
     let extract = |name: &str| Operation::Extract {
         image: image.clone(),
@@ -132,5 +156,141 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     .run(&tools, &stop, &mut |_| {})?;
     assert_eq!(bare.metadata()?.mode() & 0o777, 0o600);
     assert!(fs::read(bare)?.starts_with(b"DWARFS"));
+    Ok(())
+}
+
+#[test]
+fn rewrites_preserve_source_and_verify_cleanup_before_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    fs::create_dir_all(source.join("empty"))?;
+    fs::write(source.join("payload"), b"content")?;
+    let header = dir.path().join("header");
+    fs::write(&header, b"private header")?;
+    let original = dir.path().join("input.dwarfs");
+    let mut tools = Tools::default();
+    let stop = AtomicBool::new(false);
+    let o = &mut tools.options;
+    o.scanner_workers = "1".into();
+    o.segmenter_workers = "1".into();
+    o.niceness = "7".into();
+    o.remove_empty = true;
+    o.normalize_permissions = true;
+    o.metadata_codec = "zstd".into();
+    o.pack_metadata = "all".into();
+    o.privacy = false;
+    o.header = header.display().to_string();
+    Operation::Pack {
+        source,
+        output: original.clone(),
+        level: 1,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    let before = fs::read(&original)?;
+    assert!(before.starts_with(b"private header"));
+    let tree: serde_json::Value =
+        serde_json::from_str(&inspect(&tools, &original, &["--json", "--detail=4"])?)?;
+    let children = tree["root"]["inodes"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["name"], "payload");
+    assert_eq!(children[0]["mode"].as_u64().unwrap() & 0o777, 0o444);
+    tools.options.clean_metadata();
+    let clean = dir.path().join("clean.dwarfs");
+    let mut verified = false;
+    Operation::Pack {
+        source: original.clone(),
+        output: clean.clone(),
+        level: 1,
+    }
+    .run(&tools, &stop, &mut |u| {
+        if u.pack.is_some_and(|m| m.verify && m.image_bytes.is_none()) {
+            assert!(!clean.exists());
+            verified = true;
+        }
+    })?;
+    assert!(verified);
+    assert!(!fs::read(&clean)?.starts_with(b"private header"));
+    let details = inspect(&tools, &clean, &["--detail=2"])?;
+    assert!(!details.contains("History:"));
+    assert!(!details.contains("created on:"));
+    assert_eq!(fs::read(&original)?, before);
+    for mode in ["none", "block", "all"] {
+        tools.options.recompress_mode = mode.into();
+        tools.options.privacy = false;
+        tools.options.change_block_size = mode == "all";
+        tools.options.rebuild_metadata = mode == "all";
+        tools.options.bits = "18".into();
+        let output = dir.path().join(mode);
+        Operation::Pack {
+            source: clean.clone(),
+            output: output.clone(),
+            level: 1,
+        }
+        .run(&tools, &stop, &mut |_| {})?;
+        let report = inspect(&tools, &output, &["--json", "--detail=4"])?;
+        let json: serde_json::Value = serde_json::from_str(&report)?;
+        assert_eq!(json["root"]["inodes"][0]["name"], "payload");
+        if mode == "all" {
+            assert_eq!(json["block_size"], 1 << 18);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hotness_uses_logical_paths_and_can_limit_block_recompression() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input");
+    fs::create_dir(&source)?;
+    fs::write(source.join("frequent"), b"hot".repeat(8192))?;
+    fs::write(source.join("other"), b"cold".repeat(8192))?;
+    let hot = dir.path().join("private-paths");
+    fs::write(&hot, b"/frequent\n")?;
+    let input = dir.path().join("source.dwarfs");
+    let mut tools = Tools::default();
+    let o = &mut tools.options;
+    o.hotness_list = hot.display().to_string();
+    o.categories = "binary".into();
+    o.schema_codec = "zstd".into();
+    o.window_size = "12".into();
+    o.window_step = "3".into();
+    o.lookback = "1".into();
+    o.no_sparse = true;
+    o.codec = "null".into();
+    let stop = AtomicBool::new(false);
+    Operation::Pack {
+        source,
+        output: input.clone(),
+        level: 1,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    let baseline: serde_json::Value =
+        serde_json::from_str(&inspect(&tools, &input, &["--json", "--detail=3"])?)?;
+    let output = dir.path().join("rewritten.dwarfs");
+    tools.options.recompress = true;
+    tools.options.recompress_categories = "hotness".into();
+    tools.options.codec = "zstd".into();
+    tools.options.verify_pack = true;
+    Operation::Pack {
+        source: input,
+        output: output.clone(),
+        level: 1,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    let json: serde_json::Value =
+        serde_json::from_str(&inspect(&tools, &output, &["--json", "--detail=3"])?)?;
+    let categories = &json["categories"];
+    // Segment deduplication can change category sizes before compression.
+    let before = &baseline["categories"];
+    assert_eq!(
+        categories["hotness"]["uncompressed_size"],
+        before["hotness"]["uncompressed_size"]
+    );
+    assert!(
+        categories["hotness"]["compressed_size"].as_u64().unwrap()
+            < before["hotness"]["compressed_size"].as_u64().unwrap()
+    );
+    assert!(categories["<default>"]["block_count"].as_u64().unwrap() > 0);
+    assert_eq!(categories["<default>"], before["<default>"]);
     Ok(())
 }
