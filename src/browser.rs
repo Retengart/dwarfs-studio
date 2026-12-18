@@ -60,14 +60,23 @@ impl Default for SelectionTotals {
 fn selected_entries<'a>(
     entries: &'a [Outline],
     selected: &'a BTreeSet<usize>,
+    mut cancelled: impl FnMut() -> bool,
 ) -> impl Iterator<Item = usize> {
     let mut roots = selected.iter().copied();
     let mut next = 0;
     let mut depth = 0;
     std::iter::from_fn(move || {
         loop {
+            // Empty subtrees and already covered selections may never yield a file.
+            if cancelled() {
+                return None;
+            }
             if entries.get(next).is_none_or(|entry| entry.depth <= depth) {
-                next = roots.find(|&i| i >= next)?;
+                let root = roots.next()?;
+                if root < next {
+                    continue;
+                }
+                next = root;
                 depth = entries[next].depth;
             }
             let entry = &entries[next];
@@ -130,16 +139,14 @@ impl Browser {
         move |stop| {
             let mut inodes = std::collections::HashSet::new();
             let mut bytes = Some(0u64);
-            for i in selected_entries(&entries.outline, &selected) {
-                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(message(Key::Cancelled).into());
-                }
+            let cancelled = || stop.load(std::sync::atomic::Ordering::Relaxed);
+            for i in selected_entries(&entries.outline, &selected, cancelled) {
                 let entry = entries.get(i)?;
                 if entry.regular && entry.inode.is_none_or(|inode| inodes.insert(inode)) {
                     bytes = bytes.and_then(|total| total.checked_add(entry.size?));
                 }
             }
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if cancelled() {
                 return Err(message(Key::Cancelled).into());
             }
             Ok(bytes)
@@ -361,7 +368,7 @@ impl Browser {
     fn recount(&mut self) {
         self.selection_limit = false;
         let mut totals = SelectionTotals::default();
-        for i in selected_entries(&self.entries.outline, &self.selected) {
+        for i in selected_entries(&self.entries.outline, &self.selected, || false) {
             let entry = &self.entries.outline[i];
             totals.paths += 1;
             if entry.regular {
@@ -444,6 +451,30 @@ pub struct Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_stops_inside_a_run_of_empty_directories() {
+        let tree = Browser::parse(
+            br#"{"root":{"type":"directory","inodes":[
+          {"type":"directory","name":"selected","inodes":[
+            {"type":"file","name":"first"},
+            {"type":"directory","name":"empty-a","inodes":[]},
+            {"type":"directory","name":"empty-b","inodes":[]},
+            {"type":"file","name":"last"}]}]}}"#,
+        )
+        .unwrap();
+        let roots = BTreeSet::from([0, 1]);
+        let rows = &tree.entries.outline;
+        assert!(selected_entries(rows, &roots, || false).eq([1, 4]));
+        // Stop at the second empty directory, before the next file can be yielded.
+        let mut checks = 0;
+        let selected = selected_entries(rows, &roots, || {
+            checks += 1;
+            checks >= 4
+        });
+        assert!(selected.eq([1]));
+        assert_eq!(checks, 4);
+    }
 
     #[test]
     fn search_finds_collapsed_paths_without_losing_other_selections() {
