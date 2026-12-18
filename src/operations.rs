@@ -18,6 +18,7 @@ mod details;
 #[cfg(test)]
 mod integration;
 pub use details::{DetailSection, size};
+pub(crate) use details::{exact, row};
 mod pack_progress;
 mod pack_report;
 pub use pack_progress::PackMetrics;
@@ -110,6 +111,9 @@ pub enum Inspect {
 pub enum ReportView {
     Image(DetailSection),
     Folder,
+    Comparison,
+    Trials,
+    Space,
 }
 
 #[derive(Debug, Clone)]

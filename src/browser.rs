@@ -424,7 +424,11 @@ mod tests {
         let compare = tree.comparison(&other, "disk".into(), "ram".into());
         drop(tree);
         let report = compare(&std::sync::atomic::AtomicBool::new(false)).unwrap();
-        assert!(report.output.contains("+ 0   - 0   ~ 0   = 3"));
+        assert!(
+            report
+                .output
+                .contains("Matching\t3\nChanged\t0\nOnly in first\t0\nOnly in second\t0")
+        );
     }
 
     #[test]

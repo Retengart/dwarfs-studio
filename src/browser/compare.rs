@@ -71,11 +71,15 @@ fn diff_uses_paths_not_inode_numbers_or_view_filters() {
     .unwrap();
     a.update(Action::Search("nothing".into()));
     let report = a.comparison(&b, "left".into(), "right".into())(&AtomicBool::new(false)).unwrap();
-    assert!(report.output.contains("+ 1   - 1   ~ 1   = 1"));
     assert!(
         report
             .output
-            .ends_with("~ \"b\"\n- \"gone\\nfile\"\n+ \"new\"\n")
+            .contains("Matching\t1\nChanged\t1\nOnly in first\t1\nOnly in second\t1")
+    );
+    assert!(
+        report
+            .output
+            .ends_with("Changed\tb\nOnly in first\t\"gone\\nfile\"\nOnly in second\tnew")
     );
     assert!(a.comparison(&b, String::new(), String::new())(&AtomicBool::new(true)).is_err());
 }

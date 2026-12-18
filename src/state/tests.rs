@@ -459,6 +459,7 @@ fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_co
     );
     state.check_space();
     wait(&mut state);
+    assert_eq!(state.details, Some(operations::ReportView::Space));
     assert!(state.output.contains("(6000 B)"), "{}", state.output);
     assert!(state.output.contains("(9000 B)"));
     assert!(
@@ -543,6 +544,10 @@ fn auto_level_applies_only_a_successful_trial_and_keeps_manual_slow_levels() {
     wait(&mut state);
     assert_eq!(state.status, Status::Done, "{}", state.output);
     assert!(matches!(state.field(Field::Level), "1" | "4" | "7"));
+    assert_eq!(state.details, Some(operations::ReportView::Trials));
+    for level in [1, 4, 7] {
+        assert!(state.output.contains(&format!("Level {level}\t")));
+    }
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     state.set_field(Field::Level, "8".into());
     state.auto_level();

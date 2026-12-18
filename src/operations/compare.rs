@@ -35,6 +35,14 @@ pub(crate) struct Files {
     pub(crate) right: bool,
 }
 
+// Keep control bytes and non-UTF-8 names distinguishable without quoting ordinary paths.
+fn report_path(path: &std::ffi::OsStr) -> String {
+    match path.to_str() {
+        Some(text) if !text.contains(char::is_control) && !text.starts_with('"') => text.to_owned(),
+        _ => format!("{path:?}"),
+    }
+}
+
 fn invalid() -> String {
     message(Key::ContentInvalid).to_owned()
 }
@@ -103,6 +111,12 @@ impl Files {
             )
             .map_err(|e| e.to_string())?;
         let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        let labels = [
+            Key::DiffRight,
+            Key::DiffLeft,
+            Key::DiffModified,
+            Key::DiffSame,
+        ];
         let mut counts = [0u64; 4];
         let mut lines = String::new();
         let mut partial = false;
@@ -117,23 +131,41 @@ impl Files {
                     .as_blob()
                     .map_err(|_| invalid())?;
                 let path = std::ffi::OsStr::from_bytes(bytes);
-                let line = format!("{} {path:?}\n", ["+", "-", "~"][status]);
+                let line = format!("\n{}\t{}", message(labels[status]), report_path(path));
                 if lines.len() + line.len() > 20 * 1024 {
                     partial = true;
-                    lines.push('…');
                 } else {
                     lines.push_str(&line);
                 }
             }
         }
         check(stop)?;
-        let [added, removed, changed, same] = counts;
+        let result = if counts == [0; 4] {
+            Key::DiffEmpty
+        } else if counts[..3] == [0; 3] {
+            Key::DiffEqual
+        } else {
+            Key::DiffFound
+        };
+        let mut output = String::new();
+        let mut add = |key, value: &str| super::row(&mut output, message(key), value);
+        add(Key::DiffResult, message(result));
+        add(Key::ScanCoverage, message(scope));
+        add(Key::DiffFirst, &report_path(from.as_os_str()));
+        add(Key::DiffSecond, &report_path(to.as_os_str()));
+        for index in [3, 2, 1, 0] {
+            add(labels[index], &counts[index].to_string());
+        }
+        if partial {
+            add(Key::ScanCaution, message(Key::DiffTruncated));
+        }
+        if !lines.is_empty() {
+            add(Key::DiffStatus, message(Key::DiffPath));
+            output.push_str(&lines);
+        }
         Ok(Report {
-            output: format!(
-                "{from:?} → {to:?}\n{}\n+ {added}   - {removed}   ~ {changed}   = {same}\n{lines}",
-                message(scope)
-            ),
-            details: None,
+            output,
+            details: Some(super::ReportView::Comparison),
             image: None,
             partial,
         })
@@ -284,7 +316,8 @@ mod tests {
         pack(&first)?;
         let same = compare_content(tools.clone(), &first, &source, None, &stop)?;
         assert!(
-            same.output.contains("+ 0   - 0   ~ 0   = 4"),
+            same.output.starts_with("Result\tNo differences found\n")
+                && same.output.contains("Matching\t4\n"),
             "{}",
             same.output
         );
@@ -297,7 +330,7 @@ mod tests {
             assert!(
                 report
                     .output
-                    .contains("+ 1   - 1   ~ 1   = 2\n~ \"a\\nb\"\n+ \"new\"\n- \"old\"\n"),
+                    .ends_with("Matching\t2\nChanged\t1\nOnly in first\t1\nOnly in second\t1\nStatus\tRelative path\nChanged\t\"a\\nb\"\nOnly in second\tnew\nOnly in first\told"),
                 "{}",
                 report.output
             );
@@ -305,6 +338,30 @@ mod tests {
         fs::write(&second, b"broken")?;
         assert!(compare_content(tools, &first, &second, Some(String::new()), &stop).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn empty_inputs_are_not_reported_as_verified_matches() {
+        let files = Files::new().unwrap();
+        let report = files
+            .report(
+                Path::new("one"),
+                Path::new("two"),
+                &AtomicBool::new(false),
+                Key::ContentScope,
+            )
+            .unwrap();
+        assert_eq!(
+            report.details,
+            Some(crate::operations::ReportView::Comparison)
+        );
+        assert!(report.output.starts_with("Result\tNo entries to compare\n"));
+        assert!(
+            report
+                .output
+                .lines()
+                .all(|line| line.matches('\t').count() == 1)
+        );
     }
 
     #[test]
@@ -336,9 +393,9 @@ mod tests {
             .unwrap();
         assert!(report.partial && report.output.len() < 24 * 1024);
         assert!(
-            report
-                .output
-                .contains("+ 0   - 4096   ~ 0   = 0\n- \"dir/0000\"")
+            report.output.contains("Only in first\t4096\n")
+                && report.output.contains("Only in first\tdir/0000\n")
+                && report.output.contains(message(Key::DiffTruncated))
         );
     }
 }

@@ -118,14 +118,23 @@ pub(crate) fn choose_level(
     }
     stage.close().map_err(|e| e.to_string())?;
     let level = best(&results).ok_or_else(|| message(Key::AutoEmpty).to_owned())?;
-    lines.push(format!("{}: {level}", message(Key::AutoSelected)));
-    lines.push(message(Key::AutoHint).into());
+    let mut output = String::new();
+    super::row(&mut output, message(Key::AutoSelected), &level.to_string());
+    super::row(&mut output, message(Key::AutoSample), &super::exact(bytes));
+    for (preset, n, elapsed) in results {
+        super::row(
+            &mut output,
+            &format!("{} {preset}", message(Key::AutoPreset)),
+            &format!("{}, {:.3} s", super::exact(n), elapsed.as_secs_f64()),
+        );
+    }
+    super::row(&mut output, message(Key::AutoRule), message(Key::AutoHint));
     Ok((
         level,
         Report {
-            output: lines.join("\n"),
+            output,
             image: None,
-            details: None,
+            details: Some(super::ReportView::Trials),
             partial: false,
         },
     ))

@@ -221,7 +221,7 @@ fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
     assert!(state.can_compare(1));
     state.compare_image(1);
     super::tests::wait(&mut state);
-    assert!(state.output.contains("- \"old\""));
+    assert!(state.output.contains("Only in first\told"));
     assert_eq!(state.field(Field::Image), "/old");
     assert_eq!(state.browser.patterns().unwrap(), [":old"]);
 }

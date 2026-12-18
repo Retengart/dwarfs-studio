@@ -431,25 +431,18 @@ impl State {
             )
         });
         self.start(Key::RunningInspect, true, move |stop, _| {
-            let display = |bytes: Option<u64>| {
-                bytes.map_or_else(
-                    || "—".into(),
-                    |n| format!("{} ({n} B)", operations::size(n)),
-                )
-            };
+            let display = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), operations::exact);
             let free = crate::advanced::space(&path);
-            let mut output = format!("{}: {}", l.text(Key::SpaceFree), display(free));
+            let mut output = String::new();
+            let mut add = |key, value: &str| operations::row(&mut output, l.text(key), value);
+            if extract {
+                add(Key::SpaceFree, &display(free));
+            }
             if let Some((totals, unique_size)) = selection {
                 let unique = unique_size(stop)?;
-                output.push_str(&format!(
-                    "\n{}: {}\n{}: {}\n{}: {}",
-                    l.text(Key::BrowserSelected),
-                    totals.paths,
-                    l.text(Key::SpaceLogical),
-                    display(totals.bytes),
-                    l.text(Key::SpaceUnique),
-                    display(unique)
-                ));
+                add(Key::BrowserSelected, &totals.paths.to_string());
+                add(Key::SpaceLogical, &display(totals.bytes));
+                add(Key::SpaceUnique, &display(unique));
                 if tools.options.archive.is_empty()
                     && let (Some(free), Some(bytes)) = (free, unique)
                 {
@@ -458,23 +451,17 @@ impl State {
                     } else {
                         Key::SpaceDeficit
                     };
-                    output.push_str(&format!(
-                        "\n{}: {}",
-                        l.text(label),
-                        display(Some(free.abs_diff(bytes)))
-                    ));
+                    add(label, &operations::exact(free.abs_diff(bytes)));
                 }
-                output.push_str(&format!("\n{}", l.text(Key::SpaceEstimate)));
+                add(Key::ScanCaution, l.text(Key::SpaceEstimate));
             } else if extract {
                 let size = operations::original_size(&tools, &image, stop)?;
-                output.push_str(&format!(
-                    "\n{}: {}",
-                    l.text(Key::SpaceOriginal),
-                    display(Some(size))
-                ));
+                add(Key::SpaceOriginal, &operations::exact(size));
+            } else {
+                output = format!("{}: {}", l.text(Key::SpaceFree), display(free));
             }
             Ok(Report {
-                details: None,
+                details: extract.then_some(operations::ReportView::Space),
                 image: None,
                 partial: false,
                 output,

@@ -212,8 +212,16 @@ impl Render for OutputPanel {
             let mut rows = v_flex().w_full();
             for line in self.report_text().lines() {
                 let (key, value) = line.split_once('\t').unwrap_or(("", line));
+                let emphasis = match self.details {
+                    Some(ReportView::Comparison) => {
+                        key == l.text(Key::DiffResult) || key == l.text(Key::DiffStatus)
+                    }
+                    Some(ReportView::Trials) => key == l.text(Key::AutoSelected),
+                    _ => false,
+                };
                 rows = rows.child(
                     h_flex()
+                        .when(emphasis, |r| r.bg(cx.theme().sidebar))
                         .w_full()
                         .items_start()
                         .gap_3()
@@ -232,7 +240,11 @@ impl Render for OutputPanel {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(if emphasis {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
                                 .child(value.to_owned()),
                         ),
                 );
@@ -282,6 +294,9 @@ impl Render for OutputPanel {
                             .truncate()
                             .child(l.text(match self.details {
                                 Some(ReportView::Folder) => Key::ScanSource,
+                                Some(ReportView::Comparison) => Key::DiffTitle,
+                                Some(ReportView::Trials) => Key::AutoTitle,
+                                Some(ReportView::Space) => Key::SpaceTitle,
                                 Some(ReportView::Image(_)) => Key::ActionInfo,
                                 None => Key::Output,
                             })),
