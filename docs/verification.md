@@ -22,7 +22,7 @@ Require a successful exit before unpacking. Use the same procedure with each fil
 - `dwarfs-studio-VERSION-source.tar.gz` contains Studio and its packaging code.
 - `dwarfs-studio-VERSION-dwarfs-sources.tar.gz` contains upstream sources for the bundled edition.
 
-Verify `SHA256SUMS` with its own bundle before running `sha256sum --check SHA256SUMS` in a directory containing all four archives. UPX integrity checks do not authenticate the publisher.
+Verify `SHA256SUMS` with its own bundle. Compare the first line (`# commit SHA`) with the release commit and the REVISION file in the source and binary documentation. Check the archives by running `sha256sum --check SHA256SUMS` in a directory containing all four archives. UPX integrity checks do not authenticate the publisher.
 
 Stop if the identity, issuer, signature or digest does not match. Local archives produced by `mise run package` have no GitHub identity. Their checksums alone do not authenticate the publisher.
 

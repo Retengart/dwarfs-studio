@@ -4,7 +4,7 @@ DwarFS Studio is a Rust library and a Linux desktop executable in one package. T
 
 ## Local setup
 
-Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.9, a C compiler and the system packages in the [CI workflow](.github/workflows/ci.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
+Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.9, a C compiler and the system packages in the [CI setup](.github/actions/setup/action.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
 
 ```sh
 rustup component add clippy rustfmt llvm-tools-preview
@@ -32,18 +32,18 @@ The package task fetches the locked dependencies for all targets because cargo-a
 | `mise run audit` | Check advisories, dependency bans, licenses and allowed sources |
 | `mise run check` | Scan for secrets, lint, run all tests and audit dependencies |
 | `mise run coverage` | Write coverage.lcov using llvm-tools, excluding generated keys and test-only modules |
-| `mise run package` | Build archives under dist/release/VERSION |
+| `mise run package` | Build archives under dist/release/COMMIT_SHA |
 
-Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. The archives take their sources and documentation from HEAD and exclude untracked files. Use `mise run build` for work in progress or an unpacked source archive. The default mise Rust flags remap Cargo and rustup locations to avoid embedding home paths. If you override RUSTFLAGS or use nonstandard tool directories, provide equivalent path remapping. The ci and bundled Nextest profiles save JUnit in separate directories under target/nextest/. The bundled feature takes an extracted ELF via DWARFS_UNIVERSAL. Use the mise tasks to obtain the pinned bytes. See [release inputs](docs/releasing.md) before updating them. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
+Standard `cargo test --locked --release` also works. Packaging requires a Git checkout with committed changes. Both binaries and the documentation come from the same temporary export of HEAD. Packaging ignores existing dist/bin files and untracked locales. The source and binary archives record the full commit in REVISION. Use `mise run build` for work in progress or an unpacked source archive. The default mise Rust flags remap Cargo and rustup locations to avoid embedding home paths. If you override RUSTFLAGS or use nonstandard tool directories, provide equivalent path remapping. The ci and bundled Nextest profiles save JUnit in separate directories under target/nextest/. The bundled feature takes an extracted ELF via DWARFS_UNIVERSAL. Use the mise tasks to obtain the pinned bytes. See [release inputs](docs/releasing.md) before updating them. Timeouts stop hung jobs and automatic test retries are disabled. The audit needs network access to refresh RustSec. Investigate duplicate versions with `cargo tree -d` before changing the lockfile. Review any new Git origin or license explicitly. Keep upstream license clarifications scoped to a package version and its actual license-file hash.
 
 The default `desktop` feature enables GPUI Kit with GPUI Fast. Run `cargo test --locked --release --no-default-features` to exercise the application logic without the desktop dependencies.
 
 ## Code map
 
 - `src/lib.rs` exposes the application state, browser model, options and command runner independently of GPUI.
-- `src/main.rs` starts the app. `src/ui.rs` maps GPUI Kit events to state changes. View and label code lives in `src/ui/`.
-- `src/state.rs` owns the form and one background job. Keep blocking I/O off the UI thread. A job has a cancellation flag, a latest-progress slot and a completion channel.
-- `src/operations.rs` constructs typed commands. `operations/process.rs` manages child processes and bounded output. `operations/paths.rs` checks destinations and publishes results atomically.
+- `src/main.rs` starts the app. `src/ui.rs` maps GPUI Kit events to state changes. Navigation, the image explorer and paged output live in `src/ui/navigation.rs`, `explorer.rs` and `log.rs`.
+- `src/state.rs` owns the form and one background job. Keep blocking I/O off the UI thread. Worker lifecycle belongs in `src/state/jobs.rs`, queue persistence in `src/state/queue.rs` and image switching in `src/state/images.rs`. Use the state editing methods to preserve tree and selection invariants.
+- `src/operations.rs` dispatches typed commands to the pack, inspect, extract, mount and attributes modules. `operations/process.rs` manages child processes and bounded output. `operations/paths.rs` checks destinations and publishes results atomically.
 - `build.rs` generates keys from English Fluent messages. `src/locale.rs` formats messages. See [translation guidance](docs/translations.md).
 
 ## Before submitting
@@ -52,4 +52,4 @@ Keep only original, unedited screenshots of the English UI in the repository. Ve
 
 Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool, system fonts and Mesa lavapipe, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 780 × 520 and 1120 × 744. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
-CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
+The required `check` job accepts only successful lint, audit, test and package jobs. JUnit excludes captured output and diagnostic files pass a secret scan before upload. CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
