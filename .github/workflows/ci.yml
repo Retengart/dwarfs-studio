@@ -20,13 +20,79 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
+env:
+  CARGO_TERM_COLOR: never
+
 jobs:
-  check:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          mise run lint:fast
+
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: mise run secrets
+      - run: mise run audit
+
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       NEXTEST_PROFILE: ci
-      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - name: Test the application library without the desktop toolkit
+        run: cargo test --release --locked --no-default-features
+      - run: mise run lint:rust
+      - run: mise run test
+      - name: Test the embedded toolchain
+        run: mise run test:bundled
+        env:
+          NEXTEST_PROFILE: bundled
+      - name: Collect coverage
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: mise run coverage
+      - name: Scan test diagnostics before upload
+        if: always() && !cancelled()
+        id: diagnostics
+        run: |
+          shopt -s nullglob
+          mkdir diagnostics
+          for report in target/nextest/*/junit.xml coverage.lcov; do
+            [[ -f $report && ! -L $report ]] || continue
+            cp --parents "$report" diagnostics/
+          done
+          mise exec -- betterleaks fs diagnostics --redact --no-banner --jobs 3
+      - name: Upload diagnostics
+        if: always() && steps.diagnostics.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: diagnostics/
+          retention-days: 7
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,51 +106,32 @@ jobs:
           commit=$(git rev-parse HEAD)
           base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .merge_base_commit.sha)
           [[ $base == "$commit" ]] || { echo "Tag is outside main" >&2; exit 1; }
-      - name: Install Linux build and test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libvulkan-dev libfontconfig1-dev libx11-dev libxi-dev libxkbcommon-x11-dev libxcb1-dev libdbus-1-dev pkg-config bubblewrap desktop-file-utils fonts-dejavu-core xvfb xauth xdotool mesa-vulkan-drivers libgl1-mesa-dri apparmor
-          .github/scripts/install-dwarfs.sh
-      - name: Install the Rust version declared by this package
-        run: |
-          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
-          rustup toolchain install "$version" --profile minimal --component rustfmt,clippy,llvm-tools-preview
-          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: ./.github/actions/setup
         with:
-          version: 2026.12.9
-          cache: false
-      - name: Test the application library without the desktop toolkit
-        run: cargo test --release --locked --no-default-features
-      - name: Validate code, tests, translations and dependencies
-        run: mise run check
-      - name: Test the embedded toolchain
-        run: mise run test:bundled
-        env:
-          NEXTEST_PROFILE: bundled
-      - name: Collect coverage
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: mise run coverage
-      - name: Upload diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-reports
-          path: |
-            target/nextest/ci/junit.xml
-            target/nextest/bundled/junit.xml
-            coverage.lcov
-          retention-days: 7
+          desktop: 'true'
       - name: Build and scan archives
+        id: archives
         env:
           RELEASE_TAG: ${{ inputs.package && github.ref_name || '' }}
         run: |
           mise run package
           mise exec -- .github/scripts/test-package.sh
+          echo "path=dist/release/$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package
         with:
           name: unsigned
-          path: dist/release/
+          path: ${{ steps.archives.outputs.path }}
           if-no-files-found: error
           retention-days: 1
+
+  check:
+    if: always()
+    needs: [lint, audit, test, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<<"$RESULTS"

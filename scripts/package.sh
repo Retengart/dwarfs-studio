@@ -4,7 +4,11 @@ set -euo pipefail
 export LC_ALL=C
 unset UPX
 cd "$(dirname "$0")/.."
-version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[0].version')
+repo=$PWD
+meta=$(cargo metadata --locked --format-version 1 --no-deps)
+version=$(jq -er '.packages[0].version' <<<"$meta")
+CARGO_TARGET_DIR=$(jq -er .target_directory <<<"$meta")
+export CARGO_TARGET_DIR
 if [[ -n ${RELEASE_TAG:-} && $RELEASE_TAG != "v$version" ]]; then
     echo "Expected v$version from Cargo.toml" >&2
     exit 1
@@ -17,6 +21,17 @@ trap 'rm -r -- "$stage"' EXIT
 root="dwarfs-studio-$version"
 git archive --format=tar --prefix="$root/" "$commit" | tar -xf - -C "$stage"
 src="$stage/$root"
+archive() {
+    tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \
+        --mode='u+rwX,go+rX,go-w' -cf - -C "$stage" "$1" | gzip -n -1 >"$stage/$2.tar.gz"
+}
+# Archive the exact build inputs before Cargo or any build script can write to them.
+printf '%s\n' "$commit" >"$src/REVISION"
+archive "$root" "$root-source"
+upx_dir=$(dirname "$(mise which upx)")
+cd "$src"
+scripts/build.sh bundled
+scripts/build.sh system
 app=io.github.Retengart.DwarfsStudio
 doc="$stage/common/share/doc/dwarfs-studio"
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
@@ -24,7 +39,7 @@ install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xm
 install -Dm644 "$src/assets/dwarfs.svg" "$stage/common/share/icons/hicolor/scalable/apps/$app.svg"
 install -Dm644 "$src"/{README,SECURITY,CONTRIBUTING,THIRD_PARTY_NOTICES}.md "$src/LICENSE" -t "$doc"
 cp -R "$src/docs" "$doc/"
-upx_dir=$(dirname "$(mise which upx)")
+install -m644 "$src/REVISION" "$doc/REVISION"
 install -m644 "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
 install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 
@@ -49,15 +64,10 @@ if grep -aFq -- "$HOME/" "$doc/DEPENDENCY_LICENSES.txt"; then
     exit 1
 fi
 
-archive() {
-    tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \
-        --mode='u+rwX,go+rX,go-w' -cf - -C "$stage" "$1" | gzip -n -1 >"$stage/$2.tar.gz"
-}
 vendor="$root-dwarfs-sources"
 scripts/dwarfs.sh sources "$stage/$vendor"
 cp "$src/packaging/dwarfs.lock" "$stage/$vendor/"
 archive "$vendor" "$vendor"
-archive "$root" "$root-source"
 for suffix in '' -bundled; do
     bin="$root-linux-x86_64$suffix"
     cp -R "$stage/common" "$stage/$bin"
@@ -74,8 +84,11 @@ for suffix in '' -bundled; do
     fi
     archive "$bin" "$bin"
 done
-out="dist/release/$version"
-mkdir -p "$out"
-(cd "$stage" && sha256sum -- *.tar.gz > SHA256SUMS)
+cd "$repo"
+[[ $(git rev-parse HEAD) == "$commit" ]] || { echo 'HEAD changed during packaging' >&2; exit 1; }
+out="dist/release/$commit"
+mkdir -p "$out" dist/bin
+(cd "$stage" && { printf '# commit %s\n' "$commit"; sha256sum -- *.tar.gz; } > SHA256SUMS)
 install -m644 "$stage"/*.tar.gz "$stage/SHA256SUMS" "$out/"
 (cd "$out" && sha256sum --check SHA256SUMS)
+install -m755 "$src/dist/bin/dwarfs-studio" "$src/dist/bin/dwarfs-studio-bundled" dist/bin/

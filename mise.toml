@@ -29,10 +29,17 @@ run = "scripts/build.sh bundled"
 run = "cargo fmt --all"
 
 [tasks.lint]
+run = [{task = "lint:fast"}, {task = "lint:rust"}]
+
+[tasks."lint:rust"]
 run = [
-  "cargo fmt --all --check",
   {task = "check:rust"},
   "cargo clippy --locked --all-targets --release --no-deps -- -D warnings",
+]
+
+[tasks."lint:fast"]
+run = [
+  "cargo fmt --all --check",
   "cargo machete",
   "desktop-file-validate assets/io.github.Retengart.DwarfsStudio.desktop",
   "shellcheck scripts/*.sh .github/scripts/*.sh",
@@ -66,7 +73,7 @@ description = "Scan for secrets, lint, test and audit the locked dependency grap
 run = [{ task = "secrets" }, { task = "lint" }, { task = "test" }, { task = "audit" }]
 
 [tasks.package]
-run = [{task = "build:bundled"}, {task = "build"}, "scripts/package.sh"]
+run = "scripts/package.sh"
 
 [tasks."check:rust"]
 run = '''

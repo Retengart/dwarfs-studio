@@ -7,7 +7,10 @@ version=$(jq -er '.packages[0].version' <<<"$meta")
 target=$(jq -er '.target_directory' <<<"$meta")
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
-cd "dist/release/$version"
+commit=$(git rev-parse --verify HEAD)
+scripts/dwarfs.sh tool "$stage/tools"
+cd "dist/release/$commit"
+grep -Fxq "# commit $commit" SHA256SUMS
 sha256sum --check SHA256SUMS
 root="dwarfs-studio-$version"
 shipped=("$root-source.tar.gz" "$root-linux-x86_64.tar.gz" "$root-linux-x86_64-bundled.tar.gz")
@@ -17,6 +20,7 @@ for file in "${shipped[@]}" "$root-dwarfs-sources.tar.gz"; do
     tar -xzf "$file" -C "$stage"
 done
 cd "$stage"
+[[ $(cat "$root/REVISION") == "$commit" ]]
 # Third-party source trees include test keys. Require exact upstream hashes
 # and reject even one extra file, rather than exempting paths in the app.
 vendor="$root-dwarfs-sources"
@@ -40,7 +44,12 @@ cmp "$root/packaging/dwarfs.lock" "$vendor/dwarfs.lock"
     diff -u <(awk '$2 !~ /^dwarfs-universal-/ {print $2} END {print "dwarfs.lock"}' dwarfs.lock | sort) \
         <(find . -mindepth 1 -printf '%P\n' | sort)
 )
-cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen
+rebuild=(cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen)
+"${rebuild[@]}"
+DWARFS_UNIVERSAL="$stage/tools/dwarfs-universal" "${rebuild[@]}" --features bundled
+mkdir input
+printf 'Studio smoke test\n' >input/example.txt
+/usr/bin/mkdwarfs -i input -o "$stage/example.dwarfs" -l 0 --no-history
 unset WAYLAND_DISPLAY UPX
 export XDG_RUNTIME_DIR="$stage"
 if [[ -z ${VK_DRIVER_FILES:-} ]]; then
@@ -56,6 +65,7 @@ for suffix in '' -bundled; do
     binary="$stage/$root-linux-x86_64$suffix"
     doc="$binary/share/doc/dwarfs-studio"
     cmp "$root/LICENSE" "$doc/LICENSE"
+    cmp "$root/REVISION" "$doc/REVISION"
     test -s "$doc/DEPENDENCY_LICENSES.txt"
     test -s "$doc/UPX-LICENSE"
     test -s "$doc/UPX-COPYING"
@@ -78,19 +88,23 @@ for suffix in '' -bundled; do
     desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
     upx -t "$binary/bin/dwarfs-studio"
     xvfb-run -a bash -euc '
-    "$1" &
+    export XDG_CONFIG_HOME="$2"
+    config="$XDG_CONFIG_HOME/dwarfs-studio"
+    mkdir -p "$config"
+    printf "%s\n" "{\"remember\":true}" > "$config/library.json"
+    "$1" "$3" &
     pid=$!
     trap "kill $pid 2>/dev/null || true; wait $pid || true" EXIT
     for ((attempt=0;attempt<100;attempt++)); do
         kill -0 "$pid"
-        if xdotool search --onlyvisible --all --pid "$pid"; then
-            sleep 0.5
+        if xdotool search --onlyvisible --all --pid "$pid" &&
+            jq -e --arg image "$3" ".recent[0] == \$image" "$config/library.json" >/dev/null; then
             kill -0 "$pid"
             exit 0
         fi
         sleep 0.2
     done
-    echo "No visible DwarFS Studio window" >&2
+    echo "Studio failed to open the smoke-test image in a visible window" >&2
     exit 1
-' smoke "$binary/bin/dwarfs-studio"
+' smoke "$binary/bin/dwarfs-studio" "$stage/config$suffix" "$stage/example.dwarfs"
 done
