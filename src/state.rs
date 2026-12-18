@@ -383,6 +383,23 @@ impl State {
             Err(e) => self.fail(e.to_string()),
         }
     }
+    pub fn auto_level(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        let tools = self.configured();
+        let (send, receive) = mpsc::sync_channel(1);
+        self.start(Key::AutoRunning, true, move |stop, update| {
+            let (level, report) = operations::choose_level(tools, &source, stop, update)?;
+            let _ = send.send(level);
+            Ok(report)
+        });
+        if let Some(job) = &mut self.job {
+            job.auto_level = Some(receive);
+        }
+    }
+
     pub fn analyze_source(&mut self) {
         if self.busy() || self.options.recompress || self.field(Field::Source).is_empty() {
             return;

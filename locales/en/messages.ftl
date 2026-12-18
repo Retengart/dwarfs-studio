@@ -318,3 +318,10 @@ scan-warning = Check restoration before deleting originals. Extended attributes,
 compare-images = Compare active image with this tab
 comparison-scope = Paths, types, sizes and permissions only. Contents are unchecked. Added (+), removed (-), changed (~), matching (=).
 pack-growth = Size increase
+auto-level = Auto
+auto-running = Testing compression levels
+auto-hint = Test 1, 4 and 7 on up to 8 MiB from 32 files. Apply the fastest within 3% of the smallest sample image. Full results may differ.
+auto-sample = Sample, one worker
+auto-empty = No readable nonempty regular files among the first 4096 entries.
+auto-unsupported = Choose a folder with automatic compression and no filters, input list, categories or header.
+auto-selected = Applied level

@@ -1,5 +1,7 @@
 //! Typed DwarFS commands. Arguments are always passed directly to the executable.
 mod attributes;
+mod auto;
+pub(crate) use auto::choose_level;
 mod extract;
 mod inspect;
 mod mount;

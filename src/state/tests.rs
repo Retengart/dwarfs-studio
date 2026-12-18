@@ -514,3 +514,28 @@ fn reload_does_not_replace_queue_or_report_with_invalid_disk_data() {
     assert_eq!(state.output, "prior report");
     assert_eq!(std::fs::read(path).unwrap(), b"{");
 }
+
+#[test]
+fn auto_level_applies_only_a_successful_trial_and_keeps_manual_slow_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    assert_eq!(state.field(Field::Level), "7");
+    state.set_field(Field::Source, dir.path().display().to_string());
+    state.set_field(Field::Level, "9".into());
+    state.auto_level();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.field(Field::Level), "9");
+    std::fs::write(dir.path().join("input"), b"sample content".repeat(8192)).unwrap();
+    state.auto_level();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(matches!(state.field(Field::Level), "1" | "4" | "7"));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    state.set_field(Field::Level, "8".into());
+    state.auto_level();
+    state.cancel();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Cancelled);
+    assert_eq!(state.field(Field::Level), "8");
+}

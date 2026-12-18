@@ -103,7 +103,22 @@ impl Gui {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(l.text(Key::CompressionHint)),
-                    ),
+                    )
+                    .when(!self.state.options().recompress, |r| {
+                        r.child(
+                            Button::new("auto-level")
+                                .small()
+                                .outline()
+                                .label(l.text(Key::AutoLevel))
+                                .tooltip(l.text(Key::AutoHint))
+                                .disabled(
+                                    self.locked() || self.state.field(Field::Source).is_empty(),
+                                )
+                                .on_click(
+                                    cx.listener(|g, _, w, cx| g.start(w, cx, State::auto_level)),
+                                ),
+                        )
+                    }),
             )
             .child(row)
             .child(

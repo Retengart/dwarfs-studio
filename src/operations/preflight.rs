@@ -80,6 +80,10 @@ impl Inventory {
 }
 
 pub(crate) fn analyze(source: &Path, target: &Path, stop: &AtomicBool) -> Result<Report> {
+    inventory(source_root(source)?, stop).map(|scan| scan.report(target))
+}
+
+fn source_root(source: &Path) -> Result<File> {
     let source = std::path::absolute(source).map_err(|e| e.to_string())?;
     trusted_directory(&source, false)?;
     let root = open(
@@ -88,13 +92,26 @@ pub(crate) fn analyze(source: &Path, target: &Path, stop: &AtomicBool) -> Result
         Mode::empty(),
     )
     .map_err(|e| e.to_string())?;
-    inventory(root.into(), stop).map(|scan| scan.report(target))
+    Ok(root.into())
 }
 
 fn inventory(root: File, stop: &AtomicBool) -> Result<Inventory> {
+    walk(root, stop, None)
+}
+
+pub(super) fn sample_files(source: &Path, stop: &AtomicBool) -> Result<Vec<File>> {
+    let mut files = Vec::new();
+    walk(source_root(source)?, stop, Some(&mut files))?;
+    Ok(files)
+}
+
+fn walk(root: File, stop: &AtomicBool, mut sample: Option<&mut Vec<File>>) -> Result<Inventory> {
     let mut scan = Inventory::default();
+    let mut remaining = 4096;
     let mut xattrs = vec![0; 65536];
-    scan.attributes(&root, &mut xattrs);
+    if sample.is_none() {
+        scan.attributes(&root, &mut xattrs);
+    }
     let meta = root.metadata().map_err(|e| e.to_string())?;
     let mut stack = vec![(
         (meta.dev(), meta.ino()),
@@ -118,6 +135,12 @@ fn inventory(root: File, stop: &AtomicBool) -> Result<Inventory> {
         let name = entry.file_name();
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
+        }
+        if sample.is_some() {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
         }
         // Pin before classifying. A swapped FIFO, device or link must never be opened for reading.
         let Ok(fd) = dir.fd().and_then(|d| {
@@ -166,7 +189,22 @@ fn inventory(root: File, stop: &AtomicBool) -> Result<Inventory> {
             scan.errors += 1;
             continue;
         };
-        scan.attributes(&file, &mut xattrs);
+        if let Some(files) = &mut sample {
+            if meta.is_file() {
+                if meta.len() > 0 {
+                    files.push(file);
+                    if files.len() == 32 {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if stack.len() >= 64 {
+                continue;
+            }
+        } else {
+            scan.attributes(&file, &mut xattrs);
+        }
         if meta.is_dir() {
             match Dir::new(file) {
                 Ok(child) => stack.push((id, child)),

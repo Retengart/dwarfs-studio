@@ -74,12 +74,23 @@ impl State {
             }
             self.output = update.output;
         }
-        let result = match result {
+        let mut result = match result {
             Ok(result) => result,
             Err(TryRecvError::Disconnected) => Err(self.language.text(Key::Disconnected).into()),
             Err(TryRecvError::Empty) => return None,
         };
         let stopped = job.stop.load(Ordering::Relaxed);
+        if let Some(level) = &job.auto_level
+            && result.is_ok()
+        {
+            if stopped {
+                result = Err(self.language.text(Key::Cancelled).into());
+            } else if let Ok(level) = level.try_recv() {
+                self.fields[Field::Level as usize] = level.to_string();
+            } else {
+                result = Err(self.language.text(Key::Disconnected).into());
+            }
+        }
         let editing = self.editing_queue();
         let report = self.job.take().and_then(|mut job| job.pack_report.take());
         self.queue_commit = None;
@@ -201,6 +212,7 @@ impl State {
             Ok(handle) => {
                 self.job = Some(Job {
                     pack_report: None,
+                    auto_level: None,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -234,6 +246,7 @@ impl State {
 }
 pub(super) struct Job {
     pub(super) pack_report: Option<Box<PackRun>>,
+    pub(super) auto_level: Option<Receiver<u8>>,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
