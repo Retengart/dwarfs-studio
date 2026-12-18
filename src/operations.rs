@@ -106,9 +106,15 @@ pub enum Inspect {
     Json,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReportView {
+    Image(DetailSection),
+    Folder,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
-    pub(crate) details: Option<DetailSection>,
+    pub(crate) details: Option<ReportView>,
     pub(crate) partial: bool,
     pub(crate) output: String,
     pub(crate) image: Option<PathBuf>,

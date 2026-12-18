@@ -400,13 +400,20 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
     state.load_queue(path.clone()).unwrap();
     state.status = Status::Done;
     state.output = "{}".into();
-    state.details = Some(operations::DetailSection::Json);
+    state.details = Some(operations::ReportView::Image(
+        operations::DetailSection::Json,
+    ));
     state.enqueue_async(Action::Inspect(Inspect::Verify));
     assert!(state.editing_queue());
     assert_eq!(state.output, "{}");
     wait(&mut state);
     assert_eq!(state.queued().len(), 1);
-    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Image(
+            operations::DetailSection::Json
+        ))
+    );
     assert_eq!(state.output, "{}");
     assert!(state.take_queue_error().is_none());
     std::fs::write(&path, b"[]").unwrap();
@@ -415,7 +422,12 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
     assert_eq!(state.queued().len(), 1);
     assert!(state.take_queue_error().is_some());
     assert_eq!(state.status, Status::Done);
-    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Image(
+            operations::DetailSection::Json
+        ))
+    );
     assert_eq!(state.output, "{}");
 }
 

@@ -134,7 +134,7 @@ pub struct State {
     pub status: Status,
     pub percent: Option<u8>,
     pub output: String,
-    pub details: Option<operations::DetailSection>,
+    pub details: Option<operations::ReportView>,
     fields: [String; Field::COUNT],
     job: Option<Job>,
     tools: operations::Tools,

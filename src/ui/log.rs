@@ -1,5 +1,5 @@
 use super::*;
-use crate::operations::DetailSection;
+use crate::operations::{DetailSection, ReportView};
 use gpui_kit::{ClipboardItem, component::progress::Progress};
 
 pub(super) fn filtered(output: &str, query: &str) -> SharedString {
@@ -47,7 +47,7 @@ fn pages(text: &str, json: bool) -> Vec<std::ops::Range<usize>> {
 pub(super) struct OutputPanel {
     owner: gpui_kit::WeakEntity<Gui>,
     filter: Entity<InputState>,
-    details: Option<DetailSection>,
+    details: Option<ReportView>,
     _subscription: Subscription,
     query: String,
     output: Entity<TextareaState>,
@@ -115,7 +115,7 @@ impl OutputPanel {
         let query = self.filter.read(cx).value().to_string();
         self.query.clone_from(&query);
         let source = self.report_source.clone();
-        let json = self.details == Some(DetailSection::Json);
+        let json = self.details == Some(ReportView::Image(DetailSection::Json));
         if source.len() <= PAGE_BYTES {
             let shown = if query.is_empty() {
                 source
@@ -154,7 +154,10 @@ impl OutputPanel {
         cx: &mut Context<Self>,
     ) {
         self.report_ranges = if ranges.is_empty() && self.details.is_some() {
-            pages(&shown, self.details == Some(DetailSection::Json))
+            pages(
+                &shown,
+                self.details == Some(ReportView::Image(DetailSection::Json)),
+            )
         } else {
             ranges
         };
@@ -171,7 +174,10 @@ impl OutputPanel {
     }
 
     fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = if matches!(self.details, None | Some(DetailSection::Json)) {
+        let text = if matches!(
+            self.details,
+            None | Some(ReportView::Image(DetailSection::Json))
+        ) {
             self.report_text().to_owned()
         } else {
             String::new()
@@ -197,8 +203,12 @@ impl Render for OutputPanel {
         let l = gui.state.language;
         let h = height(window, gui.expanded);
         let details = self.details.is_some();
-        let body_h = h - px(if details { 92. } else { 54. });
-        let body = if details && self.details != Some(DetailSection::Json) {
+        let section = match self.details {
+            Some(ReportView::Image(section)) => Some(section),
+            _ => None,
+        };
+        let body_h = h - px(if section.is_some() { 92. } else { 54. });
+        let body = if details && self.details != Some(ReportView::Image(DetailSection::Json)) {
             let mut rows = v_flex().w_full();
             for line in self.report_text().lines() {
                 let (key, value) = line.split_once('\t').unwrap_or(("", line));
@@ -265,11 +275,17 @@ impl Render for OutputPanel {
                         })
                         .small(),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(if details {
-                        l.text(Key::ActionInfo)
-                    } else {
-                        l.text(Key::Output)
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(l.text(match self.details {
+                                Some(ReportView::Folder) => Key::ScanSource,
+                                Some(ReportView::Image(_)) => Key::ActionInfo,
+                                None => Key::Output,
+                            })),
+                    )
                     .when(self.report_ranges.len() > 1, |r| {
                         r.child(
                             Button::new("report-prev")
@@ -370,7 +386,7 @@ impl Render for OutputPanel {
                             })),
                     ),
             )
-            .when_some(self.details, |panel, active| {
+            .when_some(section, |panel, active| {
                 let mut tabs = h_flex()
                     .id("detail-tabs")
                     .overflow_x_scroll()

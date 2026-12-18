@@ -332,3 +332,5 @@ content-running = Comparing file contents (SHA-256)…
 content-invalid = Invalid or incomplete file stream. Comparison aborted.
 content-scope = Regular files only, by path and SHA-256. Added (+), removed (-), changed (~), matching (=). Metadata, directories and symbolic links are excluded.
 tree-disk = Disk index
+scan-coverage = Scope
+scan-caution = Warning

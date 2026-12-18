@@ -1,5 +1,10 @@
 //! Optional whole-folder inventory. Never read file contents or follow a source link.
-use super::{Key, Report, Result, message, paths::trusted_directory, size};
+use super::{
+    Key, Report, ReportView, Result,
+    details::{exact, row},
+    message,
+    paths::trusted_directory,
+};
 use rustix::fs::{Dir, Mode, OFlags, flistxattr, open, openat};
 use std::{
     collections::HashSet,
@@ -41,8 +46,18 @@ impl Inventory {
         }
     }
 
-    fn report(self, target: &Path) -> Report {
-        let mut lines = vec![message(Key::ScanScope).to_owned()];
+    fn report(self, source: &Path, target: &Path) -> Report {
+        let mut output = String::new();
+        row(
+            &mut output,
+            message(Key::FieldSource),
+            &source.display().to_string(),
+        );
+        row(
+            &mut output,
+            message(Key::ScanCoverage),
+            message(Key::ScanScope),
+        );
         for (key, count) in [
             (Key::PackFiles, self.files),
             (Key::ScanFolders, self.directories),
@@ -54,33 +69,37 @@ impl Inventory {
             (Key::ScanAcl, self.acls),
             (Key::ScanErrors, self.errors),
         ] {
-            lines.push(format!("{}: {count}", message(key)));
+            row(&mut output, message(key), &count.to_string());
         }
         for (key, bytes) in [
             (Key::SpaceLogical, self.logical),
             (Key::ScanAllocated, self.allocated),
         ] {
-            let value = u64::try_from(bytes).map_or_else(|_| format!("{bytes} B"), size);
-            lines.push(format!("{}: {value}", message(key)));
+            let value = u64::try_from(bytes).map_or_else(|_| format!("{bytes} B"), exact);
+            row(&mut output, message(key), &value);
         }
         if !target.as_os_str().is_empty() {
-            let free = crate::advanced::space(target).map_or_else(|| "—".into(), size);
-            lines.push(format!("{}: {free}", message(Key::SpaceFree)));
+            let free = crate::advanced::space(target).map_or_else(|| "—".into(), exact);
+            row(&mut output, message(Key::SpaceFree), &free);
         }
         if self.attributes > 0 || self.special > 0 || self.sparse > 0 {
-            lines.push(message(Key::ScanWarning).to_owned());
+            row(
+                &mut output,
+                message(Key::ScanCaution),
+                message(Key::ScanWarning),
+            );
         }
         Report {
-            output: lines.join("\n"),
+            output,
             image: None,
-            details: None,
+            details: Some(ReportView::Folder),
             partial: self.errors != 0,
         }
     }
 }
 
 pub(crate) fn analyze(source: &Path, target: &Path, stop: &AtomicBool) -> Result<Report> {
-    inventory(source_root(source)?, stop).map(|scan| scan.report(target))
+    inventory(source_root(source)?, stop).map(|scan| scan.report(source, target))
 }
 
 fn source_root(source: &Path) -> Result<File> {
@@ -252,10 +271,29 @@ mod tests {
             u128::from(file.metadata().unwrap().blocks()) * 512
         );
         assert_eq!(scan.errors, 0);
-        let report = scan.report(temp.path());
+        let report = scan.report(&root, temp.path());
         assert!(report.output.contains(message(Key::ScanWarning)));
         assert!(report.output.contains(message(Key::SpaceFree)));
         assert!(report.image.is_none());
+    }
+
+    #[test]
+    fn folder_report_keeps_every_metric_in_one_row_even_with_control_characters() {
+        let report = Inventory {
+            files: 73623,
+            logical: 2048,
+            errors: 1,
+            ..Inventory::default()
+        }
+        .report(Path::new("/data/a\tb\nc"), Path::new(""));
+        assert_eq!(report.details, Some(ReportView::Folder));
+        assert!(report.partial);
+        let rows: Vec<_> = report.output.lines().collect();
+        assert_eq!(rows.len(), 13);
+        assert!(rows.iter().all(|line| line.matches('\t').count() == 1));
+        assert!(rows[0].ends_with("/data/a b c"));
+        assert!(rows[2].ends_with("\t73623"));
+        assert!(report.output.contains("(2048 B)"));
     }
 
     #[test]
@@ -271,7 +309,7 @@ mod tests {
         .unwrap();
         let scan = inventory(File::open(temp.path()).unwrap(), &AtomicBool::new(false)).unwrap();
         assert!(scan.attributes >= 1);
-        let report = scan.report(Path::new(""));
+        let report = scan.report(temp.path(), Path::new(""));
         assert!(report.output.contains(message(Key::ScanWarning)));
         assert!(!report.output.contains("private-name"));
         assert!(!report.output.contains("private-value"));

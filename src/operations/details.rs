@@ -48,7 +48,7 @@ fn compressed(bytes: u64, original: Option<u64>) -> String {
     }
 }
 
-fn exact(bytes: u64) -> String {
+pub(super) fn exact(bytes: u64) -> String {
     if bytes < 1024 {
         return size(bytes);
     }
@@ -105,7 +105,7 @@ impl DetailSection {
             partial: false,
             image: None,
             output,
-            details: Some(self),
+            details: Some(super::ReportView::Image(self)),
         })
     }
 }
@@ -121,7 +121,7 @@ fn json_text(bytes: Vec<u8>) -> Result<String> {
 }
 
 // One row per line for the same filtering and clipboard semantics as the log.
-fn row(out: &mut String, label: &str, value: &str) {
+pub(super) fn row(out: &mut String, label: &str, value: &str) {
     if !out.is_empty() {
         out.push('\n');
     }
