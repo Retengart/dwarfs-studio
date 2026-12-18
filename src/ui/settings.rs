@@ -33,9 +33,14 @@ impl Settings {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Gui>) -> Self {
         let mut editor = |key, hint: &'static str, value: fn(&mut Options) -> &mut String| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-            let listener = cx.subscribe_in(&input, window, move |gui, field, event, _, cx| {
+            let listener = cx.subscribe_in(&input, window, move |gui, field, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    *value(&mut gui.state.options) = field.read(cx).value().to_string();
+                    let text = field.read(cx).value().to_string();
+                    if key == Key::AdvOffset {
+                        gui.update_offset(text, window, cx);
+                    } else {
+                        *value(&mut gui.state.options) = text;
+                    }
                     cx.notify();
                 }
             });
@@ -89,9 +94,27 @@ impl Settings {
 }
 
 impl Gui {
-    pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
+    fn update_offset(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.set_image_offset(value) {
+            self.reset_tree_view();
+            self.search
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            self.sync_output(window, cx);
+        }
+    }
+
+    pub(super) fn read_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut offset = None;
         for field in &self.settings.fields {
-            *(field.value)(&mut self.state.options) = field.input.read(cx).value().to_string();
+            let text = field.input.read(cx).value().to_string();
+            if field.key == Key::AdvOffset {
+                offset = Some(text);
+            } else {
+                *(field.value)(&mut self.state.options) = text;
+            }
+        }
+        if let Some(value) = offset {
+            self.update_offset(value, window, cx);
         }
     }
 
@@ -269,8 +292,13 @@ impl Gui {
         panel
     }
 
-    pub(super) fn save_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = self.library.save() {
+    pub(super) fn save_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut library::Library),
+    ) {
+        if let Err(e) = self.library.update(edit) {
             self.state.fail(e.to_string());
             self.log = true;
             self.sync_output(window, cx);
@@ -290,6 +318,7 @@ impl Gui {
             .name
             .update(cx, |field, cx| field.set_value(name, window, cx));
         *self.state.field_mut(Field::Level) = level;
+        self.update_offset(options.offset.clone(), window, cx);
         self.state.options = options;
         self.sync_settings(window, cx);
     }
@@ -331,15 +360,14 @@ impl Gui {
                                         .update(cx, |input, cx| input.focus(window, cx));
                                     return;
                                 }
-                                gui.read_settings(cx);
-                                gui.library.profiles.insert(
-                                    name,
-                                    (
-                                        gui.state.field(Field::Level).into(),
-                                        gui.state.options.profile(),
-                                    ),
+                                gui.read_settings(window, cx);
+                                let profile = (
+                                    gui.state.field(Field::Level).into(),
+                                    gui.state.options.profile(),
                                 );
-                                gui.save_library(window, cx);
+                                gui.save_library(window, cx, |lib| {
+                                    lib.profiles.insert(name, profile);
+                                });
                             })),
                     )
                     .child(
@@ -388,8 +416,9 @@ impl Gui {
                             .disabled(busy)
                             .label(l.text(Key::Remove))
                             .on_click(cx.listener(move |gui, _, window, cx| {
-                                gui.library.profiles.remove(&delete);
-                                gui.save_library(window, cx);
+                                gui.save_library(window, cx, |lib| {
+                                    lib.profiles.remove(&delete);
+                                });
                             })),
                     ),
             );
@@ -407,11 +436,7 @@ impl Gui {
                         .label(l.text(Key::Remember))
                         .disabled(busy)
                         .on_change(cx.listener(|gui, on: &bool, window, cx| {
-                            gui.library.remember = *on;
-                            if !on {
-                                gui.library.recent.clear();
-                            }
-                            gui.save_library(window, cx);
+                            gui.save_library(window, cx, |lib| lib.remember = *on);
                         })),
                 ),
         );

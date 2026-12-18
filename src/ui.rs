@@ -63,6 +63,7 @@ struct Gui {
     detail_rows: usize,
     file_view: Option<tree::FileView>,
     tree_scroll: gpui_kit::UniformListScrollHandle,
+    tree_revision: u64,
     tabs: Vec<Page>,
     panel: Option<Panel>,
     log: bool,
@@ -199,22 +200,19 @@ impl Gui {
                 &fields[f as usize],
                 window,
                 move |gui, field, event, window, cx| {
-                    if f == Field::Image
-                        && gui.state.page == Page::Inspect
-                        && matches!(event, InputEvent::PressEnter { .. })
-                    {
-                        gui.load_tree(window, cx);
+                    if gui.locked() || f == Field::Level {
+                        return;
                     }
-                    if matches!(event, InputEvent::Change) && f != Field::Level && !gui.locked() {
+                    if f == Field::Image && matches!(event, InputEvent::PressEnter { .. }) {
                         let path = field.read(cx).value().to_string();
-                        if f == Field::Image {
-                            let had_details = gui.state.details.is_some();
-                            gui.state.select_image(path);
-                            if had_details && gui.state.details.is_none() {
-                                gui.sync_output(window, cx);
-                            }
-                        } else {
-                            *gui.state.field_mut(f) = path;
+                        if !path.trim().is_empty() {
+                            gui.commit_image(path, window, cx);
+                        }
+                    }
+                    if matches!(event, InputEvent::Change) {
+                        // An edited image path is only a draft until Enter or a successful picker.
+                        if f != Field::Image {
+                            *gui.state.field_mut(f) = field.read(cx).value().to_string();
                         }
                         cx.notify();
                     }
@@ -278,7 +276,11 @@ impl Gui {
                     } else if g.confirm.is_some() {
                         return;
                     } else if key.modifiers.control && key.key == "f" {
-                        let target = if g.in_tree() && !g.expanded && !g.log {
+                        let target = if g.in_tree()
+                            && !g.state.browser.over_limit
+                            && !g.expanded
+                            && !g.log
+                        {
                             &g.search
                         } else {
                             g.log = true;
@@ -289,8 +291,7 @@ impl Gui {
                             s.select_all(window, cx);
                         });
                     } else if key.modifiers.control && key.key == "o" {
-                        g.go(Page::Inspect, cx);
-                        g.pick(picker::Target::Field(Field::Image), window, cx);
+                        g.pick(picker::Target::OpenImage, window, cx);
                     } else {
                         return;
                     }
@@ -316,6 +317,7 @@ impl Gui {
             detail_rows: panels::ROW_BATCH,
             file_view: None,
             tree_scroll: Default::default(),
+            tree_revision: 0,
             panel: None,
             expanded: false,
             picking: false,
@@ -336,6 +338,13 @@ impl Gui {
         self.state.browser.is_loaded()
             && (self.state.page == Page::Inspect
                 || (self.state.page == Page::Extract && self.extract_tree))
+    }
+    fn image_draft(&self, cx: &App) -> bool {
+        self.fields[Field::Image as usize].read(cx).value().as_str()
+            != self.state.field(Field::Image)
+    }
+    fn image_ready(&self, cx: &App) -> bool {
+        self.state.has_image() && !self.image_draft(cx)
     }
     fn locked(&self) -> bool {
         self.state.busy() || self.picking || self.confirm.is_some()
@@ -376,12 +385,27 @@ impl Gui {
         self.fields[f as usize].update(cx, |input, cx| input.set_value(path, window, cx));
         cx.notify();
     }
+    fn commit_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.page == Page::Inspect {
+            self.open_image(path, window, cx);
+        } else {
+            self.state.open_image(path);
+            self.sync_image(window, cx);
+        }
+    }
+
     fn open_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         self.state.open_image(path);
         self.activate_image(window, cx);
+    }
+
+    fn reset_tree_view(&mut self) {
+        self.tree_revision = self.tree_revision.wrapping_add(1);
+        self.file_view = None;
+        self.tree_scroll = Default::default();
     }
 
     fn sync_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,8 +427,7 @@ impl Gui {
         self.search.update(cx, |input, cx| {
             input.set_value(self.state.browser.query().to_owned(), window, cx)
         });
-        self.file_view = None;
-        self.tree_scroll = Default::default();
+        self.reset_tree_view();
     }
 
     fn activate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,6 +435,12 @@ impl Gui {
         self.navigate(Page::Inspect, window, cx);
     }
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if self.image_draft(cx) {
+            self.sync_image(window, cx);
+        }
         self.go(page, cx);
         if page == Page::Inspect && !self.state.browser.is_loaded() && self.state.has_image() {
             self.load_tree(window, cx);
@@ -431,8 +460,7 @@ impl Gui {
         if self.locked() || !self.state.has_image() {
             return;
         }
-        self.file_view = None;
-        self.tree_scroll = Default::default();
+        self.reset_tree_view();
         self.extract_tree = self.state.page == Page::Extract;
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         self.start(window, cx, State::load_tree);
@@ -442,7 +470,7 @@ impl Gui {
         if self.locked() {
             return;
         }
-        self.read_settings(cx);
+        self.read_settings(window, cx);
         self.filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.log = true;
         self.expanded = false;

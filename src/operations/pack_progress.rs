@@ -7,8 +7,8 @@ pub struct PackMetrics {
     pub duplicate_files: Option<u64>,
     pub dedup_saved: String,
     pub segment_saved: String,
-    pub blocks: u64,
-    pub total_blocks: u64,
+    pub blocks: Option<u64>,
+    pub total_blocks: Option<u64>,
     pub files: Option<u64>,
     pub ram: String,
     pub speed: String,
@@ -35,12 +35,13 @@ impl PackProgress {
             }
             let bytes = std::mem::take(&mut self.pending);
             let line = String::from_utf8_lossy(&bytes);
-            let line = line
-                .trim_end()
-                .trim_end_matches("\x1b[K")
-                .trim_start_matches("\x1b[A")
-                .trim_start_matches("\x1b[2K")
-                .trim_start_matches("\x1b[A");
+            let mut line = line.trim_end().trim_end_matches("\x1b[K");
+            while let Some(rest) = line
+                .strip_prefix("\x1b[A")
+                .or_else(|| line.strip_prefix("\x1b[2K"))
+            {
+                line = rest;
+            }
             if line.starts_with("--------") && line.bytes().all(|b| b == b'-') {
                 self.screen = true;
             } else if self.screen {
@@ -91,7 +92,7 @@ impl PackProgress {
             && let Some((n, _)) = rest.split_once(" blocks")
             && let Ok(n) = n.parse()
         {
-            m.total_blocks = n;
+            m.total_blocks = Some(n);
             // Recompression has no source scan and reports only the logical size.
             if m.original.is_empty() || m.original == "0 B" {
                 m.original = size.to_owned();
@@ -103,10 +104,10 @@ impl PackProgress {
         {
             let (done, total) = n.split_once('/').unwrap_or((n, ""));
             if let Ok(n) = done.parse() {
-                m.blocks = n;
+                m.blocks = Some(n);
             }
             if let Ok(n) = total.parse() {
-                m.total_blocks = n;
+                m.total_blocks = Some(n);
             }
             m.written = size.to_owned();
             m.ram = ram.trim_end_matches(" of RAM").to_owned();

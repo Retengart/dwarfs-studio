@@ -33,7 +33,8 @@ pub(crate) fn read_file(
     cmd.args([
         "--input",
         "/input.dwarfs",
-        "--format=paxr",
+        // GNU tar expands sparse extents. PAX uses a synthetic name and a sparse map.
+        "--format=gnutar",
         "--skip-devices",
         "--skip-specials",
     ])
@@ -41,7 +42,7 @@ pub(crate) fn read_file(
     tools.options.read(&mut cmd)?;
     let mut data = Vec::new();
     if process::stream_report(cmd, stop, |chunk| {
-        // Allow directory headers and pax records for nested paths.
+        // Allow directory headers and long-name records for nested paths.
         if data.len() + chunk.len() > size as usize + 1024 * 1024 {
             return Ok(ControlFlow::Break(()));
         }

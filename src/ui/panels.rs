@@ -20,10 +20,10 @@ pub(super) fn filtered(output: &str, query: &str) -> SharedString {
     if query.is_empty() {
         return output.to_owned().into();
     }
-    let needle = query.to_lowercase();
+    let needle = unicase::UniCase::new(query).to_folded_case();
     output
         .lines()
-        .filter(|s| s.to_lowercase().contains(&needle))
+        .filter(|s| unicase::UniCase::new(s).to_folded_case().contains(&needle))
         .collect::<Vec<_>>()
         .join("\n")
         .into()
@@ -65,10 +65,14 @@ impl Gui {
                             Button::new(("enqueue", i))
                                 .outline()
                                 .icon(IconName::Plus)
-                                .disabled(self.locked() || !s.can_run(action))
+                                .disabled(
+                                    self.locked()
+                                        || !s.can_run(action)
+                                        || (s.page != Page::Pack && self.image_draft(cx)),
+                                )
                                 .label(action.label_in(l))
                                 .on_click(cx.listener(move |g, _, w, cx| {
-                                    g.read_settings(cx);
+                                    g.read_settings(w, cx);
                                     if let Err(e) = g.state.enqueue(action) {
                                         g.state.fail(e);
                                         g.log = true;
@@ -102,8 +106,11 @@ impl Gui {
                                         .disabled(self.locked())
                                         .tooltip(l.text(Key::Remove))
                                         .icon(IconName::Close)
-                                        .on_click(cx.listener(move |g, _, _, cx| {
-                                            g.state.dequeue(i);
+                                        .on_click(cx.listener(move |g, _, w, cx| {
+                                            if !g.state.dequeue(i) {
+                                                g.log = true;
+                                                g.sync_output(w, cx);
+                                            }
                                             cx.notify();
                                         })),
                                 ),
@@ -126,7 +133,7 @@ impl Gui {
                             .outline()
                             .label(title.to_owned())
                             .icon(IconName::ArrowDown)
-                            .disabled(self.locked() || !s.browser.is_loaded())
+                            .disabled(self.locked() || !self.image_ready(cx))
                             .on_click(cx.listener(move |g, _, w, cx| {
                                 g.pick(picker::Target::Report(kind.clone()), w, cx)
                             })),

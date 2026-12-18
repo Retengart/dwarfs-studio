@@ -31,32 +31,74 @@ pub(crate) fn location() -> io::Result<PathBuf> {
     Ok(base.join("dwarfs-studio/library.json"))
 }
 
-pub(crate) fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    let file = match fs::File::open(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+const LIMIT: usize = 1024 * 1024;
+
+pub(crate) fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match fs::File::options()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+    {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         result => result?,
     };
-    if file.metadata()?.len() > 1024 * 1024 {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(format!(
+            "{}: {}",
+            path.display(),
+            crate::locale::message(crate::locale::Key::ConfigRegular)
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
         return Err(io::Error::other(format!("{} > 1 MiB", path.display())));
     }
-    Ok(serde_json::from_reader(std::io::BufReader::new(
-        file.take(1024 * 1024),
-    ))?)
+    Ok(Some(bytes))
 }
-pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+
+pub(crate) fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match read_bytes(path)? {
+        None => Ok(T::default()),
+        Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
+    }
+}
+
+// Lock a stable inode across the read and atomic replacement of either JSON file.
+pub(crate) struct DirectoryLock(fs::File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // A concurrent fork may keep a duplicate descriptor until exec.
+        // Closing our descriptor alone would leave the next transaction locked.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_directory(path: &Path) -> io::Result<DirectoryLock> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("configuration path"))?;
     fs::create_dir_all(dir)?;
+    let lock = fs::File::open(dir)?;
+    lock.try_lock()?;
+    Ok(DirectoryLock(lock))
+}
+
+pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("configuration path"))?;
     let bytes = serde_json::to_vec(value)?;
-    if bytes.len() > 1024 * 1024 {
+    if bytes.len() > LIMIT {
         return Err(io::Error::other(format!("{} > 1 MiB", path.display())));
     }
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut file, &bytes)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
-    Ok(())
+    Ok(bytes)
 }
 impl Library {
     pub fn language(&self) -> Option<crate::locale::Language> {
@@ -68,15 +110,31 @@ impl Library {
     pub fn load() -> io::Result<Self> {
         read(&location()?)
     }
-    pub fn save(&self) -> io::Result<()> {
-        write(&location()?, self)
+    pub fn update(&mut self, edit: impl FnOnce(&mut Self)) -> io::Result<()> {
+        self.update_at(&location()?, edit)
     }
+
+    fn update_at(&mut self, path: &Path, edit: impl FnOnce(&mut Self)) -> io::Result<()> {
+        let _lock = lock_directory(path)?;
+        let mut current: Self = read(path)?;
+        edit(&mut current);
+        if !current.remember {
+            current.recent.clear();
+        }
+        write(path, &current)?;
+        *self = current;
+        Ok(())
+    }
+
     pub fn record(&mut self, path: String) -> io::Result<()> {
         if self.remember && !path.is_empty() {
-            self.recent.retain(|p| p != &path);
-            self.recent.insert(0, path);
-            self.recent.truncate(10);
-            self.save()?;
+            self.update(|current| {
+                if current.remember {
+                    current.recent.retain(|p| p != &path);
+                    current.recent.insert(0, path);
+                    current.recent.truncate(10);
+                }
+            })?;
         }
         Ok(())
     }
@@ -94,8 +152,8 @@ fn mounts(data: &str) -> Vec<(String, String)> {
         .filter_map(|line| {
             let (fields, fs) = line.split_once(" - fuse.dwarfs ")?;
             Some((
-                unescape(fields.split_whitespace().nth(4)?),
-                unescape(fs.split_whitespace().next()?),
+                unescape(fields.split(' ').nth(4)?),
+                unescape(fs.split(' ').next()?),
             ))
         })
         .collect()
@@ -137,6 +195,74 @@ mod tests {
         let old: Library = serde_json::from_str(r#"{"remember":true}"#)?;
         assert!(old.remember && !old.light && old.language().is_none());
         assert_eq!(library.profiles, saved.profiles);
+        Ok(())
+    }
+
+    #[test]
+    fn mount_paths_keep_unicode_spaces() {
+        assert_eq!(
+            mounts("1 2 3 / /a\u{a0}b rw - fuse.dwarfs disk\u{a0}name ro"),
+            vec![("/a\u{a0}b".into(), "disk\u{a0}name".into())]
+        );
+    }
+
+    #[test]
+    fn a_stale_theme_save_cannot_restore_revoked_history() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.json");
+        let mut first = Library::default();
+        first.update_at(&path, |lib| {
+            lib.remember = true;
+            lib.recent.push("secret.dwarfs".into());
+        })?;
+        let mut second: Library = read(&path)?;
+        first.update_at(&path, |lib| lib.remember = false)?;
+        second.update_at(&path, |lib| lib.light = true)?;
+        let current: Library = read(&path)?;
+        assert!(current.light && !current.remember && current.recent.is_empty());
+        assert!(!second.remember && second.recent.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_descriptor_cannot_keep_a_finished_transaction_locked() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("queue.json");
+        let lock = lock_directory(&path)?;
+        let _inherited = lock.0.try_clone()?;
+        assert!(lock_directory(&path).is_err());
+        drop(lock);
+        let _new_owner = lock_directory(&path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_opt_out_keeps_the_ui_consistent_with_disk() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.json");
+        let mut library = Library::default();
+        library.update_at(&path, |lib| {
+            lib.remember = true;
+            lib.recent.push("one.dwarfs".into());
+        })?;
+        let _lock = lock_directory(&path)?;
+        assert!(
+            library
+                .update_at(&path, |lib| lib.remember = false)
+                .is_err()
+        );
+        let current: Library = read(&path)?;
+        assert!(library.remember && current.remember);
+        assert_eq!(library.recent, current.recent);
+        Ok(())
+    }
+
+    #[test]
+    fn fifo_config_does_not_wait_for_a_writer() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("queue.json");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR)?;
+        assert!(read_bytes(&path).is_err());
         Ok(())
     }
 }

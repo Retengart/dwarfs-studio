@@ -51,6 +51,11 @@ pub struct Browser {
     visible: Vec<usize>,
 }
 
+enum TreeError {
+    Invalid,
+    Limit,
+}
+
 impl Browser {
     // The image opened, but building the tree exceeded its memory budget.
     // Keep verification and streaming export available.
@@ -62,20 +67,24 @@ impl Browser {
         }
     }
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
-        Self::from_json(bytes).ok_or_else(|| message(Key::BrowserInvalid).to_owned())
+        Self::parse_with_budget(bytes, 128 * 1024 * 1024)
     }
 
-    fn from_json(bytes: &[u8]) -> Option<Self> {
-        let listing: Listing = serde_json::from_slice(bytes).ok()?;
+    fn parse_with_budget(bytes: &[u8], mut budget: usize) -> Result<Self, String> {
+        let invalid = || message(Key::BrowserInvalid).to_owned();
+        let listing: Listing = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         if listing.root.kind != "directory" {
-            return None;
+            return Err(invalid());
         }
         let mut tree = Self::default();
-        let mut budget = 128 * 1024 * 1024;
-        tree.append(listing.root.inodes?, "", 0, &mut budget)?;
+        match tree.append(listing.root.inodes.ok_or_else(invalid)?, "", 0, &mut budget) {
+            Err(TreeError::Limit) => return Ok(Self::limited()),
+            Err(TreeError::Invalid) => return Err(invalid()),
+            Ok(_) => {}
+        }
         tree.loaded = true;
         tree.refresh();
-        Some(tree)
+        Ok(tree)
     }
 
     // Limit expansion of shared path prefixes in untrusted images.
@@ -85,15 +94,17 @@ impl Browser {
         prefix: &str,
         depth: usize,
         budget: &mut usize,
-    ) -> Option<bool> {
+    ) -> Result<bool, TreeError> {
         let mut any = false;
         for node in nodes {
             let name = node.name;
             if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0', '\u{fffd}']) {
-                return None;
+                return Err(TreeError::Invalid);
             }
             let path = format!("{prefix}{name}");
-            *budget = budget.checked_sub(path.len() + size_of::<Entry>())?;
+            *budget = budget
+                .checked_sub(path.len() + size_of::<Entry>())
+                .ok_or(TreeError::Limit)?;
             let i = self.entries.len();
             let directory = node.kind == "directory";
             let selectable = matches!(node.kind.as_str(), "file" | "link");
@@ -112,12 +123,16 @@ impl Browser {
             if directory {
                 let child_prefix = format!("{}/", self.entries[i].path);
                 // dwarfsextract's pattern mode skips empty directories.
-                self.entries[i].selectable =
-                    self.append(node.inodes?, &child_prefix, depth + 1, budget)?;
+                self.entries[i].selectable = self.append(
+                    node.inodes.ok_or(TreeError::Invalid)?,
+                    &child_prefix,
+                    depth + 1,
+                    budget,
+                )?;
             }
             any |= self.entries[i].selectable;
         }
-        Some(any)
+        Ok(any)
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -162,7 +177,7 @@ impl Browser {
 
     fn refresh(&mut self) {
         self.visible.clear();
-        let query = self.query.to_lowercase();
+        let query = unicase::UniCase::new(&self.query).to_folded_case();
         let mut depth = 0;
         for (i, entry) in self.entries.iter().enumerate() {
             if query.is_empty() {
@@ -170,7 +185,10 @@ impl Browser {
                     continue;
                 }
                 depth = entry.depth + usize::from(self.expanded.contains(&i));
-            } else if !entry.path.to_lowercase().contains(&query) {
+            } else if !unicase::UniCase::new(&entry.path)
+                .to_folded_case()
+                .contains(&query)
+            {
                 continue;
             }
             self.visible.push(i);
@@ -285,6 +303,16 @@ mod tests {
         tree.update(Action::Select(0));
         tree.update(Action::Select(3));
         assert_eq!(tree.patterns(), [":i:Dir/**"]);
+    }
+
+    #[test]
+    fn expanded_paths_can_exhaust_the_tree_budget_without_losing_export() {
+        let listing = br#"{"root":{"type":"directory","inodes":[{"name":"a","type":"directory","inodes":[{"name":"b","type":"file"}]}]}}"#;
+        let tree = Browser::parse_with_budget(listing, 2 * size_of::<Entry>() + 3).unwrap();
+        assert!(tree.is_loaded() && tree.over_limit);
+        assert_eq!(tree.visible_count(), 0);
+        let invalid = br#"{"root":{"type":"directory","inodes":[{"name":"..","type":"file"}]}}"#;
+        assert!(Browser::parse_with_budget(invalid, 0).is_err());
     }
 
     #[test]

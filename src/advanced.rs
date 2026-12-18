@@ -106,8 +106,12 @@ impl Options {
 
     // Previews display the list path. At execution, pass only checked relative names
     // through stdin so replacing the original list cannot bypass validation.
-    pub(crate) fn input_files(&self, cmd: &mut Command, root: Option<&Path>) -> Result<()> {
-        use std::io::{BufRead, BufReader, Seek, Write};
+    pub(crate) fn input_files(
+        &self,
+        cmd: &mut Command,
+        input: Option<(&Path, &std::sync::atomic::AtomicBool)>,
+    ) -> Result<()> {
+        use std::io::{BufRead, BufReader, Read, Seek, Write};
         if self.recompress {
             return Ok(());
         }
@@ -119,18 +123,38 @@ impl Options {
                 continue;
             }
             let path = Path::new(value);
-            if !path.is_absolute() || (root.is_some() && !path.is_file()) {
+            if !path.is_absolute() || (input.is_some() && !path.is_file()) {
                 return Err(format!("{name}: {}", message(Key::AdvPathError)));
             }
             cmd.arg(name);
-            if let Some(root) = root
+            if let Some((root, stop)) = input
                 && name == "--input-list"
             {
                 let mut snapshot = tempfile::tempfile().map_err(|e| e.to_string())?;
                 let list = std::fs::File::open(path).map_err(|e| e.to_string())?;
-                for line in BufReader::new(list).lines() {
-                    let line = line.map_err(|e| e.to_string())?;
-                    let rel = Path::new(&line);
+                let mut reader = BufReader::new(list);
+                let mut record = String::new();
+                loop {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(message(Key::Cancelled).into());
+                    }
+                    // One Linux pathname plus a possible CRLF. Bound allocations before validation.
+                    record.clear();
+                    let n = reader
+                        .by_ref()
+                        .take(4098)
+                        .read_line(&mut record)
+                        .map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    let line = record
+                        .strip_suffix('\n')
+                        .map_or(record.as_str(), |s| s.strip_suffix('\r').unwrap_or(s));
+                    if line.len() >= 4096 {
+                        return Err(message(Key::AdvListError).into());
+                    }
+                    let rel = Path::new(line);
                     if line.is_empty()
                         || line.contains('\0')
                         || !rel
@@ -152,7 +176,7 @@ impl Options {
         }
         Ok(())
     }
-    fn offset(&self) -> Result<Option<u64>> {
+    pub(crate) fn offset(&self) -> Result<Option<u64>> {
         number(&self.offset, "--image-offset", 0, i64::MAX as u64)
     }
 
@@ -253,6 +277,9 @@ impl Options {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            if !self.input_list.is_empty() {
+                return Err(message(Key::AdvListFilter).into());
+            }
             // Reject merge rules, which can read arbitrary rule files from the host.
             if !(rule.starts_with("+ ") || rule.starts_with("- "))
                 || rule.chars().any(char::is_control)

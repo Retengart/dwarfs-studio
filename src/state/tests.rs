@@ -24,6 +24,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
         assert!(stop.load(Ordering::Relaxed));
         Err("cancelled".into())
     });
+    state.check_space();
     state.run(Action::Unmount);
     assert_eq!(state.status, Status::Running(Key::RunningPack));
     state.cancel();
@@ -104,6 +105,10 @@ fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
     }
     state.options.recompress = true;
     state.next();
+    assert_eq!(
+        state.packing.as_ref().unwrap().destination,
+        root.path().join("first.dwarfs").display().to_string()
+    );
     wait(&mut state);
     assert_eq!(state.status, Status::Failed);
     assert_eq!(state.queued().count(), 1);
@@ -127,9 +132,9 @@ fn restored_queue_requires_manual_start_and_never_replays_consumed_jobs() {
     restored.load_queue(path.clone()).unwrap();
     assert!(!restored.busy());
     assert!(restored.queued().eq(first.queued()));
-    restored.dequeue(0);
+    assert!(restored.dequeue(0), "{}", restored.output);
     restored.next();
-    assert!(restored.busy());
+    assert!(restored.busy(), "{}", restored.output);
     let mut again = State::new(None);
     again.load_queue(path).unwrap();
     assert_eq!(again.queued().count(), 0);
@@ -185,12 +190,10 @@ fn image_suffix_is_applied_once_only_to_new_image_names() {
             .contains("backup.dwarfs")
     );
     *state.field_mut(Field::Destination) = "output".into();
-    assert!(
-        !state
-            .preview(Action::Extract)
-            .unwrap()
-            .contains("output.dwarfs")
-    );
+    let Operation::Extract { output, .. } = state.operation(Action::Extract).unwrap() else {
+        panic!("expected extract")
+    };
+    assert_eq!(output, std::path::Path::new("output"));
 }
 
 #[test]
@@ -215,7 +218,8 @@ fn inspect_requires_an_open_image_without_breaking_large_image_export() {
     assert!(!state.can_run(Action::Mount));
     assert!(!state.can_run(Action::Extract));
     state.select_image("large.dwarfs".into());
-    assert!(!state.can_run(Action::Inspect(Inspect::Verify)));
+    // A cancelled or rejected listing must not prevent independent verification.
+    assert!(state.can_run(Action::Inspect(Inspect::Verify)));
     state.browser = crate::browser::Browser::limited();
     assert!(state.can_run(Action::Inspect(Inspect::Verify)));
     state.select_image(String::new());
@@ -248,4 +252,26 @@ fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_see
     wait(&mut s);
     assert_eq!(s.status, Status::Failed);
     assert!(s.packing.is_none());
+}
+
+#[test]
+fn stale_instances_cannot_overwrite_the_queue_or_replay_a_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut first = State::new(Some("sample.dwarfs".into()));
+    let mut stale = State::new(Some("other.dwarfs".into()));
+    first.load_queue(path.clone()).unwrap();
+    stale.load_queue(path.clone()).unwrap();
+    first.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+    assert!(stale.enqueue(Action::Inspect(Inspect::Verify)).is_err());
+    stale.load_queue(path.clone()).unwrap();
+    assert!(stale.queued().eq(first.queued()));
+    first.next();
+    assert!(first.busy());
+    stale.next();
+    assert!(!stale.busy());
+    assert_eq!(stale.status, Status::Failed);
+    assert_eq!(stale.queued().count(), 1);
+    stale.load_queue(path).unwrap();
+    assert_eq!(stale.queued().count(), 0);
 }

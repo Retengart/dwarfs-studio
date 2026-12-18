@@ -161,6 +161,11 @@ pub struct PackRun {
     started: std::time::Instant,
 }
 
+struct QueueFile {
+    path: std::path::PathBuf,
+    snapshot: Option<Vec<u8>>,
+}
+
 pub struct State {
     pub packing: Option<PackRun>,
     images: Vec<images::Image>,
@@ -168,7 +173,7 @@ pub struct State {
     pub browser: crate::browser::Browser,
     tree: Option<Receiver<crate::browser::Browser>>,
     pub options: crate::advanced::Options,
-    queue_path: Result<Option<std::path::PathBuf>, String>,
+    queue_file: Result<Option<QueueFile>, String>,
     queue: std::collections::VecDeque<Pending>,
     draining: bool,
     queue_log: String,
@@ -216,7 +221,7 @@ impl State {
             output: String::new(),
             job: None,
             options: Default::default(),
-            queue_path: Ok(None),
+            queue_file: Ok(None),
             queue: Default::default(),
             draining: false,
             queue_log: String::new(),
@@ -240,8 +245,7 @@ impl State {
 
     pub fn can_run(&self, action: Action) -> bool {
         match action {
-            Action::Inspect(_) => self.browser.is_loaded(),
-            Action::Extract | Action::Mount => self.has_image(),
+            Action::Inspect(_) | Action::Extract | Action::Mount => self.has_image(),
             Action::Unmount => !self.field(Field::Mountpoint).trim().is_empty(),
             _ => true,
         }
@@ -330,25 +334,33 @@ impl State {
             .and_then(|path| self.load_queue(path))
         {
             let message = format!("{}: {error}", self.language.text(Key::Queue));
-            self.queue_path = Err(message.clone());
+            self.queue_file = Err(message.clone());
             self.fail(message);
         }
     }
     fn load_queue(&mut self, path: std::path::PathBuf) -> Result<(), String> {
-        let mut jobs: std::collections::VecDeque<Pending> =
-            crate::library::read(&path).map_err(|e| e.to_string())?;
+        let snapshot = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
+        let mut jobs: std::collections::VecDeque<Pending> = match snapshot.as_deref() {
+            Some(data) => serde_json::from_slice(data).map_err(|e| e.to_string())?,
+            None => Default::default(),
+        };
         for job in &mut jobs {
             job.validate(self.language)?;
             #[cfg(feature = "bundled")]
             job.tools.share_directory(&self.tools);
         }
         self.queue = jobs;
-        self.queue_path = Ok(Some(path));
+        self.queue_file = Ok(Some(QueueFile { path, snapshot }));
         Ok(())
     }
-    fn save_queue(&self) -> Result<(), String> {
-        if let Some(path) = self.queue_path.as_ref().map_err(Clone::clone)? {
-            crate::library::write(path, &self.queue).map_err(|e| e.to_string())?;
+    fn save_queue(&mut self) -> Result<(), String> {
+        if let Some(file) = self.queue_file.as_mut().map_err(|e| e.clone())? {
+            let _lock = crate::library::lock_directory(&file.path).map_err(|e| e.to_string())?;
+            if crate::library::read_bytes(&file.path).map_err(|e| e.to_string())? != file.snapshot {
+                return Err(self.language.text(Key::QueueChanged).into());
+            }
+            file.snapshot =
+                Some(crate::library::write(&file.path, &self.queue).map_err(|e| e.to_string())?);
         }
         Ok(())
     }
@@ -370,8 +382,8 @@ impl State {
     pub fn queued(&self) -> impl Iterator<Item = &str> {
         self.queue.iter().map(|p| p.title.as_str())
     }
-    pub fn dequeue(&mut self, i: usize) {
-        self.take_pending(i);
+    pub fn dequeue(&mut self, i: usize) -> bool {
+        self.take_pending(i).is_some()
     }
     fn take_pending(&mut self, i: usize) -> Option<Pending> {
         let job = self.queue.remove(i)?;
@@ -390,18 +402,50 @@ impl State {
             self.queue_log.clear();
         }
         self.draining = false;
-        if let Some(pending) = self.take_pending(0) {
-            self.draining = true;
-            self.launch_with(pending.operation, pending.tools);
+        let Some(front) = self.queue.front() else {
+            return;
+        };
+        // Spawn before consuming the job. The worker cannot run until the
+        // removal has been committed under the shared configuration lock.
+        let (send, receive) = mpsc::sync_channel::<Pending>(1);
+        self.start(
+            front.operation.active_key(),
+            front.operation.cancellable(),
+            move |stop, update| {
+                let pending = receive.recv().map_err(|e| e.to_string())?;
+                pending.operation.run(&pending.tools, stop, update)
+            },
+        );
+        if !self.busy() {
+            return;
+        }
+        let Some(pending) = self.take_pending(0) else {
+            drop(send);
+            self.job = None;
+            return;
+        };
+        self.draining = true;
+        self.packing = self.prepare_operation(&pending.operation);
+        if let Err(error) = send.send(pending) {
+            self.queue.push_front(error.0);
+            self.draining = false;
+            self.job = None;
+            self.used_image = None;
+            let error = self
+                .save_queue()
+                .err()
+                .unwrap_or_else(|| self.language.text(Key::Disconnected).into());
+            self.fail(error);
         }
     }
+
     fn clear_image_details(&mut self) {
         if self.details.take().is_some() {
             self.output.clear();
         }
     }
     pub fn select_image(&mut self, path: String) {
-        if self.field(Field::Image) != path {
+        if !self.busy() && self.field(Field::Image) != path {
             self.clear_image_details();
             self.browser = Default::default();
             *self.field_mut(Field::Image) = path;
@@ -442,6 +486,9 @@ impl State {
         }
     }
     pub fn check_space(&mut self) {
+        if self.busy() {
+            return;
+        }
         let extract = self.page == Page::Extract;
         let path = std::path::PathBuf::from(self.field(if extract {
             Field::Destination
@@ -504,21 +551,17 @@ impl State {
             })
         });
     }
-    fn launch(&mut self, operation: Operation) {
-        let tools = self.for_operation(&operation);
-        self.launch_with(operation, tools);
-    }
-    fn launch_with(&mut self, operation: Operation, tools: operations::Tools) {
-        if let Operation::Mount { mountpoint, .. } = &operation {
+    fn prepare_operation(&mut self, operation: &Operation) -> Option<PackRun> {
+        if let Operation::Mount { mountpoint, .. } = operation {
             *self.field_mut(Field::Mountpoint) = mountpoint.display().to_string();
         }
-        self.used_image = match &operation {
+        self.used_image = match operation {
             Operation::Inspect { image, .. }
             | Operation::Extract { image, .. }
             | Operation::Mount { image, .. } => Some(image.display().to_string()),
             _ => None,
         };
-        let packing = match &operation {
+        match operation {
             Operation::Pack { output, .. } => Some(PackRun {
                 destination: output.display().to_string(),
                 metrics: Default::default(),
@@ -526,7 +569,12 @@ impl State {
                 started: std::time::Instant::now(),
             }),
             _ => None,
-        };
+        }
+    }
+
+    fn launch(&mut self, operation: Operation) {
+        let tools = self.for_operation(&operation);
+        let packing = self.prepare_operation(&operation);
         self.start(
             operation.active_key(),
             operation.cancellable(),

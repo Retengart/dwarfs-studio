@@ -54,10 +54,11 @@ impl Gui {
                         }),
                 )
         };
-        let blocks = if m.total_blocks > 0 {
-            format!("{} / {}", m.blocks, m.total_blocks)
-        } else {
-            m.blocks.to_string()
+        let blocks = match (m.blocks, m.total_blocks) {
+            (Some(done), Some(total)) => format!("{done} / {total}"),
+            (Some(done), None) => done.to_string(),
+            (None, Some(total)) => format!("— / {total}"),
+            (None, None) => String::new(),
         };
         let gap = px(if compact { 6. } else { 16. });
         let mut body = v_flex()

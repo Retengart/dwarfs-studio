@@ -84,7 +84,7 @@ impl Label for Action {
             Self::Inspect(Inspect::Summary) => Key::ActionInfo,
             Self::Inspect(Inspect::List) => Key::ActionList,
             Self::Inspect(Inspect::Json) => return "JSON",
-            Self::Inspect(Inspect::Sha256) => Key::AdvChecksum,
+            Self::Inspect(Inspect::Sha256) => Key::Checksums,
             Self::Inspect(Inspect::Raw) => Key::RawMetadata,
             Self::Inspect(Inspect::Verify) => Key::ActionVerify,
             Self::Extract => Key::ActionExtract,

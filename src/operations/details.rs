@@ -84,7 +84,7 @@ impl DetailSection {
     pub(crate) fn load(self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Report> {
         let mut cmd = super::sandbox(tools, super::DWARFSCK, image, None)?;
         cmd.env("TZ", "UTC");
-        super::inspect_input(&mut cmd, tools)?;
+        super::inspect_input(&mut cmd, tools, Path::new("/input.dwarfs"))?;
         self.args(&mut cmd);
         let bytes = super::bounded_report(cmd, stop)?
             .ok_or_else(|| message(Key::DetailLimit).to_owned())?;

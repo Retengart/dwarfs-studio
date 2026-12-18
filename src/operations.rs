@@ -177,9 +177,8 @@ impl Operation {
                     (source.as_path(), image.as_path())
                 };
                 pack_args(&mut cmd, tools, input, target, level)?;
-                tools.options.input_files(&mut cmd, Some(input))?;
-                let log = process::checked_pack(cmd, stop, &image, on_update)?;
-                publish(&image, &output, stop)?;
+                tools.options.input_files(&mut cmd, Some((input, stop)))?;
+                let log = process::checked_pack(cmd, stop, &image, &output, on_update)?;
                 let log = format!("{}\n\n{log}", with_path(PathKey::Saved, &output));
                 published_image = Some(output);
                 log
@@ -189,7 +188,7 @@ impl Operation {
                     return DetailSection::Overview.load(tools, &image, stop);
                 }
                 let cmd = inspect_command(tools, &image, mode)?;
-                if matches!(mode, Inspect::List) {
+                if matches!(mode, Inspect::List | Inspect::Raw) {
                     return list_preview(cmd, stop);
                 }
                 let log = checked(cmd, stop, false, on_update)?;
@@ -221,7 +220,18 @@ impl Operation {
                     stage.path()
                 };
                 let mut cmd = sandbox(tools, DWARFSEXTRACT, &image, Some(writable))?;
-                extract_args(&mut cmd, tools, &pattern)?;
+                let target = if tools.options.archive.is_empty() {
+                    "/output"
+                } else {
+                    "/output/data"
+                };
+                extract_args(
+                    &mut cmd,
+                    tools,
+                    &pattern,
+                    Path::new("/input.dwarfs"),
+                    Path::new(target),
+                )?;
                 let log = checked(cmd, stop, true, on_update)?;
                 let metadata = data.symlink_metadata().map_err(|e| e.to_string())?;
                 if !(if tools.options.archive.is_empty() {
@@ -397,15 +407,15 @@ fn sandbox_command(
 
 fn inspect_command(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command> {
     let mut cmd = sandbox_command(tools, DWARFSCK, image, None, mode == Inspect::Raw)?;
-    inspect_args(&mut cmd, tools, mode)?;
+    inspect_args(&mut cmd, tools, mode, Path::new("/input.dwarfs"))?;
     Ok(cmd)
 }
-fn inspect_input(cmd: &mut Command, tools: &Tools) -> Result<()> {
-    cmd.args(["--input", "/input.dwarfs"]);
+fn inspect_input(cmd: &mut Command, tools: &Tools, image: &Path) -> Result<()> {
+    cmd.arg("--input").arg(image);
     tools.options.inspect(cmd)
 }
-fn inspect_args(cmd: &mut Command, tools: &Tools, mode: Inspect) -> Result<()> {
-    inspect_input(cmd, tools)?;
+fn inspect_args(cmd: &mut Command, tools: &Tools, mode: Inspect, image: &Path) -> Result<()> {
+    inspect_input(cmd, tools, image)?;
     match mode {
         Inspect::Raw => {
             cmd.args(["--export-metadata", "/proc/self/fd/1", "--quiet"]);
@@ -538,12 +548,16 @@ fn pack_args(
     tools.options.pack(cmd)
 }
 
-fn extract_args(cmd: &mut Command, tools: &Tools, pattern: &str) -> Result<()> {
-    cmd.args(["--input", "/input.dwarfs", "--output"]);
+fn extract_args(
+    cmd: &mut Command,
+    tools: &Tools,
+    pattern: &str,
+    image: &Path,
+    output: &Path,
+) -> Result<()> {
+    cmd.arg("--input").arg(image).arg("--output").arg(output);
     if tools.options.archive.is_empty() {
-        cmd.args(["/output", "--stdout-progress"]);
-    } else {
-        cmd.arg("/output/data");
+        cmd.arg("--stdout-progress");
     }
     cmd.args(["--skip-devices", "--skip-specials"]);
     tools.options.extract(cmd)?;
@@ -571,14 +585,18 @@ impl Operation {
                 tools.options.input_files(&mut cmd, None)?;
                 cmd
             }
-            Self::Inspect { mode, .. } => {
+            Self::Inspect { mode, image } => {
                 let mut cmd = Command::new("dwarfsck");
-                inspect_args(&mut cmd, tools, *mode)?;
+                inspect_args(&mut cmd, tools, *mode, image)?;
                 cmd
             }
-            Self::Extract { pattern, .. } => {
+            Self::Extract {
+                pattern,
+                image,
+                output,
+            } => {
                 let mut cmd = Command::new("dwarfsextract");
-                extract_args(&mut cmd, tools, pattern)?;
+                extract_args(&mut cmd, tools, pattern, image, output)?;
                 cmd
             }
             Self::Mount { image, mountpoint } => {

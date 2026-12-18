@@ -148,7 +148,7 @@ fn newly_materialized_tool_can_start_after_a_transient_writer_closes() -> std::i
 #[test]
 fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
     let capture = concat!(
-        "\r--------\nwriting: name with 99%\x1b[K\n",
+        "\r\x1b[A\x1b[2K\x1b[A\x1b[2K--------\nwriting: name with 99%\x1b[K\n",
         "2 dirs, 0/0 soft/hard links, 3/5 files, 0 other\x1b[K\n",
         "original size: 12 MiB, hashed: 0 B (0 files, 0 B/s)\x1b[K\n",
         "scanned: 8 MiB (2 files, 201 MiB/s)\x1b[K\n",
@@ -166,7 +166,10 @@ fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
     assert_eq!(log, b"I diagnostic\n");
     assert_eq!(progress.percent, Some(64));
     let m = progress.metrics;
-    assert_eq!((m.files, m.blocks, m.total_blocks), (Some(3), 4, 8));
+    assert_eq!(
+        (m.files, m.blocks, m.total_blocks),
+        (Some(3), Some(4), Some(8))
+    );
     assert_eq!(m.written, "3 MiB");
     assert_eq!(m.original, "12 MiB");
     assert_eq!(m.scanned, "8 MiB");
@@ -179,8 +182,10 @@ fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
 
 #[test]
 fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()> {
-    let sample = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    fs::write(sample.path(), b"123").map_err(|e| e.to_string())?;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let sample = dir.path().join("stage");
+    let dest = dir.path().join("published");
+    fs::write(&sample, b"123").map_err(|e| e.to_string())?;
     let mut cmd = tool("/usr/bin/printf");
     cmd.args([
         "%s",
@@ -191,17 +196,104 @@ fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()
         ),
     ]);
     let mut last = None;
-    let log = process::checked_pack(cmd, &AtomicBool::new(false), sample.path(), &mut |u| {
+    let log = process::checked_pack(cmd, &AtomicBool::new(false), &sample, &dest, &mut |u| {
+        if u.pack.as_ref().and_then(|m| m.image_bytes).is_some() {
+            assert!(dest.is_file());
+        }
         last = Some(u)
     })?;
     assert!(log.is_empty());
     let last = last.unwrap();
     assert_eq!(last.percent, Some(100));
     let metrics = last.pack.unwrap();
-    assert_eq!((metrics.blocks, metrics.total_blocks), (4, 4));
+    assert_eq!((metrics.blocks, metrics.total_blocks), (Some(4), Some(4)));
     assert_eq!(metrics.original, "16 MiB");
     assert_eq!(metrics.duplicate_files, None);
     assert!(metrics.segment_saved.is_empty());
     assert_eq!(metrics.image_bytes, Some(3));
+    Ok(())
+}
+
+#[test]
+fn failed_publication_does_not_report_published_size() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("staged");
+    let dest = dir.path().join("existing");
+    fs::write(&image, b"new")?;
+    fs::write(&dest, b"old")?;
+    let result = process::checked_pack(
+        tool("/usr/bin/true"),
+        &AtomicBool::new(false),
+        &image,
+        &dest,
+        &mut |update| {
+            assert!(update.pack.unwrap().image_bytes.is_none());
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(dest)?, b"old");
+    Ok(())
+}
+
+#[test]
+fn unknown_block_counts_are_distinct_from_zero() {
+    let mut progress = pack_progress::PackProgress::default();
+    assert_eq!(
+        (progress.metrics.blocks, progress.metrics.total_blocks),
+        (None, None)
+    );
+    progress.consume(b"--------\nfilesystem: 0 B in 0 blocks (0 chunks)\ncompressed filesystem: 0 blocks/0 B written, using 1 MiB of RAM\n",&mut Vec::new());
+    assert_eq!(
+        (progress.metrics.blocks, progress.metrics.total_blocks),
+        (Some(0), Some(0))
+    );
+}
+
+#[test]
+fn preview_shows_user_paths_not_private_sandbox_paths() -> Result<()> {
+    let mut tools = Tools::default();
+    let image = PathBuf::from("chosen image.dwarfs");
+    let inspect = Operation::Inspect {
+        image: image.clone(),
+        mode: Inspect::Verify,
+    }
+    .preview(&tools)?;
+    assert!(inspect.contains("chosen image.dwarfs"));
+    for format in ["", "pax"] {
+        tools.options.archive = format.into();
+        let extract = Operation::Extract {
+            image: image.clone(),
+            output: "chosen output".into(),
+            pattern: String::new(),
+        }
+        .preview(&tools)?;
+        assert!(extract.contains("chosen image.dwarfs") && extract.contains("chosen output"));
+        assert!(!extract.contains("/input.dwarfs") && !extract.contains("/output"));
+    }
+    Ok(())
+}
+
+#[test]
+fn list_validation_cancels_before_resolving_entries_and_rejects_filters() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let list = dir.path().join("input-list");
+    fs::write(&list, b"../invalid\n")?;
+    let mut tools = Tools::default();
+    tools.options.input_list = list.display().to_string();
+    let mut cmd = Command::new("mkdwarfs");
+    assert_eq!(
+        tools
+            .options
+            .input_files(&mut cmd, Some((dir.path(), &AtomicBool::new(true))))
+            .unwrap_err(),
+        message(Key::Cancelled)
+    );
+    tools.options.filters = "- skip".into();
+    assert_eq!(
+        tools.options.pack(&mut cmd).unwrap_err(),
+        message(Key::AdvListFilter)
+    );
+    tools.options.recompress = true;
+    assert!(tools.options.pack(&mut cmd).is_ok());
     Ok(())
 }

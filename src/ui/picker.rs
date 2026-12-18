@@ -4,9 +4,17 @@ use gpui_kit::PathPromptOptions;
 
 #[derive(Clone)]
 pub(super) enum Target {
+    OpenImage,
     Field(Field),
     Report(Export),
     Setting(fn(&mut crate::advanced::Options) -> &mut String),
+}
+
+fn chosen(paths: Option<Vec<PathBuf>>) -> Option<Option<PathBuf>> {
+    match paths {
+        None => Some(None), // Explicit cancellation.
+        Some(mut paths) => paths.pop().map(Some),
+    }
 }
 
 fn local(path: PathBuf, l: Language) -> Result<String, String> {
@@ -25,6 +33,7 @@ impl Gui {
         }
         let l = self.state.language;
         let field = match &target {
+            Target::OpenImage => Some(Field::Image),
             Target::Field(f) => Some(*f),
             Target::Report(_) | Target::Setting(_) => None,
         };
@@ -33,6 +42,7 @@ impl Gui {
             Target::Report(Export::Json) => "metadata.json",
             Target::Report(Export::Raw) => "raw-metadata.json",
             Target::Report(Export::Sha256) => "checksums.txt",
+            Target::OpenImage => self.state.field(Field::Image),
             Target::Field(f) => self.state.field(*f),
             Target::Setting(_) => "",
         };
@@ -62,12 +72,7 @@ impl Gui {
                 multiple: false,
                 prompt: Some(l.text(Key::Browse).into()),
             });
-            cx.spawn(async move |_, _| {
-                rx.await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|paths| paths.and_then(|mut v| v.pop()))
-            })
+            cx.spawn(async move |_, _| rx.await.ok().and_then(Result::ok).and_then(chosen))
         };
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.await;
@@ -85,13 +90,8 @@ impl Gui {
                     }
                     Ok(Some(path)) => match target {
                         Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),
-                        Target::Field(Field::Image) if gui.state.page == Page::Inspect => {
-                            gui.open_image(path, window, cx)
-                        }
-                        Target::Field(Field::Image) => {
-                            gui.state.open_image(path);
-                            gui.sync_image(window, cx);
-                        }
+                        Target::OpenImage => gui.open_image(path, window, cx),
+                        Target::Field(Field::Image) => gui.commit_image(path, window, cx),
                         Target::Setting(value) => {
                             *value(&mut gui.state.options) = path;
                             gui.sync_settings(window, cx);
@@ -112,6 +112,15 @@ impl Gui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_success_is_not_a_cancelled_picker() {
+        assert_eq!(chosen(None), Some(None));
+        assert_eq!(chosen(Some(Vec::new())), None);
+        assert_eq!(
+            chosen(Some(vec!["/tmp/image".into()])),
+            Some(Some("/tmp/image".into()))
+        );
+    }
     #[test]
     fn only_absolute_utf8_paths_reach_the_form() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};

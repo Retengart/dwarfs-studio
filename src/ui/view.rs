@@ -29,7 +29,19 @@ impl Gui {
             .disabled(disabled);
         v_flex()
             .gap_1()
-            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                    .when(f == Field::Image && self.image_draft(cx), |r| {
+                        r.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(l.text(Key::ImageDraft)),
+                        )
+                    }),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -147,7 +159,6 @@ impl Gui {
     ) -> impl IntoElement + 'static {
         let l = self.state.language;
         let label = match a {
-            Action::Inspect(Inspect::Sha256) => l.text(Key::Checksums).to_owned(),
             Action::Extract if self.state.browser.selected_count() > 0 => {
                 l.text(Key::TreeExtract).to_owned()
             }
@@ -165,7 +176,12 @@ impl Gui {
             .when(a == Action::Inspect(Inspect::Sha256), |b| {
                 b.tooltip(self.state.options.checksum.to_uppercase())
             })
-            .disabled(self.locked() || !self.state.can_run(a))
+            .disabled(
+                self.locked()
+                    || !self.state.can_run(a)
+                    || (matches!(a, Action::Inspect(_) | Action::Mount | Action::Extract)
+                        && self.image_draft(cx)),
+            )
             .on_click(cx.listener(move |g, _, w, cx| g.start(w, cx, |s| s.run(a))))
     }
 
@@ -209,9 +225,7 @@ impl Gui {
                     Button::new("space")
                         .ghost()
                         .label(l.text(Key::SpaceCheck))
-                        .disabled(
-                            self.locked() || (page == Page::Extract && !self.state.has_image()),
-                        )
+                        .disabled(self.locked() || (page == Page::Extract && !self.image_ready(cx)))
                         .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::check_space))),
                 );
                 if page == Page::Extract {
@@ -219,7 +233,7 @@ impl Gui {
                         Button::new("load-files")
                             .outline()
                             .label(l.text(Key::TreeLoad))
-                            .disabled(self.locked() || !self.state.has_image())
+                            .disabled(self.locked() || !self.image_ready(cx))
                             .on_click(cx.listener(|g, _, w, cx| g.show_tree(w, cx))),
                     );
                 }
@@ -432,7 +446,7 @@ impl Gui {
                     Button::new("export")
                         .outline()
                         .label(l.text(Key::Report))
-                        .disabled(self.locked() || !loaded)
+                        .disabled(self.locked() || !self.image_ready(cx))
                         .on_click(cx.listener(|g, _, _, cx| g.toggle(Panel::Export, cx))),
                 )
                 .child(div().flex_1())
@@ -445,7 +459,7 @@ impl Gui {
                         } else {
                             Key::ActionExtract
                         }))
-                        .disabled(self.locked() || !loaded)
+                        .disabled(self.locked() || !self.image_ready(cx))
                         .on_click(cx.listener(|g, _, _, cx| g.go(Page::Extract, cx))),
                 );
         }

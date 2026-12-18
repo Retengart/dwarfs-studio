@@ -13,6 +13,21 @@ pub(super) struct Image {
 }
 
 impl State {
+    /// Returns true if the displayed filesystem changed, including an invalid edit.
+    pub fn set_image_offset(&mut self, offset: String) -> bool {
+        if self.busy() {
+            return false;
+        }
+        let previous = self.options.offset();
+        self.options.offset = offset;
+        if previous == self.options.offset() {
+            return false;
+        }
+        self.clear_image_details();
+        self.browser = Browser::default();
+        true
+    }
+
     pub fn images(&self) -> impl Iterator<Item = (&str, bool)> {
         self.images.iter().enumerate().map(|(i, image)| {
             if i == self.active {
@@ -114,4 +129,33 @@ fn switching_preserves_search_selection_and_extraction_target() {
     assert_eq!(s.field(Field::Image), "/b/test");
     s.close_image(0);
     assert_eq!(s.field(Field::Image), "");
+}
+
+#[test]
+fn changing_effective_offset_discards_old_selections_and_preview() {
+    let mut s = State::new(Some("/a/test".into()));
+    assert!(s.set_image_offset("42".into()));
+    s.browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"shared","type":"file","size":12}]}}"#,
+    )
+    .unwrap();
+    s.browser.update(crate::browser::Action::Select(0));
+    assert!(!s.set_image_offset(" 042 ".into()));
+    assert_eq!(s.browser.selected_count(), 1);
+    assert!(s.file_preview(0).is_some());
+    assert!(s.set_image_offset("43".into()));
+    assert!(!s.browser.is_loaded());
+    assert!(s.browser.patterns().is_empty());
+    assert!(s.file_preview(0).is_none());
+}
+
+#[test]
+fn pending_listing_cannot_switch_to_another_image_or_offset() {
+    let mut s = State::new(Some("/a/test".into()));
+    s.load_tree();
+    assert!(s.busy());
+    s.select_image("/b/other".into());
+    assert_eq!(s.field(Field::Image), "/a/test");
+    assert!(!s.set_image_offset("42".into()));
+    assert!(s.options.offset.is_empty());
 }

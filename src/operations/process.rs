@@ -56,16 +56,27 @@ pub(super) fn checked_pack(
     cmd: Command,
     stop: &AtomicBool,
     image: &Path,
+    output: &Path,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
-    run_checked(cmd, stop, true, Some(image), on_update)
+    let mut pack = PackProgress::default();
+    let log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
+    let size = image.metadata().ok().map(|m| m.len());
+    super::publish(image, output, stop)?;
+    pack.metrics.image_bytes = size;
+    on_update(Update {
+        output: log.clone(),
+        percent: pack.percent,
+        pack: Some(pack.metrics),
+    });
+    Ok(log)
 }
 
 fn run_checked(
     cmd: Command,
     stop: &AtomicBool,
     has_percent: bool,
-    image: Option<&Path>,
+    pack: Option<&mut PackProgress>,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
     let program = Path::new(cmd.get_program())
@@ -73,7 +84,7 @@ fn run_checked(
         .and_then(OsStr::to_str)
         .unwrap_or("DwarFS")
         .to_owned();
-    let (status, bytes, truncated) = read_command(cmd, stop, has_percent, image, on_update)?;
+    let (status, bytes, truncated) = read_command(cmd, stop, has_percent, pack, on_update)?;
     let log = log_preview(&bytes, truncated, has_percent);
     if status.success() {
         Ok(log)
@@ -153,7 +164,7 @@ pub(super) fn read_command(
     mut cmd: Command,
     stop: &AtomicBool,
     recent: bool,
-    image: Option<&Path>,
+    mut pack: Option<&mut PackProgress>,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<(ExitStatus, Vec<u8>, bool)> {
     if stop.load(Ordering::Relaxed) {
@@ -169,7 +180,6 @@ pub(super) fn read_command(
     let mut bytes = Vec::new();
     let mut truncated = false;
     let mut changed = false;
-    let mut pack = image.map(|_| PackProgress::default());
     let mut diagnostics = Vec::new();
     let mut next_update = Instant::now();
     let mut buffer = [0; 8192];
@@ -203,14 +213,13 @@ pub(super) fn read_command(
         }
         let now = Instant::now();
         if finished.is_some()
-            && let (Some(progress), Some(image)) = (&mut pack, image)
+            && let Some(progress) = &mut pack
         {
             diagnostics.clear();
             progress.consume(b"\n", &mut diagnostics);
             append(&mut bytes, &diagnostics, true, &mut truncated);
-            progress.metrics.image_bytes = image.metadata().ok().map(|m| m.len());
         }
-        if (changed && now >= next_update) || (finished.is_some() && pack.is_some()) {
+        if changed && now >= next_update && finished.is_none() {
             let output = log_preview(&bytes, truncated, recent);
             let percent = if let Some(progress) = &pack {
                 progress.percent

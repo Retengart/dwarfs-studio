@@ -108,6 +108,16 @@ fn report_is_complete_even_when_preview_is_bounded()
     .run(&tools, &stop, &mut |_| {})?;
     assert!(preview.output.contains("document-"));
     assert!(preview.partial);
+    let raw = Operation::Inspect {
+        image: image.clone(),
+        mode: Inspect::Raw,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    assert!(raw.partial);
+    let metadata = root.path().join("raw.json");
+    export(&tools, &image, Export::Raw, &metadata, &stop)?;
+    assert!(metadata.metadata()?.len() > LIMIT as u64);
+    serde_json::from_slice::<serde_json::Value>(&fs::read(metadata)?)?;
     let listing = root.path().join("all-files.txt");
     export(&tools, &image, Export::Files, &listing, &stop)?;
     assert_eq!(fs::read_to_string(listing)?.lines().count(), 400);
@@ -349,5 +359,33 @@ fn raw_export_and_archive_formats_produce_real_files()
             _ => assert_eq!(&bytes[257..262], b"ustar"),
         }
     }
+    Ok(())
+}
+
+#[test]
+fn preview_reads_the_logical_bytes_of_a_sparse_image_file()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input");
+    fs::create_dir(&source)?;
+    let file = source.join("sample.png");
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]));
+    pixels.save(&file)?;
+    let size = 100_001;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)?
+        .set_len(size)?;
+    let image = dir.path().join("img");
+    let tools = Tools::default();
+    let stop = AtomicBool::new(false);
+    Operation::Pack {
+        source,
+        output: image.clone(),
+        level: 0,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    let preview = read_file(&tools, &image, "sample.png", ":sample.png", size, &stop)?;
+    assert!(matches!(preview,FilePreview::Image(decoded) if decoded==pixels));
     Ok(())
 }

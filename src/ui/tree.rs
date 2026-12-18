@@ -318,6 +318,10 @@ impl Gui {
                     .child(row.mode.unwrap_or("—").to_owned()),
             );
         let owner = cx.weak_entity();
+        // Indices are stable only within the listing that opened this menu.
+        let revision = self.tree_revision;
+        let current =
+            move |gui: &Gui| gui.tree_revision == revision && gui.in_tree() && !gui.locked();
         let l = self.state.language;
         let busy = self.locked();
         let preview = self
@@ -344,8 +348,11 @@ impl Gui {
                         PopupMenuItem::new(l.text(key))
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
-                                let _ =
-                                    owner.update(cx, |gui, cx| gui.view_file(index, preview, cx));
+                                let _ = owner.update(cx, |gui, cx| {
+                                    if current(gui) {
+                                        gui.view_file(index, preview, cx)
+                                    }
+                                });
                             })
                     };
                     let copy = owner.clone();
@@ -355,7 +362,9 @@ impl Gui {
                         .item(PopupMenuItem::new(l.text(Key::FileCopyPath)).on_click(
                             move |_, _, cx| {
                                 let _ = copy.update(cx, |gui, cx| {
-                                    if let Some(entry) = gui.state.browser.properties(index) {
+                                    if current(gui)
+                                        && let Some(entry) = gui.state.browser.properties(index)
+                                    {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             entry.path.to_owned(),
                                         ));
@@ -369,7 +378,9 @@ impl Gui {
                                     .disabled(busy)
                                     .on_click(move |_, _, cx| {
                                         let _ = select.update(cx, |gui, cx| {
-                                            gui.tree_action(Action::Select(index), cx)
+                                            if current(gui) {
+                                                gui.tree_action(Action::Select(index), cx)
+                                            }
                                         });
                                     }),
                             )

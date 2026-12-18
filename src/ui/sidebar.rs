@@ -47,8 +47,9 @@ pub(super) fn language_select(
     let listener = cx.subscribe_in(&state, window, |gui, _, event, window, cx| {
         if let SelectEvent::Confirm(Some(language)) = event {
             gui.state.language = *language;
-            gui.library.locale = Some(language.code().to_owned());
-            gui.save_library(window, cx);
+            gui.save_library(window, cx, |lib| {
+                lib.locale = Some(language.code().to_owned())
+            });
         }
     });
     (state, listener)
@@ -212,16 +213,16 @@ impl Gui {
                                 IconName::Moon
                             })
                             .on_click(cx.listener(|gui, _, window, cx| {
-                                gui.library.light = cx.theme().is_dark();
+                                let light = cx.theme().is_dark();
                                 apply_theme(
-                                    if gui.library.light {
+                                    if light {
                                         ThemeMode::Light
                                     } else {
                                         ThemeMode::Dark
                                     },
                                     cx,
                                 );
-                                gui.save_library(window, cx);
+                                gui.save_library(window, cx, |lib| lib.light = light);
                             })),
                     ),
             );
@@ -333,8 +334,7 @@ impl Gui {
                     .tooltip(format!("{}  Ctrl+O", l.text(Key::OpenImage)))
                     .disabled(self.locked())
                     .on_click(cx.listener(|g, _, w, cx| {
-                        g.go(Page::Inspect, cx);
-                        g.pick(picker::Target::Field(Field::Image), w, cx);
+                        g.pick(picker::Target::OpenImage, w, cx);
                     })),
             ),
         )

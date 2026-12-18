@@ -279,3 +279,7 @@ pack-duplicates = Duplicate files
 pack-dedup-saved = Saved by deduplication
 pack-segment-saved = Saved by segmentation
 pack-scanned = Scanned
+config-regular = Expected a regular configuration file
+queue-changed = The queue changed in another window. Restart Studio to reload it.
+adv-list-filter = An input list and filters cannot be used together.
+image-draft = Press Enter to open this path
