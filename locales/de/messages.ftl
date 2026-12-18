@@ -285,3 +285,4 @@ adv-list-filter = Dateiliste und Filter können nicht gleichzeitig verwendet wer
 image-draft = Pfad mit Enter öffnen
 aux-unsafe = Nur reguläre Header- und Listendateien im Besitz von Ihnen oder root ohne symbolische Links oder Schreibrechte für Gruppe oder andere verwenden.
 aux-limit = Header und Eingabeliste sind jeweils auf 64 MiB begrenzt. Die Liste darf bis zu 1.000.000 Pfade enthalten.
+private-mode = Dieses Dateisystem kann den Zugriff nicht auf den Eigentümer beschränken. Wählen Sie ein anderes Ziel.

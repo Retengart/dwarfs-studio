@@ -122,13 +122,12 @@ pub(crate) fn export(
     let output = destination(path)?;
     let stage = staging(&output)?;
     let file = stage.path().join("report");
-    let mode = match kind {
-        Export::Files => Inspect::List,
-        Export::Raw => Inspect::Raw,
-        Export::Json => Inspect::Json,
-        Export::Sha256 => Inspect::Sha256,
+    let cmd = match kind {
+        Export::Files => inspect_command(tools, image, Inspect::List)?,
+        Export::Raw => inspect_command(tools, image, Inspect::Raw)?,
+        Export::Json => DetailSection::Json.command(tools, image)?,
+        Export::Sha256 => inspect_command(tools, image, Inspect::Sha256)?,
     };
-    let cmd = inspect_command(tools, image, mode)?;
     let mut report = super::paths::private_file(&file)?;
     write_report(cmd, stop, &mut report)?;
     report

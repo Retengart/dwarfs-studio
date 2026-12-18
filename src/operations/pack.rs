@@ -151,7 +151,7 @@ fn list_snapshot(source: std::fs::File, root: &Path, stop: &AtomicBool) -> Resul
             break;
         }
         entries += 1;
-        total += n as u64 + u64::from(!record.ends_with('\n'));
+        total += n as u64;
         if entries > MAX_ENTRIES || total > MAX_AUX_BYTES {
             return Err(message(Key::AuxLimit).into());
         }
@@ -172,7 +172,12 @@ fn list_snapshot(source: std::fs::File, root: &Path, stop: &AtomicBool) -> Resul
         {
             return Err(message(Key::AdvListError).into());
         }
-        writeln!(snapshot, "{line}").map_err(|e| e.to_string())?;
+        snapshot
+            .write_all(line.as_bytes())
+            .map_err(|e| e.to_string())?;
+        if record.ends_with('\n') {
+            snapshot.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
     }
     snapshot.rewind().map_err(|e| e.to_string())?;
     Ok(snapshot)
@@ -260,6 +265,20 @@ mod tests {
         assert_eq!(bytes, b"first\n");
         let copy = header_snapshot(header, dir.path(), &stop)?;
         assert_eq!(fs::read(copy).map_err(|e| e.to_string())?, b"first\n");
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_preserves_final_record_without_charging_an_extra_newline() -> Result<()> {
+        use std::io::Read;
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = dir.path().join("list");
+        fs::write(&path, b"first\r\nlast").map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        list_snapshot(auxiliary(&path)?, dir.path(), &AtomicBool::new(false))?
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(bytes, b"first\nlast");
         Ok(())
     }
 

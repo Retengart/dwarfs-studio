@@ -286,3 +286,4 @@ adv-list-filter = An input list and filters cannot be used together.
 image-draft = Press Enter to open this path
 aux-unsafe = Choose a regular header or list file owned by you or root without symlinks or group/other write access.
 aux-limit = Each header and input list is limited to 64 MiB. A list can contain up to 1,000,000 paths.
+private-mode = This filesystem cannot enforce owner-only permissions. Choose another destination.

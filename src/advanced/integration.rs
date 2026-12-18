@@ -100,7 +100,8 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     fs::write(&list, b"../header\n")?;
     assert!(pack().run(&tools, &stop, &mut |_| {}).is_err());
     assert!(!image.exists());
-    fs::write(&list, b"keep a\n")?;
+    // Preserve an EOF-terminated record when forwarding the list on stdin.
+    fs::write(&list, b"keep a")?;
     pack().run(&tools, &stop, &mut |_| {})?;
     assert!(fs::read(&image)?.starts_with(b"test"));
     assert_eq!(image.metadata()?.mode() & 0o777, 0o600);

@@ -56,25 +56,40 @@ pub(super) fn destination(path: &Path) -> Result<PathBuf> {
     }
 }
 
+// Some filesystems accept chmod but report a wider, mount-wide mode.
+fn verify_private(metadata: fs::Metadata, mode: u32) -> Result<()> {
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o777 != mode {
+        return Err(message(Key::PrivateMode).into());
+    }
+    Ok(())
+}
+
 pub(super) fn staging(output: &Path) -> Result<tempfile::TempDir> {
     let parent = output
         .parent()
         .ok_or_else(|| message(Key::MissingParent).to_owned())?;
-    tempfile::Builder::new()
+    let stage = tempfile::Builder::new()
         .prefix(".dwarfs-gui-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)
-        .map_err(|e| format!("{}: {e}", with_path(PathKey::Staging, parent)))
+        .map_err(|e| format!("{}: {e}", with_path(PathKey::Staging, parent)))?;
+    verify_private(
+        stage.path().symlink_metadata().map_err(|e| e.to_string())?,
+        0o700,
+    )?;
+    Ok(stage)
 }
 
 pub(super) fn private_file(path: &Path) -> Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::File::options()
+    let file = fs::File::options()
         .create_new(true)
         .write(true)
         .mode(0o600)
         .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    verify_private(file.metadata().map_err(|e| e.to_string())?, 0o600)?;
+    Ok(file)
 }
 
 pub(super) fn publish(staged: &Path, output: &Path, stop: &AtomicBool) -> Result<()> {
@@ -89,6 +104,7 @@ pub(super) fn publish(staged: &Path, output: &Path, stop: &AtomicBool) -> Result
         }
         fs::set_permissions(staged, fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
+        verify_private(staged.symlink_metadata().map_err(|e| e.to_string())?, 0o600)?;
     } else if !metadata.is_dir() {
         return Err(message(Key::InvalidOutput).into());
     }
@@ -162,7 +178,15 @@ fn private_staging_and_publication_do_not_inherit_public_permissions() -> Result
     assert!(private_file(&src).is_err());
     fs::write(&src, b"content").map_err(|e| e.to_string())?;
     fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+    assert!(verify_private(src.metadata().unwrap(), 0o600).is_err());
     publish(&src, &output, &AtomicBool::new(false))?;
     assert_eq!(permissions(&output), 0o600);
     Ok(())
+}
+
+#[test]
+fn mount_masks_must_not_make_staging_contents_public() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(verify_private(dir.path().metadata().unwrap(), 0o700).is_err());
 }

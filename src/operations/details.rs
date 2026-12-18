@@ -81,11 +81,16 @@ impl DetailSection {
         cmd.arg(format!("--detail={detail}"));
     }
 
-    pub(crate) fn load(self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Report> {
+    pub(super) fn command(self, tools: &Tools, image: &Path) -> Result<std::process::Command> {
         let mut cmd = super::sandbox(tools, super::DWARFSCK, image, None)?;
         cmd.env("TZ", "UTC");
         super::inspect_input(&mut cmd, tools, Path::new("/input.dwarfs"))?;
         self.args(&mut cmd);
+        Ok(cmd)
+    }
+
+    pub(crate) fn load(self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Report> {
+        let cmd = self.command(tools, image)?;
         let bytes = super::bounded_report(cmd, stop, 8 * 1024 * 1024)?
             .ok_or_else(|| message(Key::DetailLimit).to_owned())?;
         let output = match self {

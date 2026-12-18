@@ -118,6 +118,15 @@ fn report_is_complete_even_when_preview_is_bounded()
     export(&tools, &image, Export::Raw, &metadata, &stop)?;
     assert!(metadata.metadata()?.len() > LIMIT as u64);
     serde_json::from_slice::<serde_json::Value>(&fs::read(metadata)?)?;
+    let json = root.path().join("details.json");
+    export(&tools, &image, Export::Json, &json, &stop)?;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(json)?)?;
+    let shown = DetailSection::Json.load(&tools, &image, &stop)?;
+    assert_eq!(
+        saved,
+        serde_json::from_str::<serde_json::Value>(&shown.output)?
+    );
+    assert!(saved["sections"].is_array());
     let listing = root.path().join("all-files.txt");
     export(&tools, &image, Export::Files, &listing, &stop)?;
     assert_eq!(fs::read_to_string(listing)?.lines().count(), 400);
