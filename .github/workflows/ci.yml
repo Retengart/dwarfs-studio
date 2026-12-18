@@ -109,13 +109,18 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           desktop: 'true'
+      - name: Install packaging tools and test the ABI guard
+        run: |
+          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd
+          .github/scripts/test-abi.sh
       - name: Build and scan archives
         id: archives
         env:
           RELEASE_TAG: ${{ inputs.package && github.ref_name || '' }}
         run: |
-          mise run package
+          (umask 077 && mise run package)
           mise exec -- .github/scripts/test-package.sh
+          .github/scripts/test-desktop.sh "dist/release/$(git rev-parse HEAD)"
           echo "path=dist/release/$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package

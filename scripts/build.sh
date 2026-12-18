@@ -24,10 +24,18 @@ case ${1:-system} in
         ;;
     *) echo 'Expected system, bundled or test-bundled' >&2; exit 2 ;;
 esac
-cargo build --locked --release "${flags[@]}"
+if [[ ${STUDIO_PORTABLE:-} == 1 ]]; then
+    scripts/portable-build.sh "${flags[@]}"
+    target+=/jammy-x86_64
+else
+    cargo build --locked --release "${flags[@]}"
+fi
 # Keep the verified input and compressed copy outside disposable Cargo caches.
 raw="$work/studio.raw"
 cp "$target/release/dwarfs-studio" "$raw"
+if [[ ${STUDIO_PORTABLE:-} == 1 ]]; then
+    scripts/check-abi.sh "$raw"
+fi
 if LC_ALL=C grep -aFq -- "$HOME/" "$raw"; then
     echo 'Found a local home path in the executable. Check RUSTFLAGS.' >&2
     exit 1

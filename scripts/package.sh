@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package the committed tree and the two mandatory UPX builds.
 set -euo pipefail
+# Release payloads must be readable by users other than the builder.
+umask 022
 export LC_ALL=C
 unset UPX
 cd "$(dirname "$0")/.."
@@ -34,6 +36,10 @@ upx_dir=$(dirname "$(mise which upx)")
 cmp "$repo/mise.toml" "$src/mise.toml"
 export MISE_TRUSTED_CONFIG_PATHS="$src"
 cd "$src"
+# cargo-about resolves Cargo metadata for all targets, even on a Linux-only build.
+cargo fetch --locked
+docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
+export STUDIO_PORTABLE=1
 scripts/build.sh bundled
 scripts/build.sh system
 app=io.github.Retengart.DwarfsStudio
@@ -47,8 +53,6 @@ install -m644 "$src/REVISION" "$doc/REVISION"
 install -m644 "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
 install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 
-# cargo-about resolves Cargo metadata for all targets, even on a Linux-only build.
-cargo fetch --locked
 # Preserve the exact renderer and icon notices from Cargo's locked sources.
 metadata=$(cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-unknown-linux-gnu)
 crate_dir() {
@@ -87,12 +91,18 @@ for suffix in '' -bundled; do
             "$vendor" "$version" "$vendor" >"$notices/SOURCE_CODE.txt"
     fi
     archive "$bin" "$bin"
+    edition=dwarfs-studio-system
+    if [[ -n $suffix ]]; then edition=dwarfs-studio-bundled; fi
+    install -m755 "$stage/$bin/bin/dwarfs-studio" "$stage/$edition-$version-linux-x86_64.bin"
+    scripts/appimage.sh "$stage/$bin" "$stage" "$edition" "$version"
+    scripts/native-packages.sh "$stage/$bin" "$stage" "$edition" "$version"
 done
 cd "$repo"
 [[ $(git rev-parse HEAD) == "$commit" ]] || { echo 'HEAD changed during packaging' >&2; exit 1; }
 out="dist/release/$commit"
 mkdir -p "$out" dist/bin
-(cd "$stage" && { printf '# commit %s\n' "$commit"; sha256sum -- *.tar.gz; } > SHA256SUMS)
-install -m644 "$stage"/*.tar.gz "$stage/SHA256SUMS" "$out/"
+(cd "$stage" && { printf '# commit %s\n' "$commit"; sha256sum -- *.tar.gz *.bin *.AppImage *.deb *.rpm *.pkg.tar.zst; } > SHA256SUMS)
+install -m644 "$stage"/*.{tar.gz,deb,rpm,pkg.tar.zst} "$stage/SHA256SUMS" "$out/"
+install -m755 "$stage"/*.{bin,AppImage} "$out/"
 (cd "$out" && sha256sum --check SHA256SUMS)
 install -m755 "$src/dist/bin/dwarfs-studio" "$src/dist/bin/dwarfs-studio-bundled" dist/bin/

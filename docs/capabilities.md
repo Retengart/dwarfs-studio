@@ -22,19 +22,20 @@ This matrix covers Linux x86-64 with DwarFS 0.15.10. See the [user guide](usage.
 | Diagnostics | Probes tool versions, engine codecs and sandbox startup. Checks FUSE device access without mounting an image |
 
 ## Runtime compatibility
+Release packaging links Studio in Ubuntu 22.04. Before compression, the ABI check rejects GLIBC versions newer than 2.35. CI checks the packaged standalone executables and AppImages in four X11 containers. This does not cover desktop integration, Wayland or FUSE mounting.
 
 System and Bundled were tested with Cargo. Desktop smoke tests used Xvfb with software rendering. File selection and notification tests used isolated D-Bus services.
 
-The following results apply to the development binary tested, not to all release builds. The embedded engine and the desktop application have different runtime requirements.
+Both editions opened visible windows under Xvfb on all four systems using the same packaged files. The AppImage runtime extracted the application without a FUSE mount. These checks cover startup only.
 
-| Minimal container | glibc | Universal engine created an image | Desktop binary passed loader checks |
+| Container with desktop libraries | glibc | Standalone System and Bundled | AppImage System and Bundled |
 |---|---|---|---|
-| Ubuntu 22.04 | 2.35 | Yes | No |
-| Ubuntu 24.04 | 2.39 | Yes | No |
-| Debian 12 slim | 2.36 | Yes | No |
-| Debian 13 slim | 2.41 | Yes | No |
+| Ubuntu 22.04 | 2.35 | Passed | Passed |
+| Debian 12 slim | 2.36 | Passed | Passed |
+| Ubuntu 24.04 | 2.39 | Passed | Passed |
+| Debian 13 slim | 2.41 | Passed | Passed |
 
-The tested desktop executable required libm symbols up to GLIBC_2.44. The minimal containers also lacked libxkbcommon, libxkbcommon-x11 and libxcb. Verify release archives separately with the graphics dependencies installed. Bundling the engine does not supply desktop libraries.
+A previous host-built executable required GLIBC_2.44. The ABI ceiling applies to release packaging. Local development builds can require newer libraries. Bundling the engine does not supply desktop libraries.
 
 ## Limits
 
