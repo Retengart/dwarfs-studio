@@ -10,9 +10,11 @@ DwarFS Studio uses [GPUI Kit](https://github.com/longbridge/gpui-kit) with the [
 
 ## Getting started
 
-Choose the **system** archive if you already have DwarFS installed. The **bundled** archive embeds DwarFS Universal 0.15.10 and needs no separate DwarFS installation. Both variants run as a regular user and use the same [desktop and sandbox components](#requirements).
+Choose the **system** edition if you already have DwarFS installed. The **bundled** edition embeds DwarFS Universal 0.15.10 and needs no separate DwarFS installation. Both variants run as a regular user and use the same [desktop and sandbox components](#requirements).
 
-[Verify your download](docs/verification.md), extract it into a new directory and run `./bin/dwarfs-studio` from that directory. Use Ctrl+O to open an image or pass its path as the first argument. Open additional images with Ctrl+O. The image tabs below the operation tabs retain independent trees, searches, selections, offsets, extraction paths and mount points. The right panel contains options, profiles and the queue. The bottom panel shows command output.
+[Verify your download](docs/verification.md) before installation. Linux x86-64 releases target glibc 2.35 or newer. Choose one edition. Install the DEB, RPM or pacman package with your package manager, or make the standalone `.bin` or `.AppImage` executable and launch it directly. Both require the desktop libraries below. The native packages conflict because they install the same paths.
+
+For the binary tarball, extract it into a new directory and run `./bin/dwarfs-studio` from that directory. Use Ctrl+O to open an image or pass its path as the first argument. Open additional images with Ctrl+O. The image tabs below the operation tabs retain independent trees, searches, selections, offsets, extraction paths and mount points. The right panel contains options, profiles and the queue. The bottom panel shows command output.
 
 ```sh
 ./bin/dwarfs-studio "/path/to/archive.dwarfs"

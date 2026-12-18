@@ -23,4 +23,4 @@ Send a minimal reproducer, version, operating system and impact to the maintaine
 
 ## Supply chain
 
-Use the [verification guide](docs/verification.md) before installing release files. Review changes to CI, build.rs, mise tasks, lockfiles, scripts and dependency policy. The release signing job has OIDC access and no repository write permission. Only the draft job can write releases. GitHub build provenance covers all four archives. A signature identifies the producing workflow and artifact bytes. It does not establish that the code is safe.
+Use the [verification guide](docs/verification.md) before installing release files. Review changes to CI, build.rs, mise tasks, lockfiles, scripts and dependency policy. The release signing job has OIDC access and no repository write permission. Only the draft job can write releases. GitHub build provenance covers all four archives, two standalone binaries and eight packages. A signature identifies the producing workflow and artifact bytes. It does not establish that the code is safe.

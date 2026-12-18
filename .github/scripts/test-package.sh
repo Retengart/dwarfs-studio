@@ -12,10 +12,11 @@ scripts/dwarfs.sh tool "$stage/tools"
 cd "dist/release/$commit"
 grep -Fxq "# commit $commit" SHA256SUMS
 sha256sum --check SHA256SUMS
+release=$PWD
 root="dwarfs-studio-$version"
 shipped=("$root-source.tar.gz" "$root-linux-x86_64.tar.gz" "$root-linux-x86_64-bundled.tar.gz")
 # Every Studio-controlled byte is scanned, including the embedded executable.
-betterleaks fs "${shipped[@]}" SHA256SUMS --redact --no-banner --jobs 3
+betterleaks fs "${shipped[@]}" ./*.{bin,AppImage,deb,rpm,pkg.tar.zst} SHA256SUMS --redact --no-banner --jobs 3
 for file in "${shipped[@]}" "$root-dwarfs-sources.tar.gz"; do
     tar -xmzf "$file" -C "$stage"
 done
@@ -44,9 +45,12 @@ cmp "$root/packaging/dwarfs.lock" "$vendor/dwarfs.lock"
     diff -u <(awk '$2 !~ /^dwarfs-universal-/ {print $2} END {print "dwarfs.lock"}' dwarfs.lock | sort) \
         <(find . -mindepth 1 -printf '%P\n' | sort)
 )
-rebuild=(cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen)
-"${rebuild[@]}"
-DWARFS_UNIVERSAL="$stage/tools/dwarfs-universal" "${rebuild[@]}" --features bundled
+(
+    cd "$root"
+    export CARGO_TARGET_DIR="$target"
+    scripts/portable-build.sh
+    DWARFS_UNIVERSAL="$stage/tools/dwarfs-universal" scripts/portable-build.sh --features bundled
+)
 mkdir input
 printf 'Studio smoke test\n' >input/example.txt
 /usr/bin/mkdwarfs -i input -o "$stage/example.dwarfs" -l 0 --no-history
@@ -87,6 +91,9 @@ for suffix in '' -bundled; do
     cmp "$root/assets/io.github.Retengart.DwarfsStudio.xml" "$binary/share/mime/packages/io.github.Retengart.DwarfsStudio.xml"
     desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
     upx -t "$binary/bin/dwarfs-studio"
+    edition=system
+    if [[ -n $suffix ]]; then edition=bundled; fi
+    cmp "$binary/bin/dwarfs-studio" "$release/dwarfs-studio-$edition-$version-linux-x86_64.bin"
     xvfb-run -a bash -euc '
     export XDG_CONFIG_HOME="$2"
     config="$XDG_CONFIG_HOME/dwarfs-studio"

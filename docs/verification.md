@@ -2,7 +2,7 @@
 
 Use Cosign 3.x from a trusted source. Determine the repository owner, repository name and tag independently of the download. The example uses v0.1.0 to illustrate the naming convention. It does not imply a release exists.
 
-Download the archive and the adjacent file ending in `.sigstore.json`. Run the following in Bash from the download directory.
+Download the desired file and the adjacent file ending in `.sigstore.json`. Run the following in Bash from the download directory.
 
 ```bash
 set -euo pipefail
@@ -15,14 +15,15 @@ cosign verify-blob "$file" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Require a successful exit before unpacking. Use the same procedure with each file and its own bundle. Replace VERSION with the tag without the leading v.
+Require a successful exit before unpacking, installing or running the file. Use the same procedure with each file and its own bundle. Replace VERSION with the tag without the leading v.
 
 - `dwarfs-studio-VERSION-linux-x86_64.tar.gz` uses installed DwarFS tools.
 - `dwarfs-studio-VERSION-linux-x86_64-bundled.tar.gz` embeds Universal.
+- `dwarfs-studio-EDITION-VERSION-linux-x86_64.EXT` is the standalone executable, AppImage or native package. Use `system` or `bundled` for EDITION and `bin`, `AppImage`, `deb`, `rpm` or `pkg.tar.zst` for EXT.
 - `dwarfs-studio-VERSION-source.tar.gz` contains Studio and its packaging code.
 - `dwarfs-studio-VERSION-dwarfs-sources.tar.gz` contains upstream sources for the bundled edition.
 
-Verify `SHA256SUMS` with its own bundle. Compare the first line (`# commit SHA`) with the release commit and the REVISION file in the source and binary documentation. Check the archives by running `sha256sum --check SHA256SUMS` in a directory containing all four archives. UPX integrity checks do not authenticate the publisher.
+Verify `SHA256SUMS` with its own bundle. Compare the first line (`# commit SHA`) with the release commit and the REVISION file in the source and binary documentation. Check all files by running `sha256sum --check SHA256SUMS` in a directory containing the four archives, two standalone binaries and eight packages. UPX integrity checks do not authenticate the publisher.
 
 Stop if the identity, issuer, signature or digest does not match. Local archives produced by `mise run package` have no GitHub identity. Their checksums alone do not authenticate the publisher.
 
@@ -30,7 +31,7 @@ Stop if the identity, issuer, signature or digest does not match. Local archives
 
 ## Verify build provenance
 
-For a release built by GitHub Actions, verify the archive digest against the GitHub attestation in addition to the signature. Use the same trusted tag, repository and archive selected above.
+For a release built by GitHub Actions, verify the file digest against the GitHub attestation in addition to the signature. Use the same trusted tag, repository and file selected above.
 
 ```bash
 gh attestation verify "$file" --repo "$REPO" \
