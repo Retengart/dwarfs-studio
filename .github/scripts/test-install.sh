@@ -4,10 +4,12 @@ set -euo pipefail
 export LC_ALL=C
 trap 'echo "Installation check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 format=${1:?expected deb, rpm or arch}
-tools=(desktop-file-utils shared-mime-info hicolor-icon-theme gtk-update-icon-cache)
+tools=(diffutils desktop-file-utils shared-mime-info hicolor-icon-theme gtk-update-icon-cache)
 case "$format" in
     deb)
         export DEBIAN_FRONTEND=noninteractive
+        # Minimal images exclude /usr/share/doc/* but leave empty directories.
+        echo 'path-include=/usr/share/doc/dwarfs-studio/*' > /etc/dpkg/dpkg.cfg.d/zz-studio-docs
         apt-get update
         apt-get install -y --no-install-recommends "${tools[@]}"
         ext=deb ;;
@@ -15,6 +17,8 @@ case "$format" in
         dnf install -y --setopt=install_weak_deps=False "${tools[@]}"
         ext=rpm ;;
     arch)
+        # Override the container's NoExtract rule only for Studio notices.
+        sed -i '/^\[options\]/,/^\[.*\]/ { /^NoExtract[[:space:]]*=/s|$| !usr/share/doc/dwarfs-studio/*|; }' /etc/pacman.conf
         pacman -Syu --noconfirm --needed "${tools[@]}"
         ext=pkg.tar.zst ;;
     *) exit 2 ;;
@@ -40,7 +44,7 @@ for edition in system bundled; do
             apt-get install -y --no-install-recommends "${package[0]}"
             conflict=(apt-get --simulate --no-remove install "${rival[0]}") ;;
         rpm)
-            dnf install -y --setopt=install_weak_deps=False "${package[0]}"
+            dnf install -y --setopt=tsflags= --setopt=install_weak_deps=False "${package[0]}"
             conflict=(rpm --test -i "${rival[0]}") ;;
         arch)
             pacman --noconfirm -U "${package[0]}"
@@ -57,10 +61,8 @@ for edition in system bundled; do
         exit 1
     fi
     test -x "$binary"
-    # Minimal images can exclude /usr/share/doc at installation time.
-    # native-packages.sh already compares the extracted notices byte for byte.
     cmp "$binary" "/release/$name"-*-linux-x86_64.bin
-    if [[ -d $doc ]]; then test -s "$doc/LICENSE"; fi
+    test -s "$doc/LICENSE"
     test -s "$icon"
     test -s "$mime"
     desktop-file-validate "$desktop"
