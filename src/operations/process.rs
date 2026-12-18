@@ -57,15 +57,43 @@ pub(super) fn checked_pack(
     stop: &AtomicBool,
     image: &Path,
     output: &Path,
+    tools: &super::Tools,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
     let mut pack = PackProgress::default();
-    let log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
-    let size = image.metadata().map_err(|e| e.to_string())?.len();
+    let started = Instant::now();
+    let mut log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
+    pack.metrics.pack_time = started.elapsed();
+    let metadata = image.metadata().map_err(|e| e.to_string())?;
+    let size = metadata.len();
     if size == 0 {
         return Err(message(Key::InvalidOutput).into());
     }
+    if tools.options.verify_pack {
+        pack.metrics.verify = true;
+        on_update(Update {
+            output: format!("{}\n{log}", message(Key::RunningVerify)),
+            percent: None,
+            pack: Some(pack.metrics.clone()),
+        });
+        let result = super::inspect::run(
+            &tools.pack_checker(),
+            image,
+            super::Inspect::Verify,
+            stop,
+            &mut |_| {},
+        )
+        .map_err(|error| {
+            if stop.load(Ordering::Relaxed) {
+                message(Key::Cancelled).to_owned()
+            } else {
+                format!("{}\n{error}", message(Key::PackCheckFailed))
+            }
+        })?;
+        log = format!("{}\n{log}", result.output);
+    }
     super::publish(image, output, stop)?;
+    pack.metrics.published = Some(std::sync::Arc::new((output.to_owned(), metadata)));
     pack.metrics.image_bytes = Some(size);
     on_update(Update {
         output: log.clone(),

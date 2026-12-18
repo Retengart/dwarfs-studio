@@ -153,7 +153,7 @@ impl Gui {
                 .child(div().flex_1().min_h_0().child(body));
         }
         let count = self.state.browser().visible_count();
-        let selected = self.state.browser().selected_count();
+        let selected = self.state.browser().selection_totals();
         let theme = cx.theme();
         let header = h_flex()
             .h(px(32.))
@@ -191,9 +191,18 @@ impl Gui {
             .gap_3()
             .text_color(theme.muted_foreground)
             .text_xs()
-            .child(format!("{}  {selected}", l.text(Key::BrowserSelected)))
-            .when(selected > 0, |bar| {
+            .child(format!(
+                "{}  {}",
+                l.text(Key::BrowserSelected),
+                selected.paths
+            ))
+            .when(selected.paths > 0, |bar| {
                 bar.child(
+                    selected
+                        .bytes
+                        .map_or_else(|| "—".into(), crate::operations::size),
+                )
+                .child(
                     Button::new("clear-selection")
                         .small()
                         .ghost()

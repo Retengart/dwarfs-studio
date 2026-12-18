@@ -7,6 +7,7 @@ pub(super) enum Target {
     OpenImage,
     Field(Field),
     Report(Export),
+    PackReport,
     Setting(fn(&mut crate::advanced::Options) -> &mut String),
 }
 
@@ -35,9 +36,10 @@ impl Gui {
         let field = match &target {
             Target::OpenImage => Some(Field::Image),
             Target::Field(f) => Some(*f),
-            Target::Report(_) | Target::Setting(_) => None,
+            Target::Report(_) | Target::PackReport | Target::Setting(_) => None,
         };
         let suggested = match &target {
+            Target::PackReport => "packing.json",
             Target::Report(Export::Files) => "files.txt",
             Target::Report(Export::Json) => "metadata.json",
             Target::Report(Export::Raw) => "raw-metadata.json",
@@ -49,7 +51,9 @@ impl Gui {
         let initial = PathBuf::from(suggested);
         let save = matches!(
             target,
-            Target::Report(_) | Target::Field(Field::Archive | Field::Destination)
+            Target::PackReport
+                | Target::Report(_)
+                | Target::Field(Field::Archive | Field::Destination)
         );
         let folder = matches!(field, Some(Field::Mountpoint))
             || (field == Some(Field::Source) && !self.state.options().recompress);
@@ -89,6 +93,7 @@ impl Gui {
                         gui.sync_output(window, cx);
                     }
                     Ok(Some(path)) => match target {
+                        Target::PackReport => gui.start(window, cx, |s| s.export_pack(path)),
                         Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),
                         Target::OpenImage => gui.open_image(path, window, cx),
                         Target::Field(Field::Image) => gui.commit_image(path, window, cx),

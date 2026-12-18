@@ -167,12 +167,13 @@ impl Gui {
                     .child(Icon::new(icon).with_size(px(16.)).text_color(dim))
                     .child(div().flex_1().truncate().child(l.text(name)))
                     .when(panel == Panel::Queue, |row| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(dim)
-                                .child(self.state.queued().count().to_string()),
-                        )
+                        let waiting = self.state.queued().len();
+                        let count = if self.state.unfinished_job().is_some() && !self.state.busy() {
+                            format!("! {waiting}")
+                        } else {
+                            waiting.to_string()
+                        };
+                        row.child(div().text_xs().text_color(dim).child(count))
                     })
                     .on_click(cx.listener(move |gui, _, _, cx| gui.toggle(panel, cx))),
             );
@@ -381,6 +382,22 @@ impl Gui {
                                 gui.state.switch_image(i);
                                 gui.activate_image(w, cx);
                             })),
+                    )
+                    .when(
+                        self.state.page == Page::Inspect && self.state.can_compare(i),
+                        |row| {
+                            row.child(
+                                Button::new(("compare-image", i))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("⇄")
+                                    .tooltip(self.state.language.text(Key::CompareImages))
+                                    .disabled(self.locked() || !self.image_ready(cx))
+                                    .on_click(cx.listener(move |gui, _, w, cx| {
+                                        gui.start(w, cx, |state| state.compare_image(i));
+                                    })),
+                            )
+                        },
                     )
                     .child(
                         Button::new(("close-image", i))

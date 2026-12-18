@@ -4,14 +4,17 @@ mod extract;
 mod inspect;
 mod mount;
 mod pack;
+mod preflight;
 pub use attributes::valid_attribute_name;
 use inspect::{bounded_report, inspect_input};
 pub(crate) use inspect::{browse, export, original_size};
+pub(crate) use preflight::analyze;
 mod details;
 #[cfg(test)]
 mod integration;
 pub use details::{DetailSection, size};
 mod pack_progress;
+mod pack_report;
 pub use pack_progress::PackMetrics;
 mod paths;
 mod preview;
@@ -238,6 +241,16 @@ impl Operation {
                 let mut cmd = Command::new("mkdwarfs");
                 pack::pack_args(&mut cmd, tools, source, output, *level)?;
                 pack::input_files(&tools.options, &mut cmd, None)?;
+                if tools.options.verify_pack {
+                    let mut check = Command::new("dwarfsck");
+                    inspect::inspect_args(
+                        &mut check,
+                        &tools.pack_checker(),
+                        Inspect::Verify,
+                        output,
+                    )?;
+                    return Ok(format!("{cmd:?}\n{check:?}"));
+                }
                 cmd
             }
             Self::Inspect { mode, image } => {

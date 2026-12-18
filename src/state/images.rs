@@ -28,6 +28,31 @@ impl State {
         })
     }
 
+    pub fn can_compare(&self, index: usize) -> bool {
+        index != self.active
+            && self.browser.is_loaded()
+            && !self.browser.over_limit
+            && self
+                .images
+                .get(index)
+                .is_some_and(|image| image.browser.is_loaded() && !image.browser.over_limit)
+    }
+
+    pub fn compare_image(&mut self, index: usize) {
+        if self.busy() || !self.can_compare(index) {
+            return;
+        }
+        let other = &self.images[index];
+        let compare = self.browser.comparison(
+            &other.browser,
+            self.field(Field::Image).to_owned(),
+            other.path.clone(),
+        );
+        self.start(crate::locale::Key::CompareImages, true, move |stop, _| {
+            compare(stop)
+        });
+    }
+
     fn swap_image(&mut self, index: usize) {
         self.clear_image_details();
         use std::mem::swap;
@@ -148,4 +173,26 @@ fn pending_listing_cannot_switch_to_another_image_or_offset() {
     assert_eq!(s.field(Field::Image), "/a/test");
     assert!(!s.set_image_offset("42".into()));
     assert!(s.options.offset.is_empty());
+}
+
+#[test]
+fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
+    let mut state = State::new(Some("/old".into()));
+    state.browser =
+        Browser::parse(br#"{"root":{"type":"directory","inodes":[{"name":"old","type":"file"}]}}"#)
+            .unwrap();
+    state.browser.update(crate::browser::Action::Select(0));
+    state.open_image("/new".into());
+    assert!(!state.can_compare(0));
+    state.browser = Browser::limited();
+    assert!(!state.can_compare(0));
+    state.browser = Browser::parse(br#"{"root":{"type":"directory","inodes":[]}}"#).unwrap();
+    state.switch_image(0);
+    assert!(!state.can_compare(0));
+    assert!(state.can_compare(1));
+    state.compare_image(1);
+    super::tests::wait(&mut state);
+    assert!(state.output.contains("- \"old\""));
+    assert_eq!(state.field(Field::Image), "/old");
+    assert_eq!(state.browser.patterns(), [":old"]);
 }

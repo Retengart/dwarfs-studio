@@ -150,6 +150,25 @@ impl Gui {
                             })),
                     ),
             )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(l.text(Key::VerifyPack)),
+                    )
+                    .child(
+                        Switch::new("verify-pack")
+                            .checked(self.state.options().verify_pack)
+                            .disabled(self.locked())
+                            .on_change(cx.listener(|g, v: &bool, _, cx| {
+                                g.state.edit_options(|o| o.verify_pack = *v);
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     pub(super) fn run_button(
@@ -229,6 +248,17 @@ impl Gui {
                         .disabled(self.locked() || (page == Page::Extract && !self.image_ready(cx)))
                         .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::check_space))),
                 );
+                if page == Page::Pack && !self.state.options().recompress {
+                    row = row.child(
+                        Button::new("analyze-source")
+                            .outline()
+                            .label(l.text(Key::ScanSource))
+                            .disabled(self.locked() || self.state.field(Field::Source).is_empty())
+                            .on_click(
+                                cx.listener(|g, _, w, cx| g.start(w, cx, State::analyze_source)),
+                            ),
+                    );
+                }
                 if page == Page::Extract {
                     row = row.child(
                         Button::new("load-files")
@@ -287,10 +317,12 @@ impl Gui {
             );
         }
         if p == Page::Extract && s.browser().selected_count() > 0 {
+            let selected = s.browser().selection_totals();
             form = form.child(div().text_color(cx.theme().primary).child(format!(
-                "{}: {}. {}",
+                "{}: {}, {}. {}",
                 l.text(Key::BrowserSelected),
-                s.browser().selected_count(),
+                selected.paths,
+                selected.bytes.map_or_else(|| "—".into(), crate::operations::size),
                 l.text(Key::TreePriority)
             )));
         }

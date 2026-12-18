@@ -12,6 +12,7 @@ pub const FORMATS: &[&str] = &["—", "pax", "gnutar", "zip", "7zip"];
 #[serde(default)]
 pub struct Options {
     pub privacy: bool,
+    pub verify_pack: bool,
     pub recompress: bool,
     pub archive: String,
     pub checksum: String,
@@ -43,6 +44,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             privacy: true,
+            verify_pack: false,
             recompress: false,
             archive: String::new(),
             checksum: CHECKSUMS[0].into(),
@@ -280,7 +282,7 @@ impl Options {
     }
 }
 
-pub(crate) fn space(path: &Path) -> String {
+pub(crate) fn space(path: &Path) -> Option<u64> {
     path.ancestors()
         .find_map(|p| {
             rustix::fs::statvfs(if p.as_os_str().is_empty() {
@@ -290,13 +292,7 @@ pub(crate) fn space(path: &Path) -> String {
             })
             .ok()
         })
-        .map(|s| {
-            format!(
-                "{:.2} GiB",
-                s.f_bavail as f64 * s.f_frsize as f64 / 1_073_741_824.0
-            )
-        })
-        .unwrap_or_else(|| "—".into())
+        .and_then(|s| s.f_bavail.checked_mul(s.f_frsize))
 }
 
 #[cfg(test)]

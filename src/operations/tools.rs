@@ -12,6 +12,15 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
+    // The open image's offset, cache and checksum settings do not describe the new image.
+    pub(super) fn pack_checker(&self) -> Self {
+        let mut checker = self.clone();
+        checker.options = crate::advanced::Options {
+            workers: self.options.workers.clone(),
+            ..Default::default()
+        };
+        checker
+    }
     #[cfg(feature = "bundled")]
     pub(crate) fn share_directory(&mut self, tools: &Self) {
         self.directory = tools.directory.clone();

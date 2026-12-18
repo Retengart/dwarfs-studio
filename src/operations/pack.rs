@@ -48,7 +48,7 @@ pub(super) fn run(
     // The destination still goes through RENAME_NOREPLACE.
     super::paths::private_file(&image)?;
     cmd.arg("--force");
-    let log = process::checked_pack(cmd, stop, &image, &output, on_update)?;
+    let log = process::checked_pack(cmd, stop, &image, &output, tools, on_update)?;
     let log = format!("{}\n\n{log}", with_path(PathKey::Saved, &output));
     Ok((output, log))
 }

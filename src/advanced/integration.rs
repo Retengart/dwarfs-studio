@@ -42,10 +42,12 @@ fn command_paths_never_leak_even_when_rewriting_a_legacy_image() -> Result<()> {
     for privacy in [true, false] {
         for recompress in [false, true] {
             tools.options.privacy = privacy;
+            tools.options.verify_pack = true;
             tools.options.recompress = recompress;
             let image = dir
                 .path()
                 .join(format!("test-{privacy}-{recompress}.dwarfs"));
+            let mut checking = false;
             Operation::Pack {
                 source: if recompress {
                     legacy.clone()
@@ -55,7 +57,16 @@ fn command_paths_never_leak_even_when_rewriting_a_legacy_image() -> Result<()> {
                 output: image.clone(),
                 level: 1,
             }
-            .run(&tools, &AtomicBool::new(false), &mut |_| {})?;
+            .run(&tools, &AtomicBool::new(false), &mut |update| {
+                if update
+                    .pack
+                    .is_some_and(|metrics| metrics.verify && metrics.image_bytes.is_none())
+                {
+                    assert!(!image.exists());
+                    checking = true;
+                }
+            })?;
+            assert!(checking);
             let report = inspect(&tools, &image, &detail)?;
             assert!(!report.contains("args:"));
             assert!(!report.contains("private-source-path"));

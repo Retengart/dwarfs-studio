@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn wait(state: &mut State) {
+pub(super) fn wait(state: &mut State) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while state.busy() {
         assert!(Instant::now() < deadline, "worker did not finish");
@@ -253,6 +253,17 @@ fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_see
     assert_eq!(metrics.dedup_saved, "0 B");
     assert_eq!(metrics.segment_saved, "0 B");
     assert!(!s.output.contains("compressed filesystem:"));
+    let elapsed = s.packing.as_ref().unwrap().elapsed;
+    s.export_pack(dest.display().to_string());
+    wait(&mut s);
+    assert_eq!(s.status, Status::Failed);
+    assert_eq!(s.packing.as_ref().unwrap().elapsed, elapsed);
+    let report = dir.path().join("pack.json");
+    s.export_pack(report.display().to_string());
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    assert!(report.is_file());
+    assert_eq!(s.packing.as_ref().unwrap().elapsed, elapsed);
     s.run(Action::Pack);
     wait(&mut s);
     assert_eq!(s.status, Status::Failed);
@@ -337,6 +348,7 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
         o.checksum = "sha512".into();
         o.disk_writers = "4".into();
         o.keep_times = true;
+        o.verify_pack = true;
     });
     for action in [
         Action::Pack,
@@ -345,10 +357,11 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
     ] {
         state.enqueue(action).unwrap();
     }
+    assert!(state.queued().next().unwrap().contains("--check-integrity"));
     let data: serde_json::Value = crate::library::read(&path).unwrap();
     assert_eq!(
         data[0]["tools"]["options"],
-        serde_json::json!({"input_list":"/list","header":"/header","keep_times":true})
+        serde_json::json!({"input_list":"/list","header":"/header","keep_times":true,"verify_pack":true})
     );
     assert_eq!(
         data[1]["tools"]["options"],
@@ -404,4 +417,100 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
     assert_eq!(state.status, Status::Done);
     assert_eq!(state.details, Some(operations::DetailSection::Json));
     assert_eq!(state.output, "{}");
+}
+
+#[test]
+fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_copies() {
+    use crate::browser::{Action::Select, Browser, SelectionTotals};
+    let mut state = State::new(None);
+    state.page = Page::Extract;
+    state.browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+        {"name":"dir","type":"directory","inodes":[
+            {"name":"a","type":"file","size":3000,"inode":1},
+            {"name":"b","type":"file","size":3000,"inode":1},
+            {"name":"link","type":"link"}]},
+        {"name":"skip","type":"file","size":999999},
+        {"name":"copy","type":"file","size":3000,"inode":2}
+    ]}}"#,
+    )
+    .unwrap();
+    for index in [1, 0, 5] {
+        state.update_browser(Select(index));
+    }
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 4,
+            bytes: Some(9000)
+        }
+    );
+    state.check_space();
+    wait(&mut state);
+    assert!(state.output.contains("(6000 B)"), "{}", state.output);
+    assert!(state.output.contains("(9000 B)"));
+    assert!(
+        state
+            .output
+            .contains(state.language.text(Key::SpaceSurplus))
+    );
+    assert!(
+        !state
+            .output
+            .contains(state.language.text(Key::SpaceOriginal))
+    );
+    state.update_browser(Select(0));
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 2,
+            bytes: Some(6000)
+        }
+    );
+    state.update_browser(crate::browser::Action::Clear);
+    assert_eq!(state.browser.selection_totals(), SelectionTotals::default());
+}
+
+#[test]
+fn selection_space_never_wraps_or_counts_unknown_file_sizes_as_zero() {
+    use crate::browser::{Action::Select, Browser};
+    let mut browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+        {"name":"a","type":"file","size":18446744073709551615},
+        {"name":"b","type":"file","size":1},
+        {"name":"c","type":"file"}
+    ]}}"#,
+    )
+    .unwrap();
+    browser.update(Select(0));
+    browser.update(Select(1));
+    assert_eq!(browser.selection_totals().bytes, None);
+    assert_eq!(
+        browser.unique_size_job()(&AtomicBool::new(false)).unwrap(),
+        None
+    );
+    browser.update(Select(0));
+    browser.update(Select(2));
+    assert_eq!(browser.selection_totals().bytes, None);
+    assert_eq!(
+        browser.unique_size_job()(&AtomicBool::new(false)).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn reload_does_not_replace_queue_or_report_with_invalid_disk_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/sample.dwarfs".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+    state.output = "prior report".into();
+    std::fs::write(&path, b"{").unwrap();
+    state.reload_queue();
+    wait(&mut state);
+    assert!(state.take_queue_error().is_some());
+    assert_eq!(state.queued().len(), 1);
+    assert_eq!(state.output, "prior report");
+    assert_eq!(std::fs::read(path).unwrap(), b"{");
 }

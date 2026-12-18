@@ -17,15 +17,23 @@ impl Render for PackingProgress {
         let l = s.language;
         let m = &run.metrics;
         let dim = cx.theme().muted_foreground;
-        let done = s.status == Status::Done;
-        let percent = if done { Some(100) } else { s.percent };
+        let done = m.image_bytes.is_some() && (!s.busy() || s.status == Status::Done);
+        let percent = if done {
+            Some(100)
+        } else if m.verify {
+            None
+        } else {
+            s.percent
+        };
         let color = if done {
             cx.theme().success
         } else {
             cx.theme().primary
         };
         let heading = match s.status {
-            Status::Done => l.text(Key::PackReady),
+            _ if done && m.verify => l.text(Key::Verified),
+            _ if done => l.text(Key::PackReady),
+            Status::Running(_) if m.verify => l.text(Key::RunningVerify),
             Status::Running(_) if percent == Some(100) => l.text(Key::PackFinalizing),
             status => status.label_in(l),
         };
@@ -140,9 +148,43 @@ impl Render for PackingProgress {
             );
         }
         if done {
+            if let Some((saved, ratio, speed)) = m.estimates() {
+                body = body.child(
+                    h_flex()
+                        .gap_3()
+                        .child(if saved < 0. {
+                            let extra = (m.image_bytes.unwrap_or_default() as f64 * (1. - ratio))
+                                .round() as u64;
+                            metric(Key::PackGrowth, format!("≈ {}", operations::size(extra)))
+                        } else {
+                            metric(Key::PackSavings, format!("≈ {saved:.1}%"))
+                        })
+                        .child(metric(
+                            Key::PackRatio,
+                            if ratio < 1. {
+                                format!("≈ 1 : {:.2}", 1. / ratio)
+                            } else {
+                                format!("≈ {ratio:.2} : 1")
+                            },
+                        ))
+                        .child(metric(
+                            Key::PackAverage,
+                            format!("≈ {}/s", operations::size(speed)),
+                        )),
+                );
+            }
             body = body.child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("save-pack-report")
+                            .outline()
+                            .label(l.text(Key::PackExport))
+                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                g.pick(picker::Target::PackReport, w, cx)
+                            })),
+                    )
                     .child(
                         Button::new("inspect-created")
                             .primary()

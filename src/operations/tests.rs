@@ -196,12 +196,19 @@ fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()
         ),
     ]);
     let mut last = None;
-    let log = process::checked_pack(cmd, &AtomicBool::new(false), &sample, &dest, &mut |u| {
-        if u.pack.as_ref().and_then(|m| m.image_bytes).is_some() {
-            assert!(dest.is_file());
-        }
-        last = Some(u)
-    })?;
+    let log = process::checked_pack(
+        cmd,
+        &AtomicBool::new(false),
+        &sample,
+        &dest,
+        &Tools::default(),
+        &mut |u| {
+            if u.pack.as_ref().and_then(|m| m.image_bytes).is_some() {
+                assert!(dest.is_file());
+            }
+            last = Some(u)
+        },
+    )?;
     assert!(log.is_empty());
     let last = last.unwrap();
     assert_eq!(last.percent, Some(100));
@@ -226,6 +233,7 @@ fn failed_publication_does_not_report_published_size() -> std::io::Result<()> {
         &AtomicBool::new(false),
         &image,
         &dest,
+        &Tools::default(),
         &mut |update| {
             assert!(update.pack.unwrap().image_bytes.is_none());
         },
@@ -297,5 +305,90 @@ fn list_validation_cancels_before_resolving_entries_and_rejects_filters() -> std
     );
     tools.options.recompress = true;
     assert!(tools.options.pack(&mut cmd).is_ok());
+    Ok(())
+}
+
+#[test]
+fn corrupt_staging_image_is_never_published_when_verification_is_enabled() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("staged");
+    let dest = dir.path().join("output");
+    fs::write(&image, b"not a DwarFS image")?;
+    let mut tools = Tools::default();
+    tools.options.verify_pack = true;
+    let result = process::checked_pack(
+        tool("/usr/bin/true"),
+        &AtomicBool::new(false),
+        &image,
+        &dest,
+        &tools,
+        &mut |_| {},
+    );
+    assert!(result.unwrap_err().contains(message(Key::PackCheckFailed)));
+    assert!(!dest.exists());
+    Ok(())
+}
+
+#[test]
+fn summary_uses_pack_time_and_never_guesses_an_unknown_size() {
+    let mut metrics = PackMetrics {
+        image_bytes: Some(524288),
+        original: "2 MiB".into(),
+        pack_time: std::time::Duration::from_secs(2),
+        ..Default::default()
+    };
+    assert_eq!(metrics.estimates(), Some((75., 4., 1048576)));
+    // Tiny source files can be smaller than the image header alone.
+    metrics.original = "5 B".into();
+    metrics.image_bytes = Some(1195);
+    let (saved, ratio, _) = metrics.estimates().unwrap();
+    assert!(saved < 0. && ratio > 0. && ratio < 0.005);
+    for source in ["0 B", "unknown", "NaN MiB", "1 GB"] {
+        metrics.original = source.into();
+        assert_eq!(metrics.estimates(), None);
+    }
+}
+
+#[test]
+fn packing_report_hashes_only_the_original_publication_and_omits_paths()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("private-image.dwarfs");
+    let staged = dir.path().join("staging");
+    fs::write(&staged, b"123")?;
+    let mut metrics = None;
+    let stop = AtomicBool::new(false);
+    process::checked_pack(
+        tool("/usr/bin/true"),
+        &stop,
+        &staged,
+        &image,
+        &Tools::default(),
+        &mut |update| metrics = update.pack,
+    )?;
+    let metrics = metrics.unwrap();
+    let report = dir.path().join("report.json");
+    let export = |stop| metrics.export_report(&report, std::time::Duration::from_secs(3), stop);
+    let cancelled = AtomicBool::new(true);
+    assert!(export(&cancelled).is_err());
+    assert!(!report.exists());
+    export(&stop)?;
+    assert!(export(&stop).is_err());
+    let json = fs::read_to_string(&report)?;
+    assert!(!json.contains("private-image"));
+    assert!(!json.contains(dir.path().to_string_lossy().as_ref()));
+    let data: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(
+        data["image_sha256"],
+        "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3"
+    );
+    assert_eq!(data["image_bytes"], 3);
+    assert!(data["integrity_check_passed"].is_null());
+    assert_eq!(report.metadata()?.permissions().mode() & 0o777, 0o600);
+    fs::remove_file(&report)?;
+    fs::rename(&image, &staged)?;
+    fs::write(&image, b"456")?;
+    assert!(export(&stop).is_err());
+    assert!(!report.exists());
     Ok(())
 }

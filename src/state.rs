@@ -259,6 +259,26 @@ impl State {
     }
 
     /// Stream the complete report directly to a new file, keeping only diagnostics in memory.
+    pub fn export_pack(&mut self, path: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(run) = self.packing.take() else {
+            return;
+        };
+        let metrics = run.metrics.clone();
+        let elapsed = run.elapsed;
+        self.start(Key::RunningExport, true, move |stop, _| {
+            metrics.export_report(std::path::Path::new(&path), elapsed, stop)
+        });
+        // Keep the finished job available for retries even if the destination is invalid.
+        if let Some(job) = &mut self.job {
+            job.pack_report = Some(Box::new(run));
+        } else {
+            self.packing = Some(run);
+        }
+    }
+
     pub fn export(&mut self, kind: Export, path: String) {
         if self.busy() || !self.has_image() {
             return;
@@ -363,6 +383,17 @@ impl State {
             Err(e) => self.fail(e.to_string()),
         }
     }
+    pub fn analyze_source(&mut self) {
+        if self.busy() || self.options.recompress || self.field(Field::Source).is_empty() {
+            return;
+        }
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        let target = std::path::PathBuf::from(self.field(Field::Archive));
+        self.start(Key::ScanRunning, true, move |stop, _| {
+            operations::analyze(&source, &target, stop)
+        });
+    }
+
     pub fn check_space(&mut self) {
         if self.busy() {
             return;
@@ -376,18 +407,53 @@ impl State {
         let image = std::path::PathBuf::from(self.field(Field::Image));
         let tools = self.configured();
         let l = self.language;
+        let selection = (extract && self.browser.selected_count() > 0).then(|| {
+            (
+                self.browser.selection_totals(),
+                self.browser.unique_size_job(),
+            )
+        });
         self.start(Key::RunningInspect, true, move |stop, _| {
-            let mut output = format!(
-                "{}: {}",
-                l.text(Key::SpaceFree),
-                crate::advanced::space(&path)
-            );
-            if extract {
+            let display = |bytes: Option<u64>| {
+                bytes.map_or_else(
+                    || "—".into(),
+                    |n| format!("{} ({n} B)", operations::size(n)),
+                )
+            };
+            let free = crate::advanced::space(&path);
+            let mut output = format!("{}: {}", l.text(Key::SpaceFree), display(free));
+            if let Some((totals, unique_size)) = selection {
+                let unique = unique_size(stop)?;
+                output.push_str(&format!(
+                    "\n{}: {}\n{}: {}\n{}: {}",
+                    l.text(Key::BrowserSelected),
+                    totals.paths,
+                    l.text(Key::SpaceLogical),
+                    display(totals.bytes),
+                    l.text(Key::SpaceUnique),
+                    display(unique)
+                ));
+                if tools.options.archive.is_empty()
+                    && let (Some(free), Some(bytes)) = (free, unique)
+                {
+                    let label = if free >= bytes {
+                        Key::SpaceSurplus
+                    } else {
+                        Key::SpaceDeficit
+                    };
+                    output.push_str(&format!(
+                        "\n{}: {}",
+                        l.text(label),
+                        display(Some(free.abs_diff(bytes)))
+                    ));
+                }
+                output.push_str(&format!("\n{}", l.text(Key::SpaceEstimate)));
+            } else if extract {
                 let size = operations::original_size(&tools, &image, stop)?;
                 output.push_str(&format!(
-                    "\n{}: {:.2} MiB ({size} B)",
+                    "\n{}: {}",
                     l.text(Key::SpaceOriginal),
-                    size as f64 / 1048576.
+                    display(Some(size))
                 ));
             }
             Ok(Report {

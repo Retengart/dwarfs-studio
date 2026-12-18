@@ -46,15 +46,45 @@ impl Gui {
                         );
                     }
                 }
+                body = body.child(
+                    Button::new("reload-queue")
+                        .outline()
+                        .disabled(self.locked())
+                        .label(l.text(Key::RefreshList))
+                        .on_click(
+                            cx.listener(|g, _, w, cx| g.edit_queue(w, cx, State::reload_queue)),
+                        ),
+                );
+                if let Some(title) = s.unfinished_job()
+                    && !s.busy()
+                {
+                    body = body
+                        .child(l.text(Key::QueueUnfinished))
+                        .child(div().text_xs().child(title.to_owned()));
+                    for (id, label, retry) in [
+                        ("retry-job", Key::QueueRetry, true),
+                        ("forget-job", Key::Remove, false),
+                    ] {
+                        body = body.child(
+                            Button::new(id)
+                                .outline()
+                                .disabled(self.locked())
+                                .label(l.text(label))
+                                .on_click(cx.listener(move |g, _, w, cx| {
+                                    g.edit_queue(w, cx, |state| state.resolve_unfinished(retry));
+                                })),
+                        );
+                    }
+                }
                 let count = s.queued().count();
-                if count == 0 {
+                if count == 0 && s.unfinished_job().is_none() {
                     body = body.child(div().text_color(dim).child(l.text(Key::EmptyQueue)));
-                } else {
+                } else if count > 0 {
                     body = body.child(
                         Button::new("run-queue")
                             .primary()
                             .label(format!("{} ({count})", l.text(Key::QueueRun)))
-                            .disabled(self.locked())
+                            .disabled(self.locked() || s.unfinished_job().is_some())
                             .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::next))),
                     );
                     for (i, title) in s.queued().enumerate() {

@@ -55,11 +55,10 @@ impl State {
         // Receive completion first so the final counters cannot arrive between polls and be lost.
         let result = job.finished.try_recv();
         // A claimed operation may keep running after its queue update is durable.
-        if let Some(rx) = &self.queue_commit
-            && let Ok(queue) = rx.try_recv()
-        {
-            self.queue = queue;
-            self.queue_commit = None;
+        if let Some(rx) = &self.queue_commit {
+            for queue in rx.try_iter() {
+                self.queue = queue;
+            }
         }
         if !job.editing_queue
             && let Some(pack) = &mut self.packing
@@ -82,7 +81,7 @@ impl State {
         };
         let stopped = job.stop.load(Ordering::Relaxed);
         let editing = self.editing_queue();
-        self.job = None;
+        let report = self.job.take().and_then(|mut job| job.pack_report.take());
         self.queue_commit = None;
         if editing {
             self.queue_error = result.err();
@@ -130,6 +129,9 @@ impl State {
         let success = matches!(self.status, Status::Done | Status::Partial);
         if !success {
             self.packing = None;
+        }
+        if let Some(run) = report {
+            self.packing = Some(*run);
         }
         let used = self.used_image.take().filter(|_| success);
         if self.draining {
@@ -198,6 +200,7 @@ impl State {
         match worker {
             Ok(handle) => {
                 self.job = Some(Job {
+                    pack_report: None,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -230,6 +233,7 @@ impl State {
     }
 }
 pub(super) struct Job {
+    pub(super) pack_report: Option<Box<PackRun>>,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,

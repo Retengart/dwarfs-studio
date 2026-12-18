@@ -67,6 +67,7 @@ impl Pending {
             Operation::Pack { .. } => {
                 keep.recompress = o.recompress;
                 keep.privacy = o.privacy;
+                keep.verify_pack = o.verify_pack;
                 keep.memory = o.memory;
                 keep.codec = o.codec;
                 if o.recompress {
@@ -136,6 +137,31 @@ fn serialize_options<S: serde::Serializer>(
     .serialize(serializer)
 }
 
+// A legacy reader must reject an active claim instead of replaying it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Stored<J, P> {
+    Idle(J),
+    Active { running: P, jobs: J },
+}
+struct Reservation(std::fs::File);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // A forked helper may still hold a duplicate descriptor until exec.
+        let _ = self.0.unlock();
+    }
+}
+fn run_lock(path: &std::path::Path, language: Language) -> Result<Reservation, String> {
+    crate::library::sibling_lock(&path.with_file_name("queue-run.lock"))
+        .map(Reservation)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                language.text(Key::QueueActive).to_owned()
+            } else {
+                error.to_string()
+            }
+        })
+}
 #[derive(Clone)]
 struct QueueFile {
     path: std::path::PathBuf,
@@ -144,6 +170,7 @@ struct QueueFile {
 
 #[derive(Clone)]
 pub(super) struct Queue {
+    running: Option<Box<Pending>>,
     jobs: VecDeque<Pending>,
     file: Result<Option<QueueFile>, String>,
 }
@@ -152,32 +179,55 @@ impl Default for Queue {
     fn default() -> Self {
         Self {
             jobs: VecDeque::new(),
+            running: None,
             file: Ok(None),
         }
     }
 }
 
 impl Queue {
+    fn stored(&self) -> Stored<&VecDeque<Pending>, &Pending> {
+        match self.running.as_deref() {
+            None => Stored::Idle(&self.jobs),
+            Some(running) => Stored::Active {
+                running,
+                jobs: &self.jobs,
+            },
+        }
+    }
+    // Held across dispatch and completion. Do not lock the settings directory
+    // for the lifetime of a potentially long-running operation.
+    fn reserve(&self, language: Language) -> Result<Option<Reservation>, String> {
+        let Some(file) = self.file.as_ref().map_err(Clone::clone)? else {
+            return Ok(None);
+        };
+        if let Some(dir) = file.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        run_lock(&file.path, language).map(Some)
+    }
     fn save(&mut self, language: Language) -> Result<(), String> {
+        let _reservation = self.reserve(language)?;
         self.save_until(language, &AtomicBool::new(false))
     }
     fn save_until(&mut self, language: Language, stop: &AtomicBool) -> Result<(), String> {
-        if let Some(file) = self.file.as_mut().map_err(|e| e.clone())? {
+        if let Some(file) = self.file.as_ref().map_err(|e| e.clone())? {
             let _lock = crate::library::lock_file(&file.path).map_err(|e| e.to_string())?;
             if crate::library::read_bytes(&file.path).map_err(|e| e.to_string())? != file.snapshot {
                 return Err(language.text(Key::QueueChanged).into());
             }
-            file.snapshot = Some(
-                crate::library::write_if(&file.path, &self.jobs, || {
-                    // Commit boundary: order this decision with cancel() after all
-                    // blocking preparation, immediately before atomic replacement.
-                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                        return Err(std::io::Error::other(language.text(Key::Cancelled)));
-                    }
-                    Ok(())
-                })
-                .map_err(|e| e.to_string())?,
-            );
+            let snapshot = crate::library::write_if(&file.path, &self.stored(), || {
+                // Commit boundary: order this decision with cancel() after all
+                // blocking preparation, immediately before atomic replacement.
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(std::io::Error::other(language.text(Key::Cancelled)));
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+            if let Ok(Some(file)) = &mut self.file {
+                file.snapshot = Some(snapshot);
+            }
         }
         Ok(())
     }
@@ -209,42 +259,92 @@ impl State {
         path: std::path::PathBuf,
         mut snapshot: Option<Vec<u8>>,
     ) -> Result<(), String> {
-        let mut jobs = self.decode_queue(snapshot.as_deref())?;
+        let mut queue = self.decode_queue(snapshot.as_deref())?;
         if let Some(bytes) = snapshot.as_ref()
-            && serde_json::to_vec(&jobs).map_err(|e| e.to_string())? != *bytes
+            && serde_json::to_vec(&queue.stored()).map_err(|e| e.to_string())? != *bytes
         {
             // Re-read under the lock: another instance may have migrated,
             // added or claimed work since our first read.
             let _lock = crate::library::lock_file(&path).map_err(|e| e.to_string())?;
             let current = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
             if current != snapshot {
-                jobs = self.decode_queue(current.as_deref())?;
+                queue = self.decode_queue(current.as_deref())?;
                 snapshot = current;
             }
             if let Some(bytes) = snapshot.as_ref()
-                && serde_json::to_vec(&jobs).map_err(|e| e.to_string())? != *bytes
+                && serde_json::to_vec(&queue.stored()).map_err(|e| e.to_string())? != *bytes
             {
-                snapshot = Some(crate::library::write(&path, &jobs).map_err(|e| e.to_string())?);
+                let _reservation = run_lock(&path, self.language)?;
+                snapshot =
+                    Some(crate::library::write(&path, &queue.stored()).map_err(|e| e.to_string())?);
             }
         }
-        self.queue = Queue {
-            jobs,
-            file: Ok(Some(QueueFile { path, snapshot })),
-        };
+        queue.file = Ok(Some(QueueFile { path, snapshot }));
+        self.queue = queue;
         Ok(())
     }
 
-    fn decode_queue(&self, snapshot: Option<&[u8]>) -> Result<VecDeque<Pending>, String> {
-        let mut jobs: VecDeque<Pending> = match snapshot {
-            Some(data) => serde_json::from_slice(data).map_err(|e| e.to_string())?,
-            None => Default::default(),
-        };
-        for job in &mut jobs {
+    fn decode_queue(&self, snapshot: Option<&[u8]>) -> Result<Queue, String> {
+        let mut queue = Queue::default();
+        if let Some(data) = snapshot {
+            match serde_json::from_slice(data).map_err(|e| e.to_string())? {
+                Stored::Idle(jobs) => queue.jobs = jobs,
+                Stored::Active { running, jobs } => {
+                    queue.jobs = jobs;
+                    queue.running = Some(running);
+                }
+            }
+        }
+        for job in queue.jobs.iter_mut().chain(queue.running.as_deref_mut()) {
             job.validate(self.language)?;
             #[cfg(feature = "bundled")]
             job.tools.share_directory(&self.tools);
         }
-        Ok(jobs)
+        Ok(queue)
+    }
+    pub fn reload_queue(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let path = match &self.queue.file {
+            Ok(Some(file)) => Ok(file.path.clone()),
+            _ => crate::library::location().map(|p| p.with_file_name("queue.json")),
+        };
+        let language = self.language;
+        let tools = self.tools.clone();
+        let (send, receive) = mpsc::sync_channel(1);
+        self.start(Key::Queue, false, move |_, _| {
+            let mut reader = State::new(None);
+            reader.language = language;
+            reader.tools = tools;
+            reader.load_queue(path.map_err(|e| e.to_string())?)?;
+            send.send(reader.queue)
+                .map_err(|_| language.text(Key::Disconnected).to_owned())?;
+            Ok(Report {
+                image: None,
+                details: None,
+                partial: false,
+                output: String::new(),
+            })
+        });
+        if self.busy() {
+            self.queue_commit = Some(receive);
+        }
+    }
+    pub fn unfinished_job(&self) -> Option<&str> {
+        self.queue.running.as_ref().map(|job| job.title.as_str())
+    }
+    pub fn resolve_unfinished(&mut self, requeue: bool) {
+        if self.busy() {
+            return;
+        }
+        let mut queue = self.queue.clone();
+        if let Some(job) = queue.running.take() {
+            if requeue {
+                queue.jobs.push_front(*job);
+            }
+            self.commit_queue(queue, None);
+        }
     }
 
     pub fn editing_queue(&self) -> bool {
@@ -319,7 +419,7 @@ impl State {
     }
 
     pub fn next(&mut self) {
-        if self.busy() {
+        if self.busy() || self.queue.running.is_some() {
             return;
         }
         if !self.draining {
@@ -334,7 +434,7 @@ impl State {
 
     fn commit_queue(&mut self, mut queue: Queue, claim: Option<Pending>) {
         let language = self.language;
-        let (send, receive) = mpsc::sync_channel(1);
+        let (send, receive) = mpsc::sync_channel(2);
         let (label, cancellable, packing) = match &claim {
             Some(job) => (
                 job.operation.active_key(),
@@ -349,12 +449,21 @@ impl State {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(language.text(Key::Cancelled).into());
             }
-            queue.save_until(language, stop)?;
-            send.send(queue)
-                .map_err(|_| language.text(Key::Disconnected).to_owned())?;
+            let _reservation = queue.reserve(language)?;
+            let disconnected = |_| language.text(Key::Disconnected).to_owned();
             if let Some(job) = claim {
-                job.operation.run(&job.tools, stop, update)
+                queue.running = Some(Box::new(job));
+                queue.save_until(language, stop)?;
+                send.send(queue.clone()).map_err(disconnected)?;
+                let job = queue.running.take().expect("just claimed");
+                let result = job.operation.run(&job.tools, stop, update);
+                // Even a cancelled operation has finished and must not be replayed.
+                queue.save_until(language, &AtomicBool::new(false))?;
+                send.send(queue).map_err(disconnected)?;
+                result
             } else {
+                queue.save_until(language, stop)?;
+                send.send(queue).map_err(disconnected)?;
                 Ok(Report {
                     image: None,
                     details: None,
@@ -408,5 +517,49 @@ mod tests {
         stop.store(false, std::sync::atomic::Ordering::SeqCst);
         claim.save_until(state.language, &stop).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+    }
+    #[test]
+    fn interrupted_claim_requires_explicit_recovery_and_never_steals_a_live_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let mut first = State::new(Some("/sample.dwarfs".into()));
+        first.load_queue(path.clone()).unwrap();
+        first.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+        first.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+        let mut second = State::new(None);
+        second.load_queue(path.clone()).unwrap();
+        second.output = "prior report".into();
+
+        // Simulate exit after recording the claim, before recording the result.
+        let mut queue = first.queue.clone();
+        let lease = queue.reserve(first.language).unwrap();
+        queue.running = queue.jobs.pop_front().map(Box::new);
+        queue
+            .save_until(first.language, &AtomicBool::new(false))
+            .unwrap();
+        second.reload_queue();
+        super::super::tests::wait(&mut second);
+        assert_eq!(second.output, "prior report");
+        assert_eq!(second.unfinished_job(), first.queued().next());
+        assert!(second.queued().eq(first.queued().skip(1)));
+        second.next();
+        assert!(!second.busy());
+        second.resolve_unfinished(true);
+        super::super::tests::wait(&mut second);
+        assert_eq!(
+            second.take_queue_error().unwrap(),
+            second.language.text(Key::QueueActive)
+        );
+        assert!(second.unfinished_job().is_some());
+        drop(lease);
+        second.resolve_unfinished(true);
+        super::super::tests::wait(&mut second);
+        assert!(second.take_queue_error().is_none());
+        assert!(second.unfinished_job().is_none());
+        assert!(second.queued().eq(first.queued()));
+        assert_eq!(second.output, "prior report");
+        first.load_queue(path).unwrap();
+        assert!(first.queued().eq(second.queued()));
+        assert!(first.unfinished_job().is_none());
     }
 }

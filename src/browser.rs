@@ -1,6 +1,7 @@
 //! Browse the structured tree, never split a --list listing on newlines.
 use crate::locale::{Key, message};
-use serde::Deserialize;
+mod compare;
+mod parser;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -12,33 +13,16 @@ pub enum Action {
     Clear,
 }
 
-#[derive(Deserialize)]
-struct Listing {
-    root: Node,
-}
-
-#[derive(Deserialize)]
-struct Node {
-    #[serde(default)]
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-    inode: Option<u64>,
-    inodes: Option<Vec<Node>>,
-    size: Option<u64>,
-    modestring: Option<String>,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Entry {
-    path: String,
-    depth: usize,
+    path: Box<str>,
+    depth: u8,
     directory: bool,
     selectable: bool,
     regular: bool,
     inode: Option<u64>,
     size: Option<u64>,
-    modestring: Option<String>,
+    modestring: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +32,45 @@ pub struct SearchResult {
     matches: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionTotals {
+    pub paths: usize,
+    pub bytes: Option<u64>,
+}
+
+impl Default for SelectionTotals {
+    fn default() -> Self {
+        Self {
+            paths: 0,
+            bytes: Some(0),
+        }
+    }
+}
+
+// Entries are in preorder. A selected directory covers its descendants even
+// when collapsed or filtered. Ignore explicit selections inside that range.
+fn selected_entries<'a>(
+    entries: &'a [Entry],
+    selected: &'a BTreeSet<usize>,
+) -> impl Iterator<Item = &'a Entry> {
+    let mut roots = selected.iter().copied();
+    let mut next = 0;
+    let mut depth = 0;
+    std::iter::from_fn(move || {
+        loop {
+            if entries.get(next).is_none_or(|entry| entry.depth <= depth) {
+                next = roots.find(|&i| i >= next)?;
+                depth = entries[next].depth;
+            }
+            let entry = &entries[next];
+            next += 1;
+            if entry.selectable && !entry.directory {
+                return Some(entry);
+            }
+        }
+    })
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Browser {
     loaded: bool,
@@ -55,14 +78,10 @@ pub struct Browser {
     entries: Arc<Vec<Entry>>,
     expanded: BTreeSet<usize>,
     selected: BTreeSet<usize>,
+    totals: SelectionTotals,
     query: String,
     visible: Vec<usize>,
     matches: Vec<usize>,
-}
-
-enum TreeError {
-    Invalid,
-    Limit,
 }
 
 impl Browser {
@@ -75,86 +94,6 @@ impl Browser {
             ..Self::default()
         }
     }
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
-        Self::parse_with_budget(bytes, 128 * 1024 * 1024)
-    }
-
-    fn parse_with_budget(bytes: &[u8], mut budget: usize) -> Result<Self, String> {
-        let invalid = || message(Key::BrowserInvalid).to_owned();
-        let listing: Listing = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-        if listing.root.kind != "directory" {
-            return Err(invalid());
-        }
-        let mut entries = Vec::new();
-        match Self::append(
-            &mut entries,
-            listing.root.inodes.ok_or_else(invalid)?,
-            "",
-            0,
-            &mut budget,
-        ) {
-            Err(TreeError::Limit) => return Ok(Self::limited()),
-            Err(TreeError::Invalid) => return Err(invalid()),
-            Ok(_) => {}
-        }
-        let mut tree = Self {
-            loaded: true,
-            entries: Arc::new(entries),
-            ..Self::default()
-        };
-        tree.refresh();
-        Ok(tree)
-    }
-
-    // Limit expansion of shared path prefixes in untrusted images.
-    fn append(
-        entries: &mut Vec<Entry>,
-        nodes: Vec<Node>,
-        prefix: &str,
-        depth: usize,
-        budget: &mut usize,
-    ) -> Result<bool, TreeError> {
-        let mut any = false;
-        for node in nodes {
-            let name = node.name;
-            if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0', '\u{fffd}']) {
-                return Err(TreeError::Invalid);
-            }
-            let path = format!("{prefix}{name}");
-            *budget = budget
-                .checked_sub(path.len() + size_of::<Entry>())
-                .ok_or(TreeError::Limit)?;
-            let i = entries.len();
-            let directory = node.kind == "directory";
-            let selectable = matches!(node.kind.as_str(), "file" | "link");
-            entries.push(Entry {
-                path,
-                depth,
-                directory,
-                selectable,
-                regular: node.kind == "file",
-                inode: node.inode,
-                size: node.size,
-                modestring: node
-                    .modestring
-                    .filter(|m| m.len() <= 16 && m.bytes().all(|c| c.is_ascii_graphic())),
-            });
-            if directory {
-                let child_prefix = format!("{}/", entries[i].path);
-                // dwarfsextract's pattern mode skips empty directories.
-                entries[i].selectable = Self::append(
-                    entries,
-                    node.inodes.ok_or(TreeError::Invalid)?,
-                    &child_prefix,
-                    depth + 1,
-                    budget,
-                )?;
-            }
-            any |= entries[i].selectable;
-        }
-        Ok(any)
-    }
-
     pub fn is_loaded(&self) -> bool {
         self.loaded
     }
@@ -163,6 +102,30 @@ impl Browser {
         self.selected.len()
     }
 
+    pub fn selection_totals(&self) -> SelectionTotals {
+        self.totals
+    }
+
+    // Only the explicit space check allocates an inode set, off the UI thread.
+    pub(crate) fn unique_size_job(
+        &self,
+    ) -> impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<Option<u64>, String> + use<> {
+        let entries = self.entries.clone();
+        let selected = self.selected.clone();
+        move |stop| {
+            let mut inodes = std::collections::HashSet::new();
+            let mut bytes = Some(0u64);
+            for entry in selected_entries(&entries, &selected) {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(message(Key::Cancelled).into());
+                }
+                if entry.regular && entry.inode.is_none_or(|inode| inodes.insert(inode)) {
+                    bytes = bytes.and_then(|total| total.checked_add(entry.size?));
+                }
+            }
+            Ok(bytes)
+        }
+    }
     pub(crate) fn patterns(&self) -> Vec<String> {
         self.selected.iter().map(|&i| self.pattern(i)).collect()
     }
@@ -202,7 +165,7 @@ impl Browser {
             if entry.depth > depth {
                 continue;
             }
-            depth = entry.depth + usize::from(self.expanded.contains(&i));
+            depth = entry.depth + u8::from(self.expanded.contains(&i));
             self.visible.push(i);
         }
     }
@@ -222,7 +185,7 @@ impl Browser {
                         ascii.make_ascii_lowercase();
                         ascii.contains(&needle)
                     } else {
-                        unicase::UniCase::new(&entry.path)
+                        unicase::UniCase::new(entry.path.as_ref())
                             .to_folded_case()
                             .contains(&needle)
                     };
@@ -260,8 +223,21 @@ impl Browser {
                 if self.entries.get(i).is_some_and(|e| e.selectable) && !self.selected.remove(&i) {
                     self.selected.insert(i);
                 }
+                let mut totals = SelectionTotals::default();
+                for entry in selected_entries(&self.entries, &self.selected) {
+                    totals.paths += 1;
+                    if entry.regular {
+                        totals.bytes = totals
+                            .bytes
+                            .and_then(|total| total.checked_add(entry.size?));
+                    }
+                }
+                self.totals = totals;
             }
-            Action::Clear => self.selected.clear(),
+            Action::Clear => {
+                self.selected.clear();
+                self.totals = SelectionTotals::default();
+            }
         }
     }
 
@@ -287,7 +263,11 @@ impl Browser {
             } else {
                 entry.path.rsplit('/').next()?
             },
-            depth: if searching { 0 } else { entry.depth },
+            depth: if searching {
+                0
+            } else {
+                usize::from(entry.depth)
+            },
             directory: entry.directory,
             expanded: self.expanded.contains(&index),
             foldable: entry.directory
@@ -377,11 +357,11 @@ mod tests {
     #[test]
     fn expanded_paths_can_exhaust_the_tree_budget_without_losing_export() {
         let listing = br#"{"root":{"type":"directory","inodes":[{"name":"a","type":"directory","inodes":[{"name":"b","type":"file"}]}]}}"#;
-        let tree = Browser::parse_with_budget(listing, 2 * size_of::<Entry>() + 3).unwrap();
+        let tree = Browser::parse_with_budget(&listing[..], 2 * size_of::<Entry>() + 3).unwrap();
         assert!(tree.is_loaded() && tree.over_limit);
         assert_eq!(tree.visible_count(), 0);
         let invalid = br#"{"root":{"type":"directory","inodes":[{"name":"..","type":"file"}]}}"#;
-        assert!(Browser::parse_with_budget(invalid, 0).is_err());
+        assert!(Browser::parse_with_budget(&invalid[..], 0).is_err());
     }
 
     #[test]
@@ -442,7 +422,7 @@ mod tests {
         let index = tree
             .entries
             .iter()
-            .position(|e| e.path == "test.png")
+            .position(|e| e.path.as_ref() == "test.png")
             .unwrap();
         let properties = tree.properties(index).unwrap();
         assert!(properties.regular && properties.inode.is_some());
@@ -456,7 +436,11 @@ mod tests {
         )?;
         assert!(matches!(preview, crate::operations::FilePreview::Image(pixels) if pixels == png));
         for path in ["folder/deep/ok", "*", "i:test"] {
-            let index = tree.entries.iter().position(|e| e.path == path).unwrap();
+            let index = tree
+                .entries
+                .iter()
+                .position(|e| e.path.as_ref() == path)
+                .unwrap();
             let preview = crate::operations::read_file(
                 &tools,
                 &image,
@@ -471,7 +455,7 @@ mod tests {
             let index = tree
                 .entries
                 .iter()
-                .position(|e| e.path == path)
+                .position(|e| e.path.as_ref() == path)
                 .expect("fixture entry");
             tree.update(Action::Select(index));
         }
