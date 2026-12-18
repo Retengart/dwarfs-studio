@@ -13,7 +13,7 @@ See [capabilities and limitations](capabilities.md) for the scope of each check.
 3. Choose a compression level. The default is 7. Lower levels favor speed. Levels 8 and 9 may use LZMA and slow down reads.
 4. Enable **Verify integrity before saving** to check blocks before publishing a new or recompressed image. This option starts off. A failed check or cancellation before publication leaves the requested destination unused.
 5. Start creation. The progress panel reports elapsed time, scanned data, blocks, memory and available tool counters. Whole-file duplicates and savings from segmentation are separate measurements. The final ratio, savings or growth and average packing speed use rounded input counters. Speed excludes verification.
-6. **Save JSON with SHA-256** reads the published image again using `/usr/bin/sha256sum`. The report contains the whole-image digest and counters. It omits paths and command logs.
+6. **Save JSON with SHA-256** reads the published image again and computes its digest in Studio. If the file changes or is replaced, export fails without publishing the report. The report contains the whole-image digest and counters. It omits paths and command logs.
 
 ### Choose a level automatically
 

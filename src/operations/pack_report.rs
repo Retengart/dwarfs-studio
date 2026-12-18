@@ -1,7 +1,9 @@
 //! Export only the completed job's counters and digest. Logs may contain private paths.
-use super::{Key, PackMetrics, Report, Result, checked, inspect, message, tool};
+use super::{Key, PackMetrics, Report, Result, compare, inspect, message};
 use rustix::fs::{Mode, OFlags, open};
-use std::{fs::File, os::fd::AsRawFd, path::Path, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    fmt::Write, fs::File, os::fd::AsRawFd, path::Path, sync::atomic::AtomicBool, time::Duration,
+};
 
 impl PackMetrics {
     pub(crate) fn export_report(
@@ -29,19 +31,18 @@ impl PackMetrics {
             if !matches(&before) {
                 return Err(changed());
             }
-            let mut cmd = tool("/usr/bin/sha256sum");
-            cmd.stdin(
-                File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
-                    .map_err(|e| e.to_string())?,
-            );
-            let digest = checked(cmd, stop, false, &mut |_| {})?;
-            let hash = digest
-                .strip_suffix("  -")
-                .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-                .ok_or_else(|| message(Key::InvalidOutput).to_owned())?;
-            let after = image.symlink_metadata().map_err(|_| changed())?;
-            if !matches(&after) {
+            let mut file = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+                .map_err(|e| e.to_string())?;
+            let digest = compare::hash(&mut file, stop)?;
+            // The original inode may have changed, or the path may now point elsewhere.
+            if !matches(&file.metadata().map_err(|_| changed())?)
+                || !matches(&image.symlink_metadata().map_err(|_| changed())?)
+            {
                 return Err(changed());
+            }
+            let mut hash = String::with_capacity(64);
+            for byte in digest {
+                write!(hash, "{byte:02x}").expect("writing to a String cannot fail");
             }
             let estimates = self.estimates().map(|(saved, ratio, speed)| {
                 serde_json::json!({

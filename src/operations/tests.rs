@@ -394,6 +394,10 @@ fn packing_report_hashes_only_the_original_publication_and_omits_paths()
     assert!(export(&stop).is_err());
     assert!(!report.exists());
     fs::rename(&image, &staged)?;
+    std::os::unix::fs::symlink(&staged, &image)?;
+    assert!(export(&stop).is_err());
+    assert!(!report.exists());
+    fs::remove_file(&image)?;
     fs::write(&image, b"456")?;
     assert!(export(&stop).is_err());
     assert!(!report.exists());
