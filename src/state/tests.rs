@@ -16,6 +16,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
     let (release, gate) = mpsc::channel();
     state.start(Key::RunningPack, true, move |stop, update| {
         update(Update {
+            pack: None,
             percent: Some(50),
             output: "partial".into(),
         });
@@ -45,6 +46,7 @@ fn only_successful_publication_replaces_the_selected_image() {
     assert_eq!(state.field(Field::Image), "original.dwarfs");
     state.start(Key::RunningPack, true, |_, _| {
         Ok(Report {
+            details: None,
             partial: false,
             image: Some("new.dwarfs".into()),
             output: "done".into(),
@@ -85,4 +87,162 @@ fn shutdown_does_not_wait_forever_for_uninterruptible_io() {
     let _ = release.send(());
     assert!(start.elapsed() < Duration::from_secs(3));
     assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+}
+
+#[test]
+fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("src");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("test"), b"data").unwrap();
+    let mut state = State::new(None);
+    *state.field_mut(Field::Source) = source.display().to_string();
+    *state.field_mut(Field::Level) = "0".into();
+    for file in ["first", "first", "last"] {
+        *state.field_mut(Field::Archive) = root.path().join(file).display().to_string();
+        state.enqueue(Action::Pack).unwrap();
+    }
+    state.options.recompress = true;
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.queued().count(), 1);
+    assert!(root.path().join("first.dwarfs").is_file());
+    assert!(!root.path().join("last.dwarfs").exists());
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done);
+    assert!(root.path().join("last.dwarfs").is_file());
+}
+
+#[test]
+fn restored_queue_requires_manual_start_and_never_replays_consumed_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut first = State::new(Some("sample.dwarfs".into()));
+    first.load_queue(path.clone()).unwrap();
+    first.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+    first.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+    let mut restored = State::new(None);
+    restored.load_queue(path.clone()).unwrap();
+    assert!(!restored.busy());
+    assert!(restored.queued().eq(first.queued()));
+    restored.dequeue(0);
+    restored.next();
+    assert!(restored.busy());
+    let mut again = State::new(None);
+    again.load_queue(path).unwrap();
+    assert_eq!(again.queued().count(), 0);
+}
+
+#[test]
+fn invalid_queue_cannot_schedule_privileged_actions_or_supply_display_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("sample.dwarfs".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+    let mut data: serde_json::Value = crate::library::read(&path).unwrap();
+    data[0]["operation"] = serde_json::json!({"Unmount":{"mountpoint":"/tmp"}});
+    data[0]["title"] = "Inspect".into();
+    crate::library::write(&path, &data).unwrap();
+    let mut again = State::new(None);
+    assert!(again.load_queue(path).is_err());
+    assert!(!again.busy());
+    assert_eq!(again.queued().count(), 0);
+}
+
+#[test]
+fn failed_queue_update_keeps_the_waiting_job_and_prevents_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("sample.dwarfs".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    state.next();
+    assert_eq!(state.status, Status::Failed);
+    assert!(!state.busy());
+    assert_eq!(state.queued().count(), 1);
+}
+
+#[test]
+fn image_suffix_is_applied_once_only_to_new_image_names() {
+    for name in ["", "/tmp/", ".", "..", "a.dwarfs", "a.DWARFS", "a.img"] {
+        assert_eq!(State::archive_name(name), name);
+    }
+    assert_eq!(
+        State::archive_name("dir.v1/мой образ"),
+        "dir.v1/мой образ.dwarfs"
+    );
+    let mut state = State::new(None);
+    *state.field_mut(Field::Archive) = "backup".into();
+    assert!(
+        state
+            .preview(Action::Pack)
+            .unwrap()
+            .contains("backup.dwarfs")
+    );
+    *state.field_mut(Field::Destination) = "output".into();
+    assert!(
+        !state
+            .preview(Action::Extract)
+            .unwrap()
+            .contains("output.dwarfs")
+    );
+}
+
+#[test]
+fn inspect_requires_an_open_image_without_breaking_large_image_export() {
+    let mut state = State::new(None);
+    state.page = Page::Inspect;
+    state.load_tree();
+    for &action in Page::Inspect.actions() {
+        assert!(!state.can_run(action));
+        state.run(action);
+        assert!(!state.busy());
+        assert_eq!(state.status, Status::Ready);
+    }
+    assert_eq!(
+        Page::Inspect.actions(),
+        &[
+            Action::Inspect(Inspect::Summary),
+            Action::Inspect(Inspect::Verify),
+            Action::Inspect(Inspect::Sha256)
+        ]
+    );
+    assert!(!state.can_run(Action::Mount));
+    assert!(!state.can_run(Action::Extract));
+    state.select_image("large.dwarfs".into());
+    assert!(!state.can_run(Action::Inspect(Inspect::Verify)));
+    state.browser = crate::browser::Browser::limited();
+    assert!(state.can_run(Action::Inspect(Inspect::Verify)));
+    state.select_image(String::new());
+    assert!(!state.can_run(Action::Inspect(Inspect::Verify)));
+}
+
+#[test]
+fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("input");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("file"), b"small").unwrap();
+    let dest = dir.path().join("output.dwarfs");
+    let mut s = State::new(None);
+    *s.field_mut(Field::Source) = src.display().to_string();
+    *s.field_mut(Field::Archive) = dest.display().to_string();
+    *s.field_mut(Field::Level) = "0".into();
+    s.run(Action::Pack);
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    let metrics = &s.packing.as_ref().unwrap().metrics;
+    assert_eq!(metrics.image_bytes, Some(dest.metadata().unwrap().len()));
+    assert_eq!(metrics.files, Some(1));
+    assert_eq!(metrics.original, "5 B");
+    assert!(!s.output.contains("compressed filesystem:"));
+    s.run(Action::Pack);
+    wait(&mut s);
+    assert_eq!(s.status, Status::Failed);
+    assert!(s.packing.is_none());
 }

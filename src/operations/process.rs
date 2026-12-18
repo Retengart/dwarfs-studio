@@ -1,5 +1,5 @@
 //! Cancellable child processes and bounded, nonblocking output capture.
-use super::{Result, Update};
+use super::{Result, Update, pack_progress::PackProgress};
 use crate::locale::Key;
 use crate::locale::message;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -24,10 +24,48 @@ pub(super) fn tool(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-pub(super) fn checked(
+// A concurrent fork may briefly retain the newly unpacked executable's
+// CLOEXEC writer until exec. ETXTBSY means no command has run yet.
+fn spawn(cmd: &mut Command, stop: &AtomicBool) -> Result<Child> {
+    let mut delay = 1;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(message(Key::Cancelled).into());
+        }
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && delay <= 64 => {
+                thread::sleep(Duration::from_millis(delay));
+                delay *= 2;
+            }
+            Err(e) => return Err(format!("{}: {e}", cmd.get_program().to_string_lossy())),
+        }
+    }
+}
+
+pub(crate) fn checked(
     cmd: Command,
     stop: &AtomicBool,
     has_percent: bool,
+    on_update: &mut dyn FnMut(Update),
+) -> Result<String> {
+    run_checked(cmd, stop, has_percent, None, on_update)
+}
+
+pub(super) fn checked_pack(
+    cmd: Command,
+    stop: &AtomicBool,
+    image: &Path,
+    on_update: &mut dyn FnMut(Update),
+) -> Result<String> {
+    run_checked(cmd, stop, true, Some(image), on_update)
+}
+
+fn run_checked(
+    cmd: Command,
+    stop: &AtomicBool,
+    has_percent: bool,
+    image: Option<&Path>,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
     let program = Path::new(cmd.get_program())
@@ -35,15 +73,7 @@ pub(super) fn checked(
         .and_then(OsStr::to_str)
         .unwrap_or("DwarFS")
         .to_owned();
-    let (status, bytes, truncated) = read_command(cmd, stop, has_percent, |bytes, truncated| {
-        let output = log_preview(bytes, truncated, has_percent);
-        let percent = if has_percent {
-            reported_percent(&output)
-        } else {
-            None
-        };
-        on_update(Update { output, percent });
-    })?;
+    let (status, bytes, truncated) = read_command(cmd, stop, has_percent, image, on_update)?;
     let log = log_preview(&bytes, truncated, has_percent);
     if status.success() {
         Ok(log)
@@ -107,11 +137,24 @@ pub(super) fn log_preview(bytes: &[u8], truncated: bool, recent: bool) -> String
     log
 }
 
+fn append(bytes: &mut Vec<u8>, chunk: &[u8], recent: bool, truncated: &mut bool) -> bool {
+    let excess = (bytes.len() + chunk.len()).saturating_sub(LIMIT);
+    let changed = !chunk.is_empty() && (recent || bytes.len() < LIMIT || !*truncated);
+    *truncated |= excess > 0;
+    if recent {
+        bytes.extend_from_slice(chunk);
+        bytes.drain(..excess);
+    } else {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(LIMIT - bytes.len())]);
+    }
+    changed
+}
 pub(super) fn read_command(
     mut cmd: Command,
     stop: &AtomicBool,
     recent: bool,
-    mut on_output: impl FnMut(&[u8], bool),
+    image: Option<&Path>,
+    on_update: &mut dyn FnMut(Update),
 ) -> Result<(ExitStatus, Vec<u8>, bool)> {
     if stop.load(Ordering::Relaxed) {
         return Err(message(Key::Cancelled).into());
@@ -121,14 +164,13 @@ pub(super) fn read_command(
     fcntl_setfl(&reader, flags | OFlags::NONBLOCK).map_err(|e| e.to_string())?;
     cmd.stderr(writer.try_clone().map_err(|e| e.to_string())?)
         .stdout(writer);
-    let mut child = RunningChild(
-        cmd.spawn()
-            .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?,
-    );
+    let mut child = RunningChild(spawn(&mut cmd, stop)?);
     drop(cmd);
     let mut bytes = Vec::new();
     let mut truncated = false;
     let mut changed = false;
+    let mut pack = image.map(|_| PackProgress::default());
+    let mut diagnostics = Vec::new();
     let mut next_update = Instant::now();
     let mut buffer = [0; 8192];
     let status = loop {
@@ -142,16 +184,15 @@ pub(super) fn read_command(
                 Ok(0) => break,
                 Ok(size) => {
                     has_data = true;
-                    if recent {
-                        let excess = (bytes.len() + size).saturating_sub(LIMIT);
-                        bytes.drain(..excess);
-                        truncated |= excess > 0;
-                    }
-                    let keep = size.min(LIMIT - bytes.len());
-                    bytes.extend_from_slice(&buffer[..keep]);
-                    let clipped = keep < size;
-                    changed |= keep > 0 || (clipped && !truncated);
-                    truncated |= clipped;
+                    let chunk = if let Some(progress) = &mut pack {
+                        diagnostics.clear();
+                        progress.consume(&buffer[..size], &mut diagnostics);
+                        changed = true;
+                        diagnostics.as_slice()
+                    } else {
+                        &buffer[..size]
+                    };
+                    changed |= append(&mut bytes, chunk, recent, &mut truncated);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -160,14 +201,34 @@ pub(super) fn read_command(
                 }
             }
         }
-        if let Some(status) = finished {
-            break status;
-        }
         let now = Instant::now();
-        if changed && now >= next_update {
-            on_output(&bytes, truncated);
+        if finished.is_some()
+            && let (Some(progress), Some(image)) = (&mut pack, image)
+        {
+            diagnostics.clear();
+            progress.consume(b"\n", &mut diagnostics);
+            append(&mut bytes, &diagnostics, true, &mut truncated);
+            progress.metrics.image_bytes = image.metadata().ok().map(|m| m.len());
+        }
+        if (changed && now >= next_update) || (finished.is_some() && pack.is_some()) {
+            let output = log_preview(&bytes, truncated, recent);
+            let percent = if let Some(progress) = &pack {
+                progress.percent
+            } else if recent {
+                reported_percent(&output)
+            } else {
+                None
+            };
+            on_update(Update {
+                output,
+                percent,
+                pack: pack.as_ref().map(|p| p.metrics.clone()),
+            });
             next_update = now + Duration::from_millis(200);
             changed = false;
+        }
+        if let Some(status) = finished {
+            break status;
         }
         if !has_data {
             thread::sleep(Duration::from_millis(35));
@@ -176,7 +237,7 @@ pub(super) fn read_command(
     Ok((status, bytes, truncated))
 }
 
-/// Only report commands use separate stdout and stderr. Drain both concurrently:
+/// Report and preview commands use separate stdout and stderr. Drain both concurrently:
 /// a full diagnostic pipe must never prevent the next output write.
 pub(super) fn stream_report(
     mut cmd: Command,
@@ -195,10 +256,7 @@ pub(super) fn stream_report(
     let (stdout, out) = io::pipe().map_err(|e| e.to_string())?;
     let (stderr, err) = io::pipe().map_err(|e| e.to_string())?;
     cmd.stdout(out).stderr(err);
-    let mut child = RunningChild(
-        cmd.spawn()
-            .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?,
-    );
+    let mut child = RunningChild(spawn(&mut cmd, stop)?);
     drop(cmd);
 
     let mut fds = vec![
@@ -223,7 +281,7 @@ pub(super) fn stream_report(
                 return Ok(ControlFlow::Continue(()));
             }
             return Err(format!(
-                "dwarfsck ({status})\n{}",
+                "DwarFS ({status})\n{}",
                 log_preview(&diagnostics, truncated, false)
             ));
         }

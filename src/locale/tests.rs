@@ -115,7 +115,7 @@ fn translations_preserve_keys_and_paths() {
 
 #[test]
 fn broken_or_incomplete_translation_falls_back_to_english() {
-    static EXAMPLE: Catalog = Catalog::new(["hello = Hello", "hello = {", "different = Foo"]);
+    static EXAMPLE: Catalog<3> = Catalog::new(["hello = Hello", "hello = {", "different = Foo"]);
     assert_eq!(EXAMPLE.text(Language::German, "hello"), "Hello");
     assert_eq!(EXAMPLE.text(Language::Russian, "hello"), "Hello");
 }
@@ -123,6 +123,8 @@ fn broken_or_incomplete_translation_falls_back_to_english() {
 #[test]
 #[should_panic(expected = "invalid de catalog")]
 fn a_missing_path_is_rejected_even_when_the_keys_match() {
-    let catalog = Catalog::new(["test = { $path }", "test = Datei", "test = { $path }"]);
+    let mut files = ["test = { $path }"; Language::ALL.len()];
+    files[Language::German as usize] = "test = Datei";
+    let catalog = Catalog::new(files);
     catalog.validate();
 }

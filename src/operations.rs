@@ -1,7 +1,14 @@
 //! Typed DwarFS commands. Arguments are always passed directly to the executable.
+mod details;
 #[cfg(test)]
 mod integration;
+pub use details::{DetailSection, size};
+mod pack_progress;
+pub use pack_progress::PackMetrics;
 mod paths;
+mod preview;
+pub use preview::FilePreview;
+pub(crate) use preview::read_file;
 mod process;
 mod tools;
 pub(crate) use tools::Tools;
@@ -11,7 +18,8 @@ mod tests;
 use crate::locale::{Key, PathKey};
 use crate::locale::{message, with_path};
 use paths::{destination, existing, publish, resolve, staging, trusted_directory, trusted_owner};
-use process::{checked, log_preview, read_command, tool};
+pub(crate) use process::checked;
+use process::{log_preview, read_command, tool};
 use rustix::fs::{Mode, OFlags, XattrFlags, fremovexattr, fsetxattr, open};
 use std::{
     fs,
@@ -31,10 +39,12 @@ const BWRAP: &str = "/usr/bin/bwrap";
 #[derive(Clone, Debug)]
 pub enum Export {
     Files,
+    Raw,
     Json,
     Sha256,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum Operation {
     Pack {
         source: PathBuf,
@@ -68,9 +78,10 @@ pub(crate) enum Operation {
     },
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) enum Inspect {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Inspect {
     Summary,
+    Raw,
     List,
     Verify,
     Sha256,
@@ -79,19 +90,21 @@ pub(crate) enum Inspect {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Report {
+    pub(crate) details: Option<DetailSection>,
     pub(crate) partial: bool,
     pub(crate) output: String,
     pub(crate) image: Option<PathBuf>,
 }
 
 pub(crate) struct Update {
+    pub(crate) pack: Option<PackMetrics>,
     pub(crate) output: String,
     pub(crate) percent: Option<u8>,
 }
 
 type Result<T> = std::result::Result<T, String>;
 
-pub(crate) fn valid_attribute_name(name: &str) -> bool {
+pub fn valid_attribute_name(name: &str) -> bool {
     name.strip_prefix("user.")
         .is_some_and(|suffix| !suffix.is_empty())
         && name.len() <= 255
@@ -137,32 +150,44 @@ impl Operation {
             } => {
                 // Refuse shared or replaceable components before resolving the input.
                 let source = std::path::absolute(source).map_err(|e| e.to_string())?;
-                trusted_directory(&source, false)?;
-                let source = existing(&source, true)?;
+                if !tools.options.recompress {
+                    trusted_directory(&source, false)?;
+                }
+                let source = existing(&source, !tools.options.recompress)?;
                 let output = destination(&output)?;
                 if output.starts_with(&source) {
                     return Err(message(Key::OutsideSource).into());
                 }
                 let stage = staging(&output)?;
                 let image = stage.path().join("image.dwarfs");
-                let mut cmd = tools.command(MKDWARFS)?;
+                let mut cmd = if tools.options.recompress {
+                    sandbox(tools, MKDWARFS, &source, Some(stage.path()))?
+                } else {
+                    tools.command(MKDWARFS)?
+                };
                 if cfg!(feature = "bundled") && Path::new(cmd.get_program()).starts_with(&source) {
                     return Err(message(Key::OutsideSource).into());
                 }
-                cmd.arg("--input")
-                    .arg(source)
-                    .arg("--output")
-                    .arg(&image)
-                    .arg("--compress-level")
-                    .arg(level.to_string())
-                    .args(["--progress", "simple"]);
-                let log = checked(cmd, stop, true, on_update)?;
+                let (input, target) = if tools.options.recompress {
+                    (
+                        Path::new("/input.dwarfs"),
+                        Path::new("/output/image.dwarfs"),
+                    )
+                } else {
+                    (source.as_path(), image.as_path())
+                };
+                pack_args(&mut cmd, tools, input, target, level)?;
+                tools.options.input_files(&mut cmd, Some(input))?;
+                let log = process::checked_pack(cmd, stop, &image, on_update)?;
                 publish(&image, &output, stop)?;
                 let log = format!("{}\n\n{log}", with_path(PathKey::Saved, &output));
                 published_image = Some(output);
                 log
             }
             Self::Inspect { image, mode } => {
+                if matches!(mode, Inspect::Summary) {
+                    return DetailSection::Overview.load(tools, &image, stop);
+                }
                 let cmd = inspect_command(tools, &image, mode)?;
                 if matches!(mode, Inspect::List) {
                     return list_preview(cmd, stop);
@@ -172,7 +197,7 @@ impl Operation {
                     match mode {
                         Inspect::List => message(Key::EmptyImage).into(),
                         Inspect::Verify => message(Key::Verified).into(),
-                        Inspect::Json | Inspect::Sha256 | Inspect::Summary => {
+                        Inspect::Raw | Inspect::Json | Inspect::Sha256 | Inspect::Summary => {
                             message(Key::ImageRead).into()
                         }
                     }
@@ -188,30 +213,29 @@ impl Operation {
                 let output = destination(&output)?;
                 let stage = staging(&output)?;
                 let data = stage.path().join("data");
-                fs::create_dir(&data)
-                    .map_err(|e| format!("{}: {e}", message(Key::TemporaryFolder)))?;
-                let mut cmd = sandbox(tools, DWARFSEXTRACT, &image, Some(&data))?;
-                cmd.args([
-                    "--input",
-                    "/input.dwarfs",
-                    "--output",
-                    "/output",
-                    "--skip-devices",
-                    "--skip-specials",
-                    "--cache-size",
-                    "128m",
-                    "--stdout-progress",
-                ]);
-                if !pattern.is_empty() {
-                    cmd.arg(format!("--pattern={pattern}"));
-                }
+                let writable = if tools.options.archive.is_empty() {
+                    fs::create_dir(&data)
+                        .map_err(|e| format!("{}: {e}", message(Key::TemporaryFolder)))?;
+                    &data
+                } else {
+                    stage.path()
+                };
+                let mut cmd = sandbox(tools, DWARFSEXTRACT, &image, Some(writable))?;
+                extract_args(&mut cmd, tools, &pattern)?;
                 let log = checked(cmd, stop, true, on_update)?;
+                let metadata = data.symlink_metadata().map_err(|e| e.to_string())?;
+                if !(if tools.options.archive.is_empty() {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file() && metadata.len() > 0
+                }) {
+                    return Err(message(Key::InvalidOutput).into());
+                }
                 publish(&data, &output, stop)?;
                 format!("{}\n\n{log}", with_path(PathKey::Extracted, &output))
             }
             Self::Mount { image, mountpoint } => {
                 let image = existing(&image, false)?;
-                let mountpoint = existing(&mountpoint, true)?;
                 if let Some(parent) = image.parent() {
                     trusted_directory(parent, true)?;
                 }
@@ -219,10 +243,8 @@ impl Operation {
                 if !info.is_file() || !trusted_owner(&info) || info.mode() & 0o022 != 0 {
                     return Err(message(Key::ProtectedImage).into());
                 }
-                if let Some(parent) = mountpoint.parent() {
-                    trusted_directory(parent, false)?;
-                }
-                trusted_directory(&mountpoint, false)?;
+                let flags = tools.options.mount()?;
+                let mountpoint = paths::mount_directory(&mountpoint)?;
                 if mount_type(&mountpoint, stop)?.is_some() {
                     return Err(message(Key::BusyMount).into());
                 }
@@ -234,9 +256,7 @@ impl Operation {
                     return Err(message(Key::EmptyMount).into());
                 }
                 let mut cmd = tools.command(DWARFS)?;
-                cmd.arg(image)
-                    .arg(&mountpoint)
-                    .args(["-o", "ro,nosuid,nodev,noexec"]);
+                cmd.arg(image).arg(&mountpoint).arg("-o").arg(flags);
                 checked(cmd, stop, false, on_update)?;
                 if mount_type(&mountpoint, stop)?.as_deref() != Some("fuse.dwarfs") {
                     return Err(message(Key::MissingMount).into());
@@ -321,6 +341,7 @@ impl Operation {
             }
         };
         Ok(Report {
+            details: None,
             partial: false,
             output,
             image: published_image,
@@ -329,6 +350,15 @@ impl Operation {
 }
 
 fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) -> Result<Command> {
+    sandbox_command(tools, program, image, writable, false)
+}
+fn sandbox_command(
+    tools: &Tools,
+    program: &str,
+    image: &Path,
+    writable: Option<&Path>,
+    proc_fd: bool,
+) -> Result<Command> {
     let image = resolve(image)?;
     let fd = open(
         &image,
@@ -354,6 +384,10 @@ fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) 
     .arg("--ro-bind")
     .arg(tools.path(program)?)
     .args([program, "--ro-bind-fd", "0", "/input.dwarfs"]);
+    // Raw metadata needs a filename for the existing stdout pipe in the private PID namespace.
+    if proc_fd {
+        cmd.args(["--proc", "/proc"]);
+    }
     if let Some(dir) = writable {
         cmd.arg("--bind").arg(dir).arg("/output");
     }
@@ -362,22 +396,26 @@ fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) 
 }
 
 fn inspect_command(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command> {
-    let mut cmd = sandbox(tools, DWARFSCK, image, None)?;
-    cmd.args([
-        "--input",
-        "/input.dwarfs",
-        "--num-workers",
-        "4",
-        "--cache-size",
-        "128m",
-    ]);
+    let mut cmd = sandbox_command(tools, DWARFSCK, image, None, mode == Inspect::Raw)?;
+    inspect_args(&mut cmd, tools, mode)?;
+    Ok(cmd)
+}
+fn inspect_input(cmd: &mut Command, tools: &Tools) -> Result<()> {
+    cmd.args(["--input", "/input.dwarfs"]);
+    tools.options.inspect(cmd)
+}
+fn inspect_args(cmd: &mut Command, tools: &Tools, mode: Inspect) -> Result<()> {
+    inspect_input(cmd, tools)?;
     match mode {
-        Inspect::Summary => {}
+        Inspect::Raw => {
+            cmd.args(["--export-metadata", "/proc/self/fd/1", "--quiet"]);
+        }
+        Inspect::Summary => DetailSection::Overview.args(cmd),
         Inspect::Json => {
             cmd.arg("--json");
         }
         Inspect::Sha256 => {
-            cmd.args(["--checksum", "sha256", "--quiet"]);
+            cmd.args(["--checksum", tools.options.checksum.as_str(), "--quiet"]);
         }
         Inspect::List => {
             cmd.args(["--list", "--quiet"]);
@@ -387,7 +425,7 @@ fn inspect_command(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command
         }
     }
 
-    Ok(cmd)
+    Ok(())
 }
 
 fn list_preview(cmd: Command, stop: &AtomicBool) -> Result<Report> {
@@ -408,6 +446,7 @@ fn list_preview(cmd: Command, stop: &AtomicBool) -> Result<Report> {
         log_preview(&bytes, partial, false)
     };
     Ok(Report {
+        details: None,
         partial,
         output,
         image: None,
@@ -436,6 +475,7 @@ pub(crate) fn export(
     let file = stage.path().join("report");
     let mode = match kind {
         Export::Files => Inspect::List,
+        Export::Raw => Inspect::Raw,
         Export::Json => Inspect::Json,
         Export::Sha256 => Inspect::Sha256,
     };
@@ -453,6 +493,7 @@ pub(crate) fn export(
     drop(report);
     publish(&file, &output, stop)?;
     Ok(Report {
+        details: None,
         partial: false,
         image: None,
         output: with_path(PathKey::Exported, &output),
@@ -469,7 +510,7 @@ fn mount_type(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
         "--mountpoint",
     ])
     .arg(path);
-    let (status, bytes, truncated) = read_command(cmd, stop, false, |_, _| {})?;
+    let (status, bytes, truncated) = read_command(cmd, stop, false, None, &mut |_| {})?;
     let log = log_preview(&bytes, truncated, false);
     if status.success() {
         Ok(Some(log))
@@ -478,4 +519,122 @@ fn mount_type(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
     } else {
         Err(format!("findmnt ({status}): {log}"))
     }
+}
+
+fn pack_args(
+    cmd: &mut Command,
+    tools: &Tools,
+    source: &Path,
+    output: &Path,
+    level: u8,
+) -> Result<()> {
+    cmd.arg("--input")
+        .arg(source)
+        .arg("--output")
+        .arg(output)
+        .arg("--compress-level")
+        .arg(level.to_string())
+        .args(["--progress", "ascii"]);
+    tools.options.pack(cmd)
+}
+
+fn extract_args(cmd: &mut Command, tools: &Tools, pattern: &str) -> Result<()> {
+    cmd.args(["--input", "/input.dwarfs", "--output"]);
+    if tools.options.archive.is_empty() {
+        cmd.args(["/output", "--stdout-progress"]);
+    } else {
+        cmd.arg("/output/data");
+    }
+    cmd.args(["--skip-devices", "--skip-specials"]);
+    tools.options.extract(cmd)?;
+    if !tools.patterns.is_empty() {
+        for p in &tools.patterns {
+            cmd.arg(format!("--pattern={p}"));
+        }
+    } else if !pattern.is_empty() {
+        cmd.arg(format!("--pattern={pattern}"));
+    }
+    Ok(())
+}
+
+impl Operation {
+    // Show logical paths for staged outputs. The sandbox still receives private paths.
+    pub(crate) fn preview(&self, tools: &Tools) -> Result<String> {
+        let cmd = match self {
+            Self::Pack {
+                source,
+                output,
+                level,
+            } => {
+                let mut cmd = Command::new("mkdwarfs");
+                pack_args(&mut cmd, tools, source, output, *level)?;
+                tools.options.input_files(&mut cmd, None)?;
+                cmd
+            }
+            Self::Inspect { mode, .. } => {
+                let mut cmd = Command::new("dwarfsck");
+                inspect_args(&mut cmd, tools, *mode)?;
+                cmd
+            }
+            Self::Extract { pattern, .. } => {
+                let mut cmd = Command::new("dwarfsextract");
+                extract_args(&mut cmd, tools, pattern)?;
+                cmd
+            }
+            Self::Mount { image, mountpoint } => {
+                let mut cmd = Command::new("dwarfs");
+                cmd.arg(image)
+                    .arg(mountpoint)
+                    .arg("-o")
+                    .arg(tools.options.mount()?);
+                cmd
+            }
+            Self::Unmount { mountpoint } => {
+                let mut cmd = Command::new("fusermount3");
+                cmd.args(["-u", "--"]).arg(mountpoint);
+                cmd
+            }
+            _ => return Ok(String::new()),
+        };
+        Ok(format!("{cmd:?}"))
+    }
+}
+
+pub(crate) fn browse(
+    tools: &Tools,
+    image: &Path,
+    stop: &AtomicBool,
+) -> Result<crate::browser::Browser> {
+    let mut cmd = inspect_command(tools, image, Inspect::Json)?;
+    cmd.arg("--detail=4");
+    match bounded_report(cmd, stop)? {
+        Some(bytes) => crate::browser::Browser::parse(&bytes),
+        None => Ok(crate::browser::Browser::limited()),
+    }
+}
+pub(crate) fn original_size(tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<u64> {
+    #[derive(serde::Deserialize)]
+    struct Summary {
+        original_filesystem_size: u64,
+    }
+    let bytes = bounded_report(inspect_command(tools, image, Inspect::Json)?, stop)?
+        .ok_or_else(|| message(Key::DetailLimit).to_owned())?;
+    serde_json::from_slice::<Summary>(&bytes)
+        .map(|s| s.original_filesystem_size)
+        .map_err(|e| e.to_string())
+}
+fn bounded_report(cmd: Command, stop: &AtomicBool) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    if process::stream_report(cmd, stop, |chunk| {
+        if bytes.len() + chunk.len() > 64 * 1024 * 1024 {
+            return Ok(ControlFlow::Break(()));
+        }
+        bytes.extend_from_slice(chunk);
+        Ok(ControlFlow::Continue(()))
+    })?
+    .is_break()
+    {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }

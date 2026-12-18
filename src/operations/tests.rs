@@ -123,3 +123,77 @@ fn cancelled_export_does_not_wait_for_a_silent_process() {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     });
 }
+
+#[test]
+fn newly_materialized_tool_can_start_after_a_transient_writer_closes() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("helper");
+    fs::copy("/usr/bin/true", &executable)?;
+    let writer = fs::OpenOptions::new().write(true).open(&executable)?;
+    let mut cmd = tool(&executable);
+    assert_eq!(
+        cmd.spawn().unwrap_err().kind(),
+        std::io::ErrorKind::ExecutableFileBusy
+    );
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        drop(writer);
+    });
+    let result = checked(cmd, &AtomicBool::new(false), false, &mut |_| {});
+    release.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    Ok(())
+}
+
+#[test]
+fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
+    let capture = concat!(
+        "\r--------\nwriting: name with 99%\x1b[K\n",
+        "2 dirs, 0/0 soft/hard links, 3/5 files, 0 other\x1b[K\n",
+        "original size: 12 MiB, hashed: 0 B (0 files, 0 B/s)\x1b[K\n",
+        "filesystem: 10 MiB in 8 blocks (8 chunks, 2 inodes)\x1b[K\n",
+        "compressed filesystem: 4 blocks/3 MiB written, using 50 MiB of RAM\x1b[K\n",
+        "====  = 64% -\n[compressing] compressed 850 B to 355 B (ratio 41.76%)   17 MiB/s\x1b[K\n",
+        "\r\x1b[A\x1b[AI diagnostic\x1b[K\n",
+    );
+    let mut progress = pack_progress::PackProgress::default();
+    let mut log = Vec::new();
+    for piece in capture.as_bytes().chunks(3) {
+        progress.consume(piece, &mut log);
+    }
+    assert_eq!(log, b"I diagnostic\n");
+    assert_eq!(progress.percent, Some(64));
+    let m = progress.metrics;
+    assert_eq!((m.files, m.blocks, m.total_blocks), (Some(3), 4, 8));
+    assert_eq!(m.written, "3 MiB");
+    assert_eq!(m.original, "12 MiB");
+    assert_eq!(m.ram, "50 MiB");
+    assert_eq!(m.speed, "17 MiB/s");
+}
+
+#[test]
+fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()> {
+    let sample = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    fs::write(sample.path(), b"123").map_err(|e| e.to_string())?;
+    let mut cmd = tool("/usr/bin/printf");
+    cmd.args([
+        "%s",
+        concat!(
+            "\r--------\nfilesystem: 16 MiB in 4 blocks (0 chunks, 0 inodes)\n",
+            "compressed filesystem: 4/4 blocks/3 MiB written, using 48 MiB of RAM\n",
+            "=========100% |\n"
+        ),
+    ]);
+    let mut last = None;
+    let log = process::checked_pack(cmd, &AtomicBool::new(false), sample.path(), &mut |u| {
+        last = Some(u)
+    })?;
+    assert!(log.is_empty());
+    let last = last.unwrap();
+    assert_eq!(last.percent, Some(100));
+    let metrics = last.pack.unwrap();
+    assert_eq!((metrics.blocks, metrics.total_blocks), (4, 4));
+    assert_eq!(metrics.original, "16 MiB");
+    assert_eq!(metrics.image_bytes, Some(3));
+    Ok(())
+}

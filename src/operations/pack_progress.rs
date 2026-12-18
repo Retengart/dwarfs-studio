@@ -1,0 +1,111 @@
+//! Consume mkdwarfs ASCII redraws incrementally, before they can evict diagnostics.
+#[derive(Clone, Debug, Default)]
+pub struct PackMetrics {
+    pub original: String,
+    pub written: String,
+    pub blocks: u64,
+    pub total_blocks: u64,
+    pub files: Option<u64>,
+    pub ram: String,
+    pub speed: String,
+    pub image_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+pub(super) struct PackProgress {
+    pub metrics: PackMetrics,
+    pub percent: Option<u8>,
+    pending: Vec<u8>,
+    screen: bool,
+}
+
+impl PackProgress {
+    pub fn consume(&mut self, data: &[u8], log: &mut Vec<u8>) {
+        for part in data.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            let delimiter = part.last().copied();
+            self.pending.extend_from_slice(part);
+            if !matches!(delimiter, Some(b'\r' | b'\n'))
+                && self.pending.len() < super::process::LIMIT
+            {
+                continue;
+            }
+            let bytes = std::mem::take(&mut self.pending);
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line
+                .trim_end()
+                .trim_end_matches("\x1b[K")
+                .trim_start_matches("\x1b[A")
+                .trim_start_matches("\x1b[2K")
+                .trim_start_matches("\x1b[A");
+            if line.starts_with("--------") && line.bytes().all(|b| b == b'-') {
+                self.screen = true;
+            } else if self.screen {
+                self.parse(line);
+            } else if !line.is_empty() {
+                log.extend_from_slice(line.as_bytes());
+                log.push(b'\n');
+            }
+            if delimiter == Some(b'\r') {
+                self.screen = false;
+            }
+            self.pending = bytes;
+            self.pending.clear();
+        }
+    }
+
+    fn parse(&mut self, line: &str) {
+        let m = &mut self.metrics;
+        if let Some((counts, _)) = line.split_once(" files, ")
+            && let Some((_, files)) = counts.rsplit_once(", ")
+            && let Some((n, _)) = files.split_once('/')
+            && let Ok(n) = n.parse()
+        {
+            m.files = Some(n);
+        } else if let Some((size, _)) = line
+            .strip_prefix("original size: ")
+            .and_then(|s| s.split_once(','))
+        {
+            m.original = size.to_owned();
+        } else if let Some((size, rest)) = line
+            .strip_prefix("filesystem: ")
+            .and_then(|s| s.split_once(" in "))
+            && let Some((n, _)) = rest.split_once(" blocks")
+            && let Ok(n) = n.parse()
+        {
+            m.total_blocks = n;
+            // Recompression has no source scan and reports only the logical size.
+            if m.original.is_empty() || m.original == "0 B" {
+                m.original = size.to_owned();
+            }
+        } else if let Some((n, rest)) = line
+            .strip_prefix("compressed filesystem: ")
+            .and_then(|s| s.split_once(" blocks/"))
+            && let Some((size, ram)) = rest.split_once(" written, using ")
+        {
+            let (done, total) = n.split_once('/').unwrap_or((n, ""));
+            if let Ok(n) = done.parse() {
+                m.blocks = n;
+            }
+            if let Ok(n) = total.parse() {
+                m.total_blocks = n;
+            }
+            m.written = size.to_owned();
+            m.ram = ram.trim_end_matches(" of RAM").to_owned();
+        } else if let Some((bar, _)) = line.strip_prefix('=').and_then(|s| s.split_once('%'))
+            && let Ok(n) = bar.trim_start_matches(['=', ' ']).parse::<u8>()
+            && n <= 100
+        {
+            self.percent = Some(n);
+            m.speed.clear();
+        } else if let Some(speed) = line.strip_prefix("[compressing]") {
+            // mkdwarfs sometimes prefixes the rate with a status message.
+            let mut parts = speed.split_whitespace().rev();
+            if let (Some(unit), Some(rate)) = (parts.next(), parts.next())
+                && unit.ends_with("B/s")
+                && rate.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)
+            {
+                m.speed = format!("{rate} {unit}");
+            }
+        }
+    }
+}

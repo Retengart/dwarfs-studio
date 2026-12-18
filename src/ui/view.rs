@@ -1,306 +1,586 @@
-use super::{
-    App, Edit, Msg,
-    labels::{self, Label},
-};
-use crate::locale::Key;
-use crate::locale::Language;
-use crate::state::{Field, Page, Status};
-use cosmic::{
-    Element,
-    iced::{self, Alignment, Font, Length::Fill},
-    theme,
-    widget::{self as w, button as b, icon, space, text},
-};
-use std::borrow::Cow;
+use super::*;
+use gpui_kit::{ExternalPaths, component::switch::Switch};
 
-impl App {
-    pub(super) fn preferences(&self) -> Vec<Element<'_, Msg>> {
+impl Gui {
+    fn field(&self, f: Field, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
-        let dark = theme::is_dark();
-        let (symbol, tooltip) = if dark {
-            ("weather-clear-symbolic", l.text(Key::ThemeLight))
-        } else {
-            ("weather-clear-night-symbolic", l.text(Key::ThemeDark))
+        let label = match f {
+            Field::Source if self.state.options.recompress => l.text(Key::FieldImage),
+            Field::Destination if !self.state.options.archive.is_empty() => {
+                l.text(Key::ArchiveTarget)
+            }
+            _ => f.label_in(l),
         };
-        vec![
-            w::dropdown(
-                labels::NAMES.as_slice(),
-                Language::ALL.iter().position(|x| *x == l),
-                Msg::Language,
+        let icon = match f {
+            Field::Source | Field::Destination | Field::Mountpoint => IconName::Folder,
+            Field::Image | Field::Archive => IconName::HardDrive,
+            Field::Pattern => IconName::Search,
+            _ => IconName::File,
+        };
+        let disabled = self.locked();
+        let input = Input::new(&self.fields[f as usize])
+            .prefix(
+                Icon::new(icon)
+                    .small()
+                    .text_color(cx.theme().muted_foreground),
             )
-            .into(),
-            b::icon(icon::from_name(symbol))
-                .tooltip(tooltip)
-                .on_press(Msg::Theme)
-                .into(),
-        ]
+            .aria_label(label)
+            .cleanable(true)
+            .disabled(disabled);
+        v_flex()
+            .gap_1()
+            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(input))
+                    .when(f.has_picker(), |row| {
+                        row.child(
+                            Button::new(("browse", f as usize))
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label(l.text(
+                                    if f == Field::Image && self.state.page == Page::Inspect {
+                                        Key::OpenImage
+                                    } else {
+                                        Key::Browse
+                                    },
+                                ))
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |gui, _, w, cx| {
+                                    gui.pick(picker::Target::Field(f), w, cx)
+                                })),
+                        )
+                    }),
+            )
     }
-    pub(super) fn confirmation(&self, edit: Edit) -> Element<'_, Msg> {
-        let s = &self.state;
-        let l = s.language;
-        let title = if edit == Edit::Set {
-            l.text(Key::ConfirmWrite)
-        } else {
-            l.text(Key::ConfirmDelete)
-        };
-        w::dialog()
-            .title(title)
-            .body(format!(
-                "{}\n{}",
-                s.field(Field::LocalPath),
-                s.field(Field::Attribute)
-            ))
-            .primary_action(b::destructive(l.text(Key::Confirm)).on_press(Msg::Apply))
-            .secondary_action(b::standard(l.text(Key::Cancel)).on_press(Msg::Dismiss))
-            .into()
-    }
-    pub(super) fn content(&self) -> Element<'_, Msg> {
-        let s = &self.state;
-        let l = s.language;
-        let mut body = w::column::with_capacity(3)
-            .spacing(18)
-            .padding(iced::Padding::from([14, 24]).left(8));
-        if self.expanded {
-            return body.push(self.results()).width(Fill).height(Fill).into();
-        }
-        {
-            let head = w::column::with_capacity(3)
-                .spacing(5)
-                .width(Fill)
-                .push(text::caption_heading(s.page.tool()))
-                .push(text::title2(labels::heading(s.page, l)))
-                .push(text::body(labels::hint(s.page, l)));
-            body = body.push(
-                w::row::with_capacity(2)
-                    .align_y(Alignment::Center)
-                    .spacing(16)
-                    .push(head)
-                    .push(
-                        w::icon(icon::from_svg_bytes(
-                            &include_bytes!("../../assets/dwarfs.svg")[..],
-                        ))
-                        .size(80),
-                    ),
-            );
-            let mut form = w::column::with_capacity(5).spacing(14);
-            for &field in s.page.fields() {
-                form = form.push(self.field(field));
-            }
-            if s.page == Page::Attributes {
-                form = form.push(
-                    w::column::with_capacity(2)
-                        .spacing(5)
-                        .push(text::heading(l.text(Key::Value)))
-                        .push(w::text_input("", self.value.as_str()).on_input(Msg::Value)),
-                );
-            }
-            body = body.push(
-                w::container(form.push(self.actions()))
-                    .width(Fill)
-                    .padding(18)
-                    .class(theme::Container::Card),
-            );
-        }
-        body = body.push(self.results());
-        w::scrollable(body.width(Fill)).height(Fill).into()
-    }
-    fn field(&self, f: Field) -> Element<'_, Msg> {
-        let s = &self.state;
-        let l = s.language;
-        let mut col = w::column::with_capacity(2).spacing(5);
-        if f == Field::Level {
-            let mut levels = w::row::with_capacity(10).spacing(4).width(Fill);
-            for n in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-                let button = if s.field(f) == n {
-                    b::suggested(n)
-                } else {
-                    b::standard(n)
-                };
-                levels = levels.push(
-                    button
-                        .padding([6, 8])
-                        .width(Fill)
-                        .on_press_maybe((!s.busy()).then(|| Msg::Input(f, n.into()))),
-                );
-            }
-            return col
-                .push(
-                    w::row::with_capacity(3)
-                        .align_y(Alignment::Center)
-                        .push(text::heading(f.label_in(l)))
-                        .push(space().width(Fill))
-                        .push(text::caption(l.text(Key::CompressionHint))),
-                )
-                .push(levels)
-                .into();
-        }
-        let placeholder = match f {
-            Field::Image | Field::Archive => "archive.dwarfs",
-            Field::Pattern => "*.txt",
-            Field::Attribute => "user.comment",
-            _ => "…",
-        };
-        let mut input = w::text_input(placeholder, s.field(f)).width(Fill);
-        if !s.busy() {
-            input = input.on_input(move |v| Msg::Input(f, v));
-        }
-        let mut row = w::row::with_capacity(2)
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(input);
-        if f.has_picker() {
-            row = row.push(
-                b::standard(l.text(Key::Browse))
-                    .leading_icon(icon::from_name("folder-open-symbolic"))
-                    .on_press_maybe((!s.busy()).then_some(Msg::Browse(f))),
-            );
-        }
-        col = col.push(text::heading(f.label_in(l))).push(row);
-        col.into()
-    }
-    fn actions(&self) -> Element<'_, Msg> {
-        let s = &self.state;
-        let l = s.language;
 
-        let mut row = w::row::with_capacity(6)
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if self.picker.is_some() {
-            return text(l.text(Key::RunningPicker)).into();
+    fn compression(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let mut row = h_flex().gap_1().w_full();
+        for n in 0..=9usize {
+            let selected = self.state.field(Field::Level) == n.to_string();
+            row = row.child(
+                Button::new(("level", n))
+                    .label(n.to_string())
+                    .aria_selected(selected)
+                    .map(|b| if selected { b.primary() } else { b.outline() })
+                    .flex_1()
+                    .disabled(self.locked())
+                    .on_click(cx.listener(move |gui, _, _, cx| {
+                        *gui.state.field_mut(Field::Level) = n.to_string();
+                        cx.notify();
+                    })),
+            );
         }
-        if s.busy() {
-            if let Some(percent) = s.percent {
-                row = row
-                    .push(w::determinate_linear(f32::from(percent) / 100.).width(Fill))
-                    .push(text(format!("{percent}%")));
-            } else {
-                row = row
-                    .push(text(s.status.label_in(l)))
-                    .push(space().width(Fill));
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(Field::Level.label_in(l)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(l.text(Key::CompressionHint)),
+                    ),
+            )
+            .child(row)
+            .child(
+                h_flex()
+                    .map(|row| {
+                        if compact {
+                            row.pt_2()
+                        } else {
+                            row.mt_3().py_3()
+                        }
+                    })
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Icon::new(IconName::EyeOff)
+                            .text_color(cx.theme().primary)
+                            .with_size(px(18.)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(l.text(Key::Privacy)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(l.text(Key::PrivacyHelp)),
+                            ),
+                    )
+                    .child(
+                        Switch::new("privacy")
+                            .checked(self.state.options.privacy)
+                            .disabled(self.locked())
+                            .on_change(cx.listener(|g, v: &bool, _, cx| {
+                                g.state.options.privacy = *v;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn run_button(
+        &self,
+        a: Action,
+        primary: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let label = match a {
+            Action::Inspect(Inspect::Sha256) => l.text(Key::Checksums).to_owned(),
+            Action::Extract if self.state.browser.selected_count() > 0 => {
+                l.text(Key::TreeExtract).to_owned()
             }
-            return row
-                .push(b::destructive(l.text(Key::Cancel)).on_press_maybe(
-                    (s.cancellable() && s.status != Status::Cancelling).then_some(Msg::Cancel),
-                ))
-                .into();
+            _ => a.label_in(l).to_owned(),
+        };
+        Button::new(format!("run-{a:?}"))
+            .label(label)
+            .map(|b| {
+                if primary {
+                    b.primary().icon(sidebar::symbol(self.state.page))
+                } else {
+                    b.outline()
+                }
+            })
+            .when(a == Action::Inspect(Inspect::Sha256), |b| {
+                b.tooltip(self.state.options.checksum.to_uppercase())
+            })
+            .disabled(self.locked() || !self.state.can_run(a))
+            .on_click(cx.listener(move |g, _, w, cx| g.start(w, cx, |s| s.run(a))))
+    }
+
+    fn actions(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let page = self.state.page;
+        let mut row = h_flex().flex_wrap().gap_2().pt_1();
+        for (i, &action) in page.actions().iter().enumerate() {
+            row = row.child(self.run_button(action, i == 0, cx));
         }
-        for (i, &action) in s.page.actions().iter().enumerate() {
-            let label = action.label_in(l);
-            let button = if i == 0 {
-                b::suggested(label)
-            } else {
-                b::standard(label)
-            };
-            row = row.push(button.on_press(Msg::Run(action)));
-        }
-        if s.page == Page::Attributes {
-            let valid = crate::operations::valid_attribute_name(s.field(Field::Attribute))
-                && !s.field(Field::LocalPath).is_empty();
-            row = row
-                .push(
-                    b::standard(l.text(Key::Write))
-                        .on_press_maybe(valid.then_some(Msg::Confirm(Edit::Set))),
-                )
-                .push(
-                    b::destructive(l.text(Key::Remove))
-                        .on_press_maybe(valid.then_some(Msg::Confirm(Edit::Remove))),
+        match page {
+            Page::Attributes => {
+                let valid = operations::valid_attribute_name(self.state.field(Field::Attribute))
+                    && !self.state.field(Field::LocalPath).is_empty();
+                for (id, key, edit) in [
+                    ("write", Key::Write, Edit::Set),
+                    ("remove", Key::Remove, Edit::Remove),
+                ] {
+                    row = row.child(
+                        Button::new(id)
+                            .label(l.text(key))
+                            .map(|b| {
+                                if edit == Edit::Set {
+                                    b.outline()
+                                } else {
+                                    b.danger()
+                                }
+                            })
+                            .disabled(!valid || self.locked())
+                            .on_click(cx.listener(move |g, _, _, cx| {
+                                if !g.locked() {
+                                    g.confirm = Some(edit);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            }
+            Page::Pack | Page::Extract => {
+                row = row.child(
+                    Button::new("space")
+                        .ghost()
+                        .label(l.text(Key::SpaceCheck))
+                        .disabled(
+                            self.locked() || (page == Page::Extract && !self.state.has_image()),
+                        )
+                        .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::check_space))),
                 );
-        }
-        let actions = row.wrap();
-        if s.page != Page::Inspect {
-            return actions.into();
-        }
-        let formats = vec![l.text(Key::FileList), "JSON", "SHA-256"];
-        let save = w::row::with_capacity(2)
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(w::dropdown(formats, Some(self.report), Msg::Report))
-            .push(b::standard(l.text(Key::SaveReport)).on_press(Msg::Save));
-        w::column::with_capacity(2)
-            .spacing(12)
-            .push(actions)
-            .push(save)
-            .into()
-    }
-    pub(super) fn filtered(&self) -> Cow<'_, str> {
-        let log = &self.state.output;
-        if self.filter.is_empty() {
-            return Cow::Borrowed(log);
-        }
-        let needle = self.filter.to_lowercase();
-        let mut matches = String::new();
-        for line in log
-            .lines()
-            .filter(|line| line.to_lowercase().contains(&needle))
-        {
-            if !matches.is_empty() {
-                matches.push('\n');
+                if page == Page::Extract {
+                    row = row.child(
+                        Button::new("load-files")
+                            .outline()
+                            .label(l.text(Key::TreeLoad))
+                            .disabled(self.locked() || !self.state.has_image())
+                            .on_click(cx.listener(|g, _, w, cx| g.show_tree(w, cx))),
+                    );
+                }
             }
-            matches.push_str(line);
+            Page::Inspect | Page::Mount => {}
         }
-        Cow::Owned(matches)
+        row
     }
-    fn results(&self) -> Element<'_, Msg> {
+
+    fn form(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let s = &self.state;
         let l = s.language;
-        let status = text::body(s.status.label_in(l));
-        let status = match s.status {
-            Status::Done => status.class(theme::Text::Accent),
-            Status::Failed => status.class(theme::Text::Color(
-                theme::active().cosmic().destructive_color().into(),
-            )),
-            _ => status,
-        };
-        let mut bar = w::row::with_capacity(6)
-            .align_y(Alignment::Center)
-            .spacing(8)
-            .push(text::heading(l.text(Key::Output)))
-            .push(space().width(Fill))
-            .push(status);
-        if s.output.is_empty() && !self.expanded {
-            return bar.into();
+        let p = s.page;
+        let dim = cx.theme().muted_foreground;
+        let mut form = v_flex()
+            .w_full()
+            .max_w(px(760.))
+            .map(|v| {
+                if compact {
+                    v.px_3().py_2().gap(px(5.))
+                } else {
+                    v.gap_4().p_6()
+                }
+            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .when(!compact, |h| h.pb_2())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(if compact { 19. } else { 23. }))
+                            .child(labels::heading(p, l)),
+                    )
+                    .child(div().text_color(dim).child(labels::hint(p, l))),
+            );
+        for &f in p.fields() {
+            if f == Field::Level {
+                form = form.child(self.compression(compact, cx));
+            } else {
+                form = form.child(self.field(f, cx));
+            }
         }
-        let expand = if self.expanded {
-            l.text(Key::Back)
-        } else {
-            l.text(Key::Expand)
-        };
-        if !s.busy() || self.expanded {
-            bar = bar.push(b::standard(expand).on_press(Msg::Expand));
+        if p == Page::Attributes {
+            form = form.child(
+                v_flex()
+                    .gap_2()
+                    .child(l.text(Key::Value))
+                    .child(Input::new(&self.value).disabled(self.locked())),
+            );
         }
-        let toolbar = w::row::with_capacity(3)
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(
-                w::search_input(l.text(Key::Filter), self.filter.as_str())
-                    .id(super::filter_id())
-                    .on_input(Msg::Filter),
+        if p == Page::Extract && s.browser.selected_count() > 0 {
+            form = form.child(div().text_color(cx.theme().primary).child(format!(
+                "{}: {}. {}",
+                l.text(Key::BrowserSelected),
+                s.browser.selected_count(),
+                l.text(Key::TreePriority)
+            )));
+        }
+        form = form.child(self.actions(cx));
+        if p == Page::Mount {
+            form = form.child(
+                h_flex().gap_2().child(l.text(Key::MountedList)).child(
+                    Button::new("refresh")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(l.text(Key::RefreshList))
+                        .disabled(self.locked())
+                        .on_click(cx.listener(|g, _, _, cx| {
+                            g.state.refresh_mounts();
+                            cx.notify();
+                        })),
+                ),
+            );
+            if s.mounts.is_empty() {
+                form = form.child(div().text_color(dim).child(l.text(Key::NoMounts)));
+            }
+            for (i, (path, source)) in s.mounts.iter().enumerate() {
+                let mount = path.clone();
+                let open = path.clone();
+                form = form.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(("open-mount", i))
+                                .ghost()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .tooltip(l.text(Key::OpenMount))
+                                .disabled(self.locked())
+                                .on_click(cx.listener(move |g, _, w, cx| {
+                                    g.start(w, cx, |s| s.open_mount(open.clone()));
+                                })),
+                        )
+                        .child(
+                            Button::new(("mount", i))
+                                .outline()
+                                .disabled(self.locked())
+                                .label(format!("{source} → {path}"))
+                                .on_click(cx.listener(move |g, _, w, cx| {
+                                    g.set_field(Field::Mountpoint, mount.clone(), w, cx)
+                                })),
+                        ),
+                );
+            }
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(v_flex().items_center().child(form))
+    }
+
+    fn explorer(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let extract = self.state.page == Page::Extract;
+        let mut area = v_flex().flex_1().min_h_0().min_w_0();
+        let top = h_flex()
+            .gap_2()
+            .p_3()
+            .flex_shrink_0()
+            .child(
+                Icon::new(IconName::HardDrive)
+                    .small()
+                    .text_color(cx.theme().primary),
             )
-            .push(b::standard(l.text(Key::Copy)).on_press(Msg::Copy))
-            .push(b::text(l.text(Key::Clear)).on_press_maybe((!s.busy()).then_some(Msg::Clear)));
-        let log = self.filtered();
-        let count = (!self.filter.is_empty() && !log.is_empty())
-            .then(|| l.count(crate::locale::CountKey::MatchingLines, log.lines().count()));
-        let value = if log.is_empty() {
-            Cow::Borrowed(l.text(Key::NoMatches))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.state.field(Field::Image).to_owned()),
+            )
+            .child(
+                div().w(px(215.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small())
+                        .aria_label(l.text(Key::BrowserSearch))
+                        .disabled(self.state.browser.over_limit),
+                ),
+            )
+            .child(
+                Button::new("reload")
+                    .small()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(l.text(Key::RefreshList))
+                    .disabled(self.locked())
+                    .on_click(cx.listener(|g, _, w, cx| g.load_tree(w, cx))),
+            );
+        let loaded = self.state.browser.is_loaded();
+        if loaded {
+            area = area.child(top);
+            if self.state.browser.over_limit {
+                area = area.child(div().flex_1().p_3().child(l.text(Key::TreeLimit)));
+            } else {
+                area = area.child(self.tree(cx));
+            }
         } else {
-            log
-        };
-        let output = w::container(text(value).font(Font::MONOSPACE).size(14))
-            .padding(14)
-            .width(Fill)
-            .class(theme::Container::Card);
-        let output: Element<'_, Msg> = if self.expanded {
-            w::scrollable(output).height(Fill).into()
+            area = area
+                .child(div().p_3().child(self.field(Field::Image, cx)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .px_4()
+                        .child(
+                            Icon::new(IconName::FolderOpen)
+                                .with_size(px(32.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(div().font_weight(FontWeight::MEDIUM).child(l.text(
+                            if self.state.busy() {
+                                Key::RunningInspect
+                            } else {
+                                Key::OpenImage
+                            },
+                        )))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(l.text(Key::HintInspect)),
+                        ),
+                );
+        }
+        let mut bottom = h_flex().flex_wrap().p_3().gap_2().flex_shrink_0();
+        if extract {
+            bottom = bottom.child(
+                Button::new("back-form")
+                    .primary()
+                    .label(l.text(Key::Back))
+                    .on_click(cx.listener(|g, _, _, cx| {
+                        g.extract_tree = false;
+                        cx.notify();
+                    })),
+            );
         } else {
-            output.into()
-        };
-        w::column::with_capacity(3)
-            .spacing(10)
-            .push(bar)
-            .push(toolbar)
-            .push_maybe(count.map(text::caption))
-            .push(output)
-            .into()
+            for &action in Page::Inspect.actions() {
+                bottom = bottom.child(self.run_button(action, false, cx));
+            }
+            bottom = bottom
+                .child(
+                    Button::new("export")
+                        .outline()
+                        .label(l.text(Key::Report))
+                        .disabled(self.locked() || !loaded)
+                        .on_click(cx.listener(|g, _, _, cx| g.toggle(Panel::Export, cx))),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("extract-selection")
+                        .primary()
+                        .icon(IconName::ArrowDown)
+                        .label(l.text(if self.state.browser.selected_count() > 0 {
+                            Key::TreeExtract
+                        } else {
+                            Key::ActionExtract
+                        }))
+                        .disabled(self.locked() || !loaded)
+                        .on_click(cx.listener(|g, _, _, cx| g.go(Page::Extract, cx))),
+                );
+        }
+        area.child(bottom)
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let advanced = self.state.page != Page::Attributes;
+        h_flex()
+            .px_4()
+            .gap_2()
+            .h(px(42.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.state.page.tool()),
+            )
+            .when(advanced, |row| {
+                row.child(
+                    Button::new("preview")
+                        .ghost()
+                        .small()
+                        .icon(IconName::SquareTerminal)
+                        .label(l.text(Key::Command))
+                        .on_click(cx.listener(|g, _, _, cx| g.toggle(Panel::Preview, cx))),
+                )
+                .child(
+                    Button::new("advanced")
+                        .small()
+                        .icon(IconName::Settings2)
+                        .label(l.text(Key::Advanced))
+                        .map(|b| {
+                            if self.panel == Some(Panel::Advanced) {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            }
+                        })
+                        .on_click(cx.listener(|g, _, _, cx| g.toggle(Panel::Advanced, cx))),
+                )
+            })
+    }
+}
+
+impl Render for Gui {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide = window.viewport_size().width >= px(865.) + self.sidebar_width;
+        let show_sidebar = self.sidebar_open && (self.panel.is_none() || wide);
+        let tab_width = window.viewport_size().width
+            - if show_sidebar {
+                self.sidebar_width
+            } else {
+                px(0.)
+            };
+        let mut center = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.tabs(tab_width, cx));
+        if !self.expanded {
+            if self.state.images().count() > 1 || !self.state.field(Field::Image).is_empty() {
+                center = center.child(self.image_tabs(cx));
+            }
+            let mut work = v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(self.toolbar(cx));
+            if let Some(pack) = &self.state.packing {
+                work = work.child(self.pack_view(pack, cx));
+            } else if self.state.page == Page::Inspect || self.in_tree() {
+                work = work.child(self.explorer(cx));
+            } else {
+                work = work.child(self.form(window.viewport_size().height < px(645.), cx));
+            }
+            let mut split = h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(work.h_full());
+            if let Some(panel) = self.panel {
+                split = split.child(self.panel_view(panel, cx));
+            }
+            center = center.child(split);
+        }
+        if self.log {
+            center = center.child(self.log_view(window, cx));
+        }
+        let mut main = h_flex()
+            .flex_1()
+            .min_h_0()
+            .when(show_sidebar, |row| row.child(self.sidebar(cx)))
+            .child(center);
+        if let Some(edit) = self.confirm {
+            main = h_flex()
+                .flex_1()
+                .justify_center()
+                .child(self.confirm_view(edit, cx));
+        }
+        v_flex()
+            .id("workspace")
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_size(px(14.))
+            .child(main)
+            .child(self.status_bar(cx))
+            .on_drop(cx.listener(|g, paths: &ExternalPaths, w, cx| {
+                if g.locked() {
+                    return;
+                }
+                if let Some(path) = paths.paths().first() {
+                    let Some(name) = path.to_str() else {
+                        g.state.fail(g.state.language.text(Key::Utf8).into());
+                        g.log = true;
+                        g.sync_output(w, cx);
+                        return;
+                    };
+                    if path.is_dir() {
+                        g.state.options.recompress = false;
+                        g.go(Page::Pack, cx);
+                        g.set_field(Field::Source, name.into(), w, cx);
+                    } else if g.state.page == Page::Pack && g.state.options.recompress {
+                        g.set_field(Field::Source, name.into(), w, cx);
+                    } else {
+                        g.open_image(name.into(), w, cx);
+                    }
+                }
+            }))
     }
 }

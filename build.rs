@@ -34,6 +34,39 @@ fn embed_universal() {
     );
 }
 
+// Keep established public variants stable. Additional Weblate catalogs need no UI changes.
+fn languages() -> String {
+    println!("cargo:rerun-if-changed=locales");
+    let mut tags = BTreeMap::new();
+    for dir in fs::read_dir("locales").expect("locale directory") {
+        let path = dir.unwrap().path();
+        if !path.join("messages.ftl").is_file() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().expect("UTF-8 locale");
+        let tag = name.replace('_', "-").to_ascii_lowercase();
+        assert!(
+            tag.split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())),
+            "invalid locale {name}"
+        );
+        assert!(
+            tags.insert(tag, name.to_owned()).is_none(),
+            "duplicate locale {name}"
+        );
+    }
+    let mut source = String::from("catalogs! {\n#[default]\n");
+    for (tag, variant) in [("en", "English"), ("de", "German"), ("ru", "Russian")] {
+        let dir = tags.remove(tag).expect("missing built-in catalog");
+        writeln!(source, "{variant} => ({tag:?},{dir:?}),").unwrap();
+    }
+    for (i, (tag, dir)) in tags.into_iter().enumerate() {
+        writeln!(source, "Locale{i} => ({tag:?},{dir:?}),").unwrap();
+    }
+    source.push_str("}\n");
+    source
+}
+
 fn main() {
     #[cfg(feature = "bundled")]
     embed_universal();
@@ -83,12 +116,12 @@ fn main() {
             "duplicate key {id}"
         );
     }
-    let mut code = String::new();
+    let mut code = languages();
     for kind in ["Key", "PathKey", "CountKey"] {
         let group = keys.iter().filter(|(_, (k, _))| *k == kind);
         writeln!(
             code,
-            "#[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) enum {kind} {{"
+            "#[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum {kind} {{"
         )
         .unwrap();
         for (_, (_, v)) in group.clone() {

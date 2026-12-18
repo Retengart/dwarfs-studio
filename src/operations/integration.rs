@@ -18,6 +18,28 @@ fn tools_round_trip_an_image_without_overwriting_data() -> Result<()> {
         level: 0,
     }
     .run(&tools, &stop, &mut |_| {})?;
+    let details = Operation::Inspect {
+        image: image.clone(),
+        mode: Inspect::Summary,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    assert_eq!(details.details, Some(DetailSection::Overview));
+    assert!(details.output.contains("18 B"));
+    assert!(!details.output.contains("mkdwarfs"));
+    for (section, expected) in [
+        (DetailSection::Compression, "100.00%"),
+        (DetailSection::Metadata, "total metadata"),
+        (DetailSection::Sections, "offset="),
+        (DetailSection::History, message(Key::DetailNoHistory)),
+        (DetailSection::Json, "compressed_metadata_size"),
+    ] {
+        let report = section.load(&tools, &image, &stop)?;
+        assert!(
+            report.output.contains(expected),
+            "{section:?}: {}",
+            report.output
+        );
+    }
     let listing = Operation::Inspect {
         image: image.clone(),
         mode: Inspect::List,
@@ -167,9 +189,12 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
     // Limit only the re-executed test process. Ignoring SIGXFSZ makes write(2)
     // return EFBIG so we can exercise the real publication path without filling a disk.
     const CASE: &str = "DWARFS_STUDIO_LIMITED_EXPORT_TEST";
-    const FORMATS: [(Export, &str); 3] = [
+    // Privacy removes the command history, so even a complete JSON summary can be below 1 KiB.
+    const LIMIT_BYTES: u64 = 256;
+    const FORMATS: [(Export, &str); 4] = [
         (Export::Files, "list"),
         (Export::Json, "metadata"),
+        (Export::Raw, "raw"),
         (Export::Sha256, "checksums"),
     ];
     if let Some(dir) = std::env::var_os(CASE) {
@@ -181,7 +206,7 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
         setrlimit(
             Resource::Fsize,
             Rlimit {
-                current: Some(1024),
+                current: Some(LIMIT_BYTES),
                 ..original
             },
         )?;
@@ -211,7 +236,7 @@ fn export_does_not_publish_a_short_write() -> std::result::Result<(), Box<dyn st
     for (kind, name) in FORMATS {
         let full = dir.path().join(format!("{name}.full"));
         export(&tools, &image, kind, &full, &AtomicBool::new(false))?;
-        assert!(fs::metadata(full)?.len() > 1024);
+        assert!(fs::metadata(full)?.len() > LIMIT_BYTES);
     }
     let status = Command::new("/usr/bin/bash")
         .args([
@@ -288,6 +313,41 @@ fn listed_attributes_retain_separate_names_without_pxattr() -> Result<()> {
     let report = Operation::Attributes { path, name: None }.run(&tools, &stop, &mut |_| {})?;
     for name in ["user.first", "user.second"] {
         assert!(report.output.lines().any(|line| line == name));
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_export_and_archive_formats_produce_real_files()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let image = report_fixture(dir.path())?;
+    let mut tools = Tools::default();
+    let stop = AtomicBool::new(false);
+    assert!(original_size(&tools, &image, &stop)? > 0);
+    let raw = dir.path().join("raw.json");
+    export(&tools, &image, Export::Raw, &raw, &stop)?;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(raw)?)?;
+    assert!(
+        value.get("inodes").is_some(),
+        "raw export must include inodes"
+    );
+    for format in ["pax", "gnutar", "zip", "7zip"] {
+        tools.options.archive = format.to_owned();
+        let output = dir.path().join(format);
+        Operation::Extract {
+            image: image.clone(),
+            output: output.clone(),
+            pattern: String::new(),
+        }
+        .run(&tools, &stop, &mut |_| {})?;
+        assert!(output.is_file() && output.metadata()?.len() > 0);
+        let bytes = fs::read(output)?;
+        match format {
+            "zip" => assert!(bytes.starts_with(b"PK")),
+            "7zip" => assert!(bytes.starts_with(b"7z")),
+            _ => assert_eq!(&bytes[257..262], b"ustar"),
+        }
     }
     Ok(())
 }
