@@ -46,6 +46,12 @@ The default `desktop` feature enables GPUI Kit with GPUI Fast. Run `cargo test -
 - `src/operations.rs` dispatches typed commands to the pack, inspect, extract, mount and attributes modules. `operations/process.rs` manages child processes and bounded output. `operations/paths.rs` checks destinations and publishes results atomically.
 - `build.rs` generates keys from English Fluent messages. `src/locale.rs` formats messages. See [translation guidance](docs/translations.md).
 
+## UI performance
+
+Use `uv run --no-project python scripts/benchmark-ui.py 043620c HEAD` on Linux to compare two trusted, committed revisions. The script documents dependencies and prints JSON Lines. Its temporary builds instrument GPUI Fast and replace the packer with a timed trace. Only the benchmark uses these binaries. Validate image creation separately with real DwarFS tools.
+
+Packing progress, file browsing and output have separate GPUI entities. The workspace holds the model and notifies the relevant view for local changes. Keep cached panel bounds explicit. Recheck the counts for the sidebar, tabs and status bar when changing the layout. The CPU draw timer does not measure GPU presentation.
+
 ## Before submitting
 
 Keep only original, unedited screenshots of the English UI in the repository. Verify German and Russian locally without committing additional images.
