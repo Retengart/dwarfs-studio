@@ -1,6 +1,10 @@
 //! Typed DwarFS commands. Arguments are always passed directly to the executable.
 mod attributes;
+mod audit;
 mod auto;
+pub(crate) mod diagnostics;
+pub(crate) mod duplicates;
+pub(crate) mod filters;
 pub(crate) use auto::choose_level;
 pub(crate) mod compare;
 mod local_compare;
@@ -23,7 +27,7 @@ mod pack_progress;
 mod pack_report;
 pub use pack_progress::PackMetrics;
 mod paths;
-pub(crate) use paths::temporary_index;
+pub(crate) use paths::{batch_image, batch_output, temporary_index};
 mod preview;
 pub use preview::FilePreview;
 pub(crate) use preview::read_file;
@@ -111,7 +115,14 @@ pub enum Inspect {
 pub enum ReportView {
     Image(DetailSection),
     Folder,
-    Comparison,
+    Diagnostics,
+    Queue,
+    Duplicates,
+    Filters,
+    Comparison {
+        filter: Option<u8>,
+        selectable: [bool; 2],
+    },
     Trials,
     Space,
 }

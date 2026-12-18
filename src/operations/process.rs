@@ -92,6 +92,9 @@ pub(super) fn checked_pack(
         })?;
         log = format!("{}\n{log}", result.output);
     }
+    if tools.options.recompress && tools.options.privacy && tools.options.remove_header {
+        super::audit::verify_cleanup(&tools.pack_checker(), image, stop)?;
+    }
     super::publish(image, output, stop)?;
     pack.metrics.published = Some(std::sync::Arc::new((output.to_owned(), metadata)));
     pack.metrics.image_bytes = Some(size);

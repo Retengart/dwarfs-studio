@@ -194,6 +194,7 @@ impl Gui {
     ) -> impl IntoElement + 'static {
         let l = self.state.language;
         let label = match a {
+            Action::Pack if self.state.options().recompress => l.text(Key::SaveCopy).to_owned(),
             Action::Extract if self.state.browser().selected_count() > 0 => {
                 l.text(Key::TreeExtract).to_owned()
             }
@@ -274,6 +275,20 @@ impl Gui {
                             ),
                     );
                 }
+                if page == Page::Pack
+                    && !self.state.options().recompress
+                    && !self.state.options().filters.trim().is_empty()
+                {
+                    row = row.child(
+                        Button::new("preview-filters")
+                            .outline()
+                            .label(l.text(Key::FilterPreview))
+                            .disabled(self.locked() || self.state.field(Field::Source).is_empty())
+                            .on_click(cx.listener(|g, _, w, cx| {
+                                g.start(w, cx, |s| s.preview_filters(None))
+                            })),
+                    );
+                }
                 if page == Page::Extract {
                     row = row.child(
                         Button::new("load-files")
@@ -294,6 +309,13 @@ impl Gui {
         let l = s.language;
         let p = s.page;
         let dim = cx.theme().muted_foreground;
+        let options = s.options();
+        let rewrite = p == Page::Pack && options.recompress;
+        let cleanup = rewrite
+            && options.privacy
+            && options.remove_header
+            && !options.rebuild_metadata
+            && options.recompress_mode == "metadata";
         let mut form = v_flex()
             .w_full()
             .max_w(px(760.))
@@ -309,12 +331,57 @@ impl Gui {
                     .gap_1()
                     .when(!compact, |h| h.pb_2())
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(if compact { 19. } else { 23. }))
-                            .child(labels::heading(p, l)),
+                        h_flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(if compact { 19. } else { 23. }))
+                                    .child(if rewrite {
+                                        l.text(Key::Optimize)
+                                    } else {
+                                        labels::heading(p, l)
+                                    }),
+                            )
+                            .when(p == Page::Pack, |r| {
+                                r.child(
+                                    Button::new("switch-pack-mode")
+                                        .small()
+                                        .outline()
+                                        .label(l.text(if rewrite {
+                                            Key::FieldSource
+                                        } else {
+                                            Key::Optimize
+                                        }))
+                                        .disabled(self.locked())
+                                        .on_click(cx.listener(move |g, _, w, cx| {
+                                            g.state.edit_options(|o| o.recompress = !rewrite);
+                                            g.sync_settings(w, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    .child(div().text_color(dim).child(labels::hint(p, l))),
+                    .child(div().text_color(dim).child(if cleanup {
+                        l.text(Key::CleanHint)
+                    } else if rewrite {
+                        l.text(Key::RewriteHint)
+                    } else {
+                        labels::hint(p, l)
+                    }))
+                    .when(rewrite, |v| {
+                        v.child(div().text_color(cx.theme().primary).child(format!(
+                            "{}: {}",
+                            l.text(Key::AdvMode),
+                            l.text(match options.recompress_mode.as_str() {
+                                "block" => Key::AdvModeBlock,
+                                "none" => Key::AdvModeNone,
+                                "metadata" => Key::AdvModeMetadata,
+                                _ => Key::AdvModeAll,
+                            })
+                        )))
+                    }),
             );
         for &f in p.fields() {
             if f == Field::Level {

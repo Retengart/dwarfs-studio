@@ -72,7 +72,69 @@ impl Gui {
             if self.state.browser().over_limit {
                 area = area.child(div().flex_1().p_3().child(l.text(Key::TreeLimit)));
             } else {
-                area = area.child(self.tree(cx));
+                let mut tools = h_flex()
+                    .id("tree-tools")
+                    .overflow_x_scroll()
+                    .px_3()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .h(px(32.));
+                for (id, key, instruction) in [
+                    ("by-name", Key::TreeByName, "sort:name"),
+                    ("by-size", Key::TreeBySize, "sort:size"),
+                    (
+                        "largest-files",
+                        Key::TreeLargestFiles,
+                        "type:file sort:size",
+                    ),
+                    (
+                        "largest-dirs",
+                        Key::TreeLargestFolders,
+                        "type:dir sort:size",
+                    ),
+                ] {
+                    tools = tools.child(
+                        Button::new(id)
+                            .xsmall()
+                            .ghost()
+                            .label(l.text(key))
+                            .tooltip(l.text(Key::TreeQuery))
+                            .on_click(cx.listener(move |g, _, w, cx| {
+                                let query = g
+                                    .search
+                                    .read(cx)
+                                    .value()
+                                    .split_whitespace()
+                                    .filter(|s| {
+                                        !s.starts_with("sort:")
+                                            && (!instruction.starts_with("type:")
+                                                || !s.starts_with("type:"))
+                                    })
+                                    .chain([instruction])
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                g.search
+                                    .update(cx, |field, cx| field.set_value(query.clone(), w, cx));
+                                g.search_tree(query, cx);
+                            })),
+                    );
+                }
+                for (id, key, action) in [
+                    ("select-all", Key::TreeAll, browser::Action::All),
+                    ("invert", Key::TreeInvert, browser::Action::Invert),
+                ] {
+                    tools = tools.child(
+                        Button::new(id)
+                            .xsmall()
+                            .outline()
+                            .label(l.text(key))
+                            .disabled(self.locked())
+                            .on_click(
+                                cx.listener(move |g, _, _, cx| g.tree_action(action.clone(), cx)),
+                            ),
+                    );
+                }
+                area = area.child(tools).child(self.tree(cx));
             }
         } else {
             area = area
@@ -121,6 +183,13 @@ impl Gui {
                 bottom = bottom.child(self.run_button(action, false, cx));
             }
             bottom = bottom
+                .child(
+                    Button::new("duplicates")
+                        .outline()
+                        .label(l.text(Key::Duplicates))
+                        .disabled(self.locked() || !self.image_ready(cx))
+                        .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::duplicates))),
+                )
                 .child(
                     Button::new("compare-folder")
                         .outline()

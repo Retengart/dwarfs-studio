@@ -9,7 +9,10 @@ impl Browser {
         other: &Self,
         from: String,
         to: String,
-    ) -> impl FnOnce(&AtomicBool) -> Result<Report, String> + Send + use<> {
+        links_only: bool,
+    ) -> impl FnOnce(&AtomicBool) -> Result<(Report, crate::operations::compare::Files), String>
+    + Send
+    + use<> {
         let left = self.entries.clone();
         let right = other.entries.clone();
         move |stop| {
@@ -25,19 +28,29 @@ impl Browser {
             for rows in [left, right] {
                 rows.visit(|_, entry| {
                     cancelled()?;
-                    files.insert(
+                    if links_only && (entry.regular || entry.directory || !entry.selectable) {
+                        return Ok(());
+                    }
+                    files.insert_sized(
                         std::path::Path::new(entry.path.as_ref()),
                         metadata_key(entry),
+                        entry.size,
                     )
                 })?;
                 files.right = true;
             }
-            files.report(from.as_ref(), to.as_ref(), stop, Key::ComparisonScope)
+            let scope = if links_only {
+                Key::LinksScope
+            } else {
+                Key::ComparisonScope
+            };
+            let report = files.filtered(from.as_ref(), to.as_ref(), stop, scope, None)?;
+            Ok((report, files))
         }
     }
 }
 
-// A fixed-width, lossless key for the fields shown in metadata comparison.
+// Keep file type flags for selective extraction. Fold optional metadata into the key.
 // Inode numbers are only meaningful inside a single image.
 fn metadata_key(entry: &Entry) -> [u8; 32] {
     let mut key = [0; 32];
@@ -51,6 +64,14 @@ fn metadata_key(entry: &Entry) -> [u8; 32] {
     if let Some(mode) = &entry.modestring {
         key[12] = 1;
         key[13..13 + mode.len()].copy_from_slice(mode.as_bytes());
+    }
+    if let Some(extra) = &entry.extra {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new()
+            .chain_update(key)
+            .chain_update(extra.as_ref())
+            .finalize();
+        key[3..].copy_from_slice(&digest[..29]);
     }
     key
 }
@@ -70,7 +91,8 @@ fn diff_uses_paths_not_inode_numbers_or_view_filters() {
     )
     .unwrap();
     a.update(Action::Search("nothing".into()));
-    let report = a.comparison(&b, "left".into(), "right".into())(&AtomicBool::new(false)).unwrap();
+    let (report, _) =
+        a.comparison(&b, "left".into(), "right".into(), false)(&AtomicBool::new(false)).unwrap();
     assert!(
         report
             .output
@@ -79,7 +101,7 @@ fn diff_uses_paths_not_inode_numbers_or_view_filters() {
     assert!(
         report
             .output
-            .ends_with("Changed\tb\nOnly in first\t\"gone\\nfile\"\nOnly in second\tnew")
+            .ends_with("Changed\tb  [1 B → 2 B]\nOnly in first\t\"gone\\nfile\"  [— → —]\nOnly in second\tnew  [— → —]")
     );
-    assert!(a.comparison(&b, String::new(), String::new())(&AtomicBool::new(true)).is_err());
+    assert!(a.comparison(&b, String::new(), String::new(), false)(&AtomicBool::new(true)).is_err());
 }

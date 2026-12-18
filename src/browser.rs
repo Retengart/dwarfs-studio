@@ -2,6 +2,7 @@
 use crate::locale::{Key, message};
 mod compare;
 mod parser;
+mod query;
 mod storage;
 use std::{collections::BTreeSet, sync::Arc};
 use storage::{Outline, Rows};
@@ -13,6 +14,8 @@ pub enum Action {
     IndexError(SearchResult),
     Expand(usize),
     Select(usize),
+    All,
+    Invert,
     Clear,
 }
 
@@ -26,6 +29,7 @@ struct Entry {
     inode: Option<u64>,
     size: Option<u64>,
     modestring: Option<Box<str>>,
+    extra: Option<Box<[u8; 32]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +86,7 @@ pub struct Browser {
     expanded: BTreeSet<usize>,
     selected: BTreeSet<usize>,
     totals: SelectionTotals,
+    pub selection_limit: bool,
     query: String,
     visible: Vec<usize>,
     matches: Vec<usize>,
@@ -135,6 +140,10 @@ impl Browser {
         }
     }
     pub(crate) fn patterns(&self) -> Result<Vec<String>, String> {
+        // An oversized bulk selection must never fall back to extracting everything.
+        if self.selection_limit {
+            return Err(message(Key::SelectionLimit).into());
+        }
         if self.over_limit && !self.selected.is_empty() {
             return Err(message(Key::BrowserInvalid).to_owned());
         }
@@ -149,7 +158,7 @@ impl Browser {
         Some(Properties {
             path: entry.path.into_string(),
             inode: entry.inode,
-            size: entry.size,
+            size: self.entries.outline[index].size(),
             mode: entry.modestring.map(String::from),
             regular: entry.regular,
         })
@@ -186,33 +195,20 @@ impl Browser {
     pub fn search_job(&self, query: String) -> impl FnOnce() -> Action + Send + use<> {
         let entries = self.entries.clone();
         move || {
-            let needle = unicase::UniCase::new(&query).to_folded_case();
-            let mut matches = Vec::new();
-            if !needle.is_empty() {
-                let mut ascii = String::new();
-                let result = entries.visit_paths(|i, path| {
-                    let hit = if path.is_ascii() {
-                        ascii.clear();
-                        ascii.push_str(path);
-                        ascii.make_ascii_lowercase();
-                        ascii.contains(&needle)
-                    } else {
-                        unicase::UniCase::new(path)
-                            .to_folded_case()
-                            .contains(&needle)
-                    };
-                    if hit {
-                        matches.push(i);
+            let matches = if query.is_empty() {
+                Vec::new()
+            } else {
+                match entries.search(&query) {
+                    Ok(matches) => matches,
+                    Err(_) => {
+                        return Action::IndexError(SearchResult {
+                            entries,
+                            query,
+                            matches: Vec::new(),
+                        });
                     }
-                });
-                if result.is_err() {
-                    return Action::IndexError(SearchResult {
-                        entries,
-                        query,
-                        matches: Vec::new(),
-                    });
                 }
-            }
+            };
             Action::ApplySearch(SearchResult {
                 entries,
                 query,
@@ -248,24 +244,106 @@ impl Browser {
                     && !self.selected.remove(&i)
                 {
                     self.selected.insert(i);
-                }
-                let mut totals = SelectionTotals::default();
-                for i in selected_entries(&self.entries.outline, &self.selected) {
-                    let entry = &self.entries.outline[i];
-                    totals.paths += 1;
-                    if entry.regular {
-                        totals.bytes = totals
-                            .bytes
-                            .and_then(|total| total.checked_add(entry.size()?));
+                    if !self.fits(&self.selected) {
+                        self.selected.remove(&i);
+                        self.selection_limit = true;
+                        return;
                     }
                 }
-                self.totals = totals;
+                self.recount();
+            }
+            Action::All | Action::Invert => {
+                let mut selected = self.selected.clone();
+                for &i in self.rows() {
+                    if self.entries.outline[i].selectable
+                        && !(matches!(action, Action::Invert) && selected.remove(&i))
+                    {
+                        selected.insert(i);
+                    }
+                    if selected.len() > 32768 {
+                        self.selection_limit = true;
+                        return;
+                    }
+                }
+                if !self.fits(&selected) {
+                    self.selection_limit = true;
+                    return;
+                }
+                self.selected = selected;
+                self.recount();
             }
             Action::Clear => {
                 self.selected.clear();
+                self.selection_limit = false;
                 self.totals = SelectionTotals::default();
             }
         }
+    }
+
+    pub(crate) fn change_selection(
+        &self,
+    ) -> impl FnOnce(
+        std::collections::HashSet<Vec<u8>>,
+        &std::sync::atomic::AtomicBool,
+    ) -> Result<Self, String>
+    + Send
+    + use<> {
+        let entries = self.entries.clone();
+        move |mut paths, stop| {
+            let mut selected = BTreeSet::new();
+            entries.visit(|i, row| {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(message(Key::Cancelled).into());
+                }
+                if !row.directory && row.selectable && paths.remove(row.path.as_bytes()) {
+                    selected.insert(i);
+                }
+                Ok(())
+            })?;
+            if !paths.is_empty() || selected.is_empty() {
+                return Err(message(Key::ComparisonChanged).into());
+            }
+            let mut tree = Self {
+                loaded: true,
+                entries,
+                selected,
+                ..Self::default()
+            };
+            if !tree.fits(&tree.selected) {
+                return Err(message(Key::SelectionLimit).into());
+            }
+            tree.refresh();
+            tree.recount();
+            Ok(tree)
+        }
+    }
+
+    fn fits(&self, selected: &BTreeSet<usize>) -> bool {
+        // Allow for escaping every byte, option prefixes and argv pointers.
+        let mut budget = 1024 * 1024;
+        for &i in selected {
+            let cost = self.entries.outline[i].cost;
+            if cost > 128 * 1024 || cost > budget {
+                return false;
+            }
+            budget -= cost;
+        }
+        true
+    }
+
+    fn recount(&mut self) {
+        self.selection_limit = false;
+        let mut totals = SelectionTotals::default();
+        for i in selected_entries(&self.entries.outline, &self.selected) {
+            let entry = &self.entries.outline[i];
+            totals.paths += 1;
+            if entry.regular {
+                totals.bytes = totals
+                    .bytes
+                    .and_then(|total| total.checked_add(entry.size()?));
+            }
+        }
+        self.totals = totals;
     }
 
     fn rows(&self) -> &[usize] {
@@ -306,7 +384,8 @@ impl Browser {
                     .is_some_and(|e| e.depth > entry.depth),
             selectable: entry.selectable,
             selected: self.selected.contains(&index),
-            size: entry.size,
+            size: self.entries.outline[index].size(),
+            files: self.entries.outline[index].files,
             mode: entry.modestring.map(String::from),
         })
     }
@@ -322,6 +401,7 @@ pub struct Properties {
 
 /// A row for the current viewport, keyed by its stable index in the full tree.
 pub struct Row {
+    pub files: u32,
     pub index: usize,
     pub name: String,
     pub depth: usize,
@@ -421,9 +501,9 @@ mod tests {
         );
         assert_eq!(tree.patterns().unwrap(), [":folder/**", r":folder/x\*"]);
         let other = Browser::parse(json).unwrap();
-        let compare = tree.comparison(&other, "disk".into(), "ram".into());
+        let compare = tree.comparison(&other, "disk".into(), "ram".into(), false);
         drop(tree);
-        let report = compare(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let (report, _) = compare(&std::sync::atomic::AtomicBool::new(false)).unwrap();
         assert!(
             report
                 .output

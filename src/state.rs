@@ -121,12 +121,15 @@ pub struct State {
     active: usize,
     browser: crate::browser::Browser,
     tree: Option<Receiver<crate::browser::Browser>>,
+    comparison: Option<images::Snapshot>,
+    pending_comparison: Option<Receiver<images::Snapshot>>,
     options: Options,
     queue: Queue,
     queue_commit: Option<Receiver<Queue>>,
     queue_error: Option<String>,
     draining: bool,
     queue_log: String,
+    queue_run: Option<queue::QueueRun>,
     used_image: Option<String>,
     pub mounts: Vec<(String, String)>,
     pub page: Page,
@@ -176,10 +179,13 @@ impl State {
             queue: Default::default(),
             draining: false,
             queue_log: String::new(),
+            queue_run: None,
             used_image: None,
             mounts: Vec::new(),
             browser: Default::default(),
             tree: None,
+            comparison: None,
+            pending_comparison: None,
             tools: operations::Tools::default(),
         }
     }
@@ -235,7 +241,8 @@ impl State {
 
     pub fn can_run(&self, action: Action) -> bool {
         match action {
-            Action::Inspect(_) | Action::Extract | Action::Mount => self.has_image(),
+            Action::Inspect(_) | Action::Mount => self.has_image(),
+            Action::Extract => self.has_image() && !self.browser.selection_limit,
             Action::Unmount => !self.field(Field::Mountpoint).trim().is_empty(),
             _ => true,
         }
@@ -337,9 +344,14 @@ impl State {
         let op = self.operation(action)?;
         op.preview(&self.for_operation(&op)?)
     }
+    pub fn clear_report(&mut self) {
+        self.comparison = None;
+        self.details = None;
+        self.output.clear();
+    }
     fn clear_image_details(&mut self) {
-        if self.details.take().is_some() {
-            self.output.clear();
+        if self.details.is_some() {
+            self.clear_report();
         }
     }
     fn select_image(&mut self, path: String) {
@@ -398,6 +410,43 @@ impl State {
         if let Some(job) = &mut self.job {
             job.auto_level = Some(receive);
         }
+    }
+
+    pub fn diagnostics(&mut self, gpu: Option<(String, bool)>) {
+        if self.busy() {
+            return;
+        }
+        let tools = self.configured();
+        self.start(Key::Diagnostics, true, move |stop, _| {
+            operations::diagnostics::run(&tools, gpu, stop)
+        });
+    }
+
+    pub fn duplicates(&mut self) {
+        if self.busy() || !self.has_image() {
+            return;
+        }
+        let tools = self.configured();
+        let image = std::path::PathBuf::from(self.field(Field::Image));
+        self.start(Key::Duplicates, true, move |stop, _| {
+            operations::duplicates::find(&tools, &image, stop)
+        });
+    }
+
+    pub fn preview_filters(&mut self, export: Option<String>) {
+        if self.busy() || self.field(Field::Source).is_empty() {
+            return;
+        }
+        let tools = self.configured();
+        let source = std::path::PathBuf::from(self.field(Field::Source));
+        self.start(Key::FilterPreview, true, move |stop, _| {
+            operations::filters::preview(
+                &tools,
+                &source,
+                export.as_deref().map(std::path::Path::new),
+                stop,
+            )
+        });
     }
 
     pub fn analyze_source(&mut self) {

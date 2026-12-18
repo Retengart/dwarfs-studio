@@ -15,7 +15,9 @@ use std::{
 };
 
 pub(super) fn scan(root: &Path, stop: &AtomicBool, files: &Files) -> Result<()> {
-    walk(root, stop, |path, digest| files.insert(path, digest))
+    walk(root, stop, |path, digest, size| {
+        files.insert_sized(path, digest, Some(size))
+    })
 }
 
 fn changed(path: &Path) -> String {
@@ -38,7 +40,41 @@ fn stable(before: &Stat, after: &Stat) -> bool {
 fn walk(
     root: &Path,
     stop: &AtomicBool,
-    mut record: impl FnMut(&Path, [u8; 32]) -> Result<()>,
+    mut record: impl FnMut(&Path, [u8; 32], u64) -> Result<()>,
+) -> Result<()> {
+    walk_entries(root, stop, |path, stat, pinned| {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Ok(());
+        }
+
+        let file = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // Read one byte beyond the expected size to detect a growing or virtual file.
+        let size = u64::try_from(stat.st_size).map_err(|_| changed(path))?;
+        let mut reader = file.take(size + 1);
+        let digest = hash(&mut reader, stop).map_err(|error| {
+            if stop.load(Ordering::Relaxed) {
+                error
+            } else {
+                format!("{}: {error}", path.display())
+            }
+        })?;
+        if reader.limit() != 1
+            || !stable(
+                stat,
+                &fstat(pinned).map_err(|e| format!("{}: {e}", path.display()))?,
+            )
+        {
+            return Err(changed(path));
+        }
+        record(path, digest, size)
+    })
+}
+
+pub(super) fn walk_entries(
+    root: &Path,
+    stop: &AtomicBool,
+    mut visit: impl FnMut(&Path, &Stat, &std::os::fd::OwnedFd) -> Result<()>,
 ) -> Result<()> {
     let root = openat2(
         CWD,
@@ -79,43 +115,23 @@ fn walk(
         )
         .map_err(error)?;
         let stat = fstat(&pinned).map_err(error)?;
-        match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => {
-                if stack
-                    .iter()
-                    .any(|(s, _)| s.st_dev == stat.st_dev && s.st_ino == stat.st_ino)
-                {
-                    return Err(changed(&path));
-                }
-                let child = openat(
-                    pinned,
-                    ".",
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(error)?;
-                stack.push((stat, Dir::new(child).map_err(error)?));
-                continue;
+        visit(&path, &stat, &pinned)?;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            if stack
+                .iter()
+                .any(|(s, _)| s.st_dev == stat.st_dev && s.st_ino == stat.st_ino)
+            {
+                return Err(changed(&path));
             }
-            FileType::RegularFile => {
-                let file = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                // Read one byte beyond the expected size to detect a growing or virtual file.
-                let mut reader =
-                    file.take(u64::try_from(stat.st_size).map_err(|_| changed(&path))? + 1);
-                let digest = hash(&mut reader, stop).map_err(|error| {
-                    if stop.load(Ordering::Relaxed) {
-                        error
-                    } else {
-                        format!("{}: {error}", path.display())
-                    }
-                })?;
-                if reader.limit() != 1 || !stable(&stat, &fstat(&pinned).map_err(error)?) {
-                    return Err(changed(&path));
-                }
-                record(&path, digest)?;
-            }
-            _ => {}
+            let child = openat(
+                pinned,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(error)?;
+            stack.push((stat, Dir::new(child).map_err(error)?));
+            continue;
         }
         path.pop();
     }
@@ -142,7 +158,8 @@ mod tests {
         symlink(tmp.path().join("outside"), root.join("link")).unwrap();
         let _socket = UnixListener::bind(root.join("socket")).unwrap();
         let mut paths = Vec::new();
-        walk(&root, &AtomicBool::new(false), |path, digest| {
+        walk(&root, &AtomicBool::new(false), |path, digest, size| {
+            assert_eq!(size, 3);
             assert_eq!(digest, hash(&b"abc"[..], &AtomicBool::new(false))?);
             paths.push(path.to_owned());
             Ok(())
@@ -156,7 +173,7 @@ mod tests {
     fn directory_changes_invalidate_an_otherwise_complete_result() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a"), b"a").unwrap();
-        let result = walk(tmp.path(), &AtomicBool::new(false), |_, _| {
+        let result = walk(tmp.path(), &AtomicBool::new(false), |_, _, _| {
             File::open(tmp.path())
                 .unwrap()
                 .set_modified(std::time::UNIX_EPOCH)
@@ -173,10 +190,10 @@ mod tests {
         fs::create_dir_all(root.join("sub")).unwrap();
         symlink(&root, tmp.path().join("alias")).unwrap();
         let stop = AtomicBool::new(false);
-        assert!(walk(&tmp.path().join("alias/sub"), &stop, |_, _| Ok(())).is_err());
+        assert!(walk(&tmp.path().join("alias/sub"), &stop, |_, _, _| Ok(())).is_err());
         fs::write(root.join("a"), b"a").unwrap();
         fs::write(root.join("b"), b"b").unwrap();
-        let result = walk(&root, &stop, |_, _| {
+        let result = walk(&root, &stop, |_, _, _| {
             stop.store(true, Ordering::Relaxed);
             Ok(())
         });

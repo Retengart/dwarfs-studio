@@ -46,6 +46,40 @@ impl Gui {
                         );
                     }
                 }
+                for (id, label, pack) in [
+                    ("batch-pack", Key::BatchPack, true),
+                    ("batch-verify", Key::BatchVerify, false),
+                ] {
+                    body = body.child(
+                        Button::new(id)
+                            .outline()
+                            .disabled(self.locked() || (pack && s.options().recompress))
+                            .label(l.text(label))
+                            .on_click(cx.listener(move |g, _, w, cx| g.pick_batch(pack, w, cx))),
+                    );
+                }
+                body = body.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_sm()
+                                .child(l.text(Key::QueueNotify)),
+                        )
+                        .child(
+                            gpui_kit::component::switch::Switch::new("queue-notify")
+                                .checked(self.queue_notify)
+                                .on_change(cx.listener(|g, v: &bool, _, cx| {
+                                    g.queue_notify = *v;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                if let Some(summary) = s.queue_summary() {
+                    body = body.child(div().text_sm().child(summary));
+                }
                 body = body.child(
                     Button::new("reload-queue")
                         .outline()
@@ -154,6 +188,26 @@ impl Gui {
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("DwarFS Studio {}", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(
+                        Button::new("diagnostics")
+                            .outline()
+                            .label(l.text(Key::Diagnostics))
+                            .disabled(self.locked())
+                            .on_click(cx.listener(|g, _, w, cx| {
+                                let gpu = w.gpu_specs().map(|s| {
+                                    (
+                                        if s.driver_name.is_empty() {
+                                            s.device_name
+                                        } else {
+                                            format!("{} / {}", s.device_name, s.driver_name)
+                                        },
+                                        s.is_software_emulated,
+                                    )
+                                });
+                                g.panel = None;
+                                g.start(w, cx, |state| state.diagnostics(gpu));
+                            })),
                     )
                     .child("MIT © 2026 Retengart")
                     .child("GPUI Kit 1.0 / GPUI Fast (Apache-2.0)")

@@ -596,3 +596,39 @@ fn restored_rewrite_preserves_only_the_active_metadata_controls() {
     assert_eq!(second["normalize_permissions"], true);
     assert!(restored.queued().eq(state.queued()));
 }
+
+#[test]
+fn successful_folder_batch_then_verification_have_separate_totals_and_preserve_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    state.load_queue(dir.path().join("queue.json")).unwrap();
+    let folders: Vec<_> = ["one", "two"].map(|name| dir.path().join(name)).into();
+    for path in &folders {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("payload"), b"still here").unwrap();
+    }
+    state.enqueue_batch(folders.clone(), Some(dir.path().to_owned()));
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 2);
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert_eq!(state.details, Some(operations::ReportView::Queue));
+    assert!(state.output.contains("#2  Completed"));
+    let mut images = Vec::new();
+    for folder in folders {
+        assert_eq!(
+            std::fs::read(folder.join("payload")).unwrap(),
+            b"still here"
+        );
+        images.push(folder.with_extension("dwarfs"));
+    }
+    state.enqueue_batch(images, None);
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 2);
+    state.next();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(state.output.contains("Completed\t2"));
+    assert_eq!(state.queued().len(), 0);
+}

@@ -62,6 +62,7 @@ pub enum DetailSection {
     Metadata,
     Sections,
     History,
+    Privacy,
     Json,
 }
 
@@ -76,6 +77,7 @@ impl DetailSection {
             Self::Metadata => "frozen_analysis,metadata_details",
             Self::Sections => "section_details",
             Self::History => "history",
+            Self::Privacy => "version,metadata_summary,metadata_details,history",
             Self::Json => "3",
         };
         cmd.arg(format!("--detail={detail}"));
@@ -99,6 +101,7 @@ impl DetailSection {
                 text_rows(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
             }
             Self::Json => json_text(bytes)?,
+            Self::Privacy => super::audit::audit(&bytes)?,
             Self::History => history(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
         };
         Ok(Report {

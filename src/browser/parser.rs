@@ -156,6 +156,10 @@ enum Field {
     Inode,
     Modestring,
     Inodes,
+    Uid,
+    Gid,
+    Mtime,
+    Target,
     #[serde(other)]
     Other,
 }
@@ -168,12 +172,16 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<bool, M::Error> {
         let index = self.index;
         let start = index.rows.outline.len();
-        let mut seen = 0u8;
+        let mut seen = 0u16;
         let mut name = String::new();
         let mut kind = None;
         let mut size = None;
         let mut inode = None;
         let mut mode = None;
+        let mut uid: Option<u64> = None;
+        let mut gid: Option<u64> = None;
+        let mut mtime: Option<serde_json::Number> = None;
+        let mut target: Option<String> = None;
         let mut children = None;
         while let Some(field) = map.next_key::<Field>()? {
             if matches!(field, Field::Other) {
@@ -186,6 +194,10 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
             }
             seen |= bit;
             match field {
+                Field::Uid => uid = map.next_value()?,
+                Field::Gid => gid = map.next_value()?,
+                Field::Mtime => mtime = map.next_value()?,
+                Field::Target => target = map.next_value()?,
                 Field::Name => name = map.next_value()?,
                 Field::Type => kind = Some(map.next_value::<String>()?),
                 Field::Size => size = map.next_value()?,
@@ -219,7 +231,20 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
         index.charge(name.len() + modestring.as_ref().map_or(0, String::len))?;
         // Pattern extraction skips empty directories.
         let selectable = children.unwrap_or(matches!(kind.as_str(), "file" | "link"));
+        let extra = if uid.is_some() || gid.is_some() || mtime.is_some() || target.is_some() {
+            use sha2::{Digest, Sha256};
+            index.charge(32)?;
+            Some(Box::new(
+                Sha256::digest(
+                    serde_json::to_vec(&(uid, gid, mtime, target)).map_err(Error::custom)?,
+                )
+                .into(),
+            ))
+        } else {
+            None
+        };
         let entry = Entry {
+            extra,
             path: name.into_boxed_str(),
             depth: u8::try_from(self.depth - 1).map_err(Error::custom)?,
             directory,

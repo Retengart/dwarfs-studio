@@ -1,5 +1,17 @@
 //! Keep the active image in the form. Switching moves the tree without cloning it.
-use super::{Field, State};
+use super::{Field, Key, Report, State};
+use crate::operations::compare::Files;
+use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
+
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    files: Arc<Mutex<Files>>,
+    from: String,
+    to: String,
+    scope: Key,
+    offsets: [Option<String>; 2],
+}
+
 use crate::browser::Browser;
 
 #[derive(Default)]
@@ -39,6 +51,10 @@ impl State {
     }
 
     pub fn compare_image(&mut self, index: usize) {
+        self.compare_metadata(index, false);
+    }
+
+    pub fn compare_metadata(&mut self, index: usize, links_only: bool) {
         if self.busy() || !self.can_compare(index) {
             return;
         }
@@ -47,10 +63,18 @@ impl State {
             &other.browser,
             self.field(Field::Image).to_owned(),
             other.path.clone(),
+            links_only,
         );
-        self.start(crate::locale::Key::CompareImages, true, move |stop, _| {
-            compare(stop)
-        });
+        self.compare_job(
+            other.path.clone(),
+            Some(other.offset.clone()),
+            if links_only {
+                Key::LinksScope
+            } else {
+                Key::ComparisonScope
+            },
+            compare,
+        );
     }
 
     pub fn compare_image_content(&mut self, index: usize) {
@@ -71,14 +95,155 @@ impl State {
         }
         let source = self.field(Field::Image).to_owned();
         let tools = self.configured();
-        self.start(crate::locale::Key::ContentRunning, true, move |stop, _| {
-            crate::operations::compare_content(
-                tools,
-                source.as_ref(),
-                target.as_ref(),
-                offset,
+        self.compare_job(
+            target.clone(),
+            offset.clone(),
+            Key::ContentScope,
+            move |stop| {
+                crate::operations::compare_content(
+                    tools,
+                    source.as_ref(),
+                    target.as_ref(),
+                    offset,
+                    stop,
+                )
+            },
+        );
+    }
+
+    fn compare_job(
+        &mut self,
+        to: String,
+        offset: Option<String>,
+        scope: Key,
+        job: impl FnOnce(&AtomicBool) -> Result<(Report, Files), String> + Send + 'static,
+    ) {
+        let from = self.field(Field::Image).to_owned();
+        let offsets = [Some(self.options.offset.clone()), offset];
+        self.comparison = None;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.pending_comparison = Some(rx);
+        self.start(
+            if scope == Key::ContentScope {
+                Key::ContentRunning
+            } else {
+                Key::CompareImages
+            },
+            true,
+            move |stop, _| {
+                let (report, files) = job(stop)?;
+                let _ = tx.send(Snapshot {
+                    files: Arc::new(Mutex::new(files)),
+                    from,
+                    to,
+                    scope,
+                    offsets,
+                });
+                Ok(report)
+            },
+        );
+    }
+
+    pub fn has_comparison(&self) -> bool {
+        self.comparison.is_some()
+    }
+
+    pub fn filter_comparison(&mut self, filter: Option<u8>, export: Option<(String, bool)>) {
+        if self.busy() {
+            return;
+        }
+        let Some(snapshot) = self.comparison.clone() else {
+            return;
+        };
+        let filter = match self.details {
+            Some(crate::operations::ReportView::Comparison {
+                filter: current, ..
+            }) if export.is_some() => current,
+            _ => filter,
+        };
+        let keep = snapshot.clone();
+        self.start(Key::CompareImages, true, move |stop, _| {
+            let files = snapshot.files.lock().map_err(|e| e.to_string())?;
+            let mut report = files.filtered(
+                snapshot.from.as_ref(),
+                snapshot.to.as_ref(),
                 stop,
-            )
+                snapshot.scope,
+                filter,
+            )?;
+            if let Some((path, json)) = export {
+                let saved = files.export(path.as_ref(), json, stop)?;
+                report.output = format!(
+                    "{}\t{}\n{}",
+                    crate::locale::message(Key::Report),
+                    saved.output,
+                    report.output
+                );
+            }
+            Ok(report)
+        });
+        if self.busy() {
+            self.comparison = Some(keep);
+        }
+    }
+
+    fn comparison_index(&self, right: bool) -> Option<usize> {
+        let snapshot = self.comparison.as_ref()?;
+        let path = if right { &snapshot.to } else { &snapshot.from };
+        let Some(crate::operations::ReportView::Comparison { selectable, .. }) = self.details
+        else {
+            return None;
+        };
+        if !selectable[usize::from(right)] {
+            return None;
+        }
+        let offset = snapshot.offsets[usize::from(right)].as_ref()?;
+        let i = self.images().position(|(name, _)| name == path)?;
+        let (tree, current) = if i == self.active {
+            (&self.browser, &self.options.offset)
+        } else {
+            (&self.images[i].browser, &self.images[i].offset)
+        };
+        (current == offset && tree.is_loaded() && !tree.over_limit).then_some(i)
+    }
+
+    pub fn can_select_changes(&self, right: bool) -> bool {
+        self.comparison_index(right).is_some()
+    }
+
+    pub fn select_changes(&mut self, right: bool) {
+        if self.busy() {
+            return;
+        }
+        let Some(i) = self.comparison_index(right) else {
+            return;
+        };
+        let Some(snapshot) = self.comparison.clone() else {
+            return;
+        };
+        self.switch_image(i);
+        let select = self.browser.change_selection();
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.tree = Some(rx);
+        self.start(Key::CompareImages, true, move |stop, _| {
+            let paths = snapshot.files.lock().map_err(|e| e.to_string())?.changed(
+                right,
+                snapshot.scope == Key::ContentScope,
+                stop,
+            )?;
+            let tree = select(paths, stop)?;
+            let output = format!(
+                "{}: {}",
+                crate::locale::message(Key::BrowserSelected),
+                tree.selected_count()
+            );
+            let _ = tx.send(tree);
+            Ok(Report {
+                image: None,
+                details: None,
+                partial: false,
+                output,
+            })
         });
     }
 
@@ -222,6 +387,52 @@ fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
     state.compare_image(1);
     super::tests::wait(&mut state);
     assert!(state.output.contains("Only in first\told"));
+    assert!(state.can_select_changes(false));
+    assert!(!state.can_select_changes(true));
     assert_eq!(state.field(Field::Image), "/old");
     assert_eq!(state.browser.patterns().unwrap(), [":old"]);
+}
+
+#[test]
+fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
+    let mut state = State::new(Some("/old".into()));
+    state.browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+    {"name":"same","type":"file","size":12},
+    {"name":"file","type":"file","size":5,"uid":10,"mtime":13},
+    {"name":"link","type":"link","target":"file"}]}}"#,
+    )
+    .unwrap();
+    state.open_image("/new".into());
+    state.browser = Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[
+    {"name":"same","type":"file","size":12},
+    {"name":"file","type":"file","size":5,"uid":11,"mtime":14},
+    {"name":"link","type":"link","target":"same"},
+    {"name":"added","type":"file","size":0}]}}"#,
+    )
+    .unwrap();
+    state.switch_image(0);
+    state.compare_metadata(1, true);
+    super::tests::wait(&mut state);
+    assert!(state.output.contains("Changed\tlink"));
+    assert!(!state.output.contains("Changed\tfile"));
+    state.compare_image(1);
+    super::tests::wait(&mut state);
+    assert!(state.output.contains("Changed\tfile"));
+    state.filter_comparison(Some(0), None);
+    super::tests::wait(&mut state);
+    assert!(!state.output.contains("Changed\tfile"));
+    assert!(state.output.contains("Only in second\tadded"));
+    state.select_changes(true);
+    super::tests::wait(&mut state);
+    assert_eq!(state.field(Field::Image), "/new");
+    assert!(
+        !state.has_comparison(),
+        "selection must release the temporary comparison database"
+    );
+    assert_eq!(
+        state.browser.patterns().unwrap(),
+        [":file", ":link", ":added"]
+    );
 }

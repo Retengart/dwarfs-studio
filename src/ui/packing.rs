@@ -2,6 +2,14 @@ use super::*;
 
 use gpui_kit::component::progress::Progress;
 
+// A mixed queue has no reliable overall ETA. Estimate only the current compression phase.
+fn remaining(elapsed: u64, percent: Option<u8>) -> Option<u64> {
+    let n = u64::from(percent?);
+    if elapsed < 15 || !(10..=95).contains(&n) {
+        return None;
+    }
+    Some(elapsed.saturating_mul(100 - n) / n)
+}
 pub(super) struct PackingProgress(pub(super) gpui_kit::WeakEntity<Gui>);
 
 impl Render for PackingProgress {
@@ -44,6 +52,8 @@ impl Render for PackingProgress {
             elapsed / 60 % 60,
             elapsed % 60
         );
+        let eta = remaining(elapsed, percent)
+            .filter(|_| matches!(s.status, Status::Running(_)) && !m.verify);
         let metric = |key, value: String| {
             v_flex()
                 .flex_1()
@@ -107,6 +117,15 @@ impl Render for PackingProgress {
                             .child(run.destination.clone()),
                     ),
             )
+            .when_some(eta, |col, seconds| {
+                col.child(div().text_xs().text_color(dim).child(format!(
+                    "{} ≈ {:02}:{:02}:{:02}",
+                    l.text(Key::PackRemaining),
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                )))
+            })
             .child(
                 Progress::new("pack-progress")
                     .loading(percent.is_none())
@@ -241,4 +260,13 @@ impl Render for PackingProgress {
             .child(v_flex().items_center().child(body))
             .into_any_element()
     }
+}
+
+#[test]
+fn compression_estimate_omits_startup_and_finalization() {
+    assert_eq!(remaining(10, Some(40)), None);
+    assert_eq!(remaining(60, Some(5)), None);
+    assert_eq!(remaining(60, None), None);
+    assert_eq!(remaining(60, Some(25)), Some(180));
+    assert_eq!(remaining(60, Some(100)), None);
 }

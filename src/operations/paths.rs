@@ -37,6 +37,24 @@ pub(super) fn existing(path: &Path, directory: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn batch_output(source: &Path, directory: &Path) -> Result<PathBuf> {
+    trusted_directory(source, false)?;
+    let mut name = source
+        .file_name()
+        .ok_or_else(|| message(Key::OutsideSource).to_owned())?
+        .to_owned();
+    name.push(".dwarfs");
+    let output = destination(&directory.join(name))?;
+    if output.starts_with(resolve(source)?) {
+        return Err(message(Key::OutsideSource).into());
+    }
+    Ok(output)
+}
+
+pub(crate) fn batch_image(image: &Path) -> Result<PathBuf> {
+    existing(image, false)
+}
+
 pub(super) fn destination(path: &Path) -> Result<PathBuf> {
     let name = path
         .file_name()
@@ -64,13 +82,18 @@ fn verify_private(metadata: fs::Metadata, mode: u32) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
+pub(super) fn cache_directory() -> Result<PathBuf> {
     // /tmp is often tmpfs. Prefer the user's cache filesystem for spill data.
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::home_dir().map(|p| p.join(".cache")))
         .ok_or_else(|| "XDG_CACHE_HOME".to_owned())?;
+    Ok(cache)
+}
+
+pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
+    let cache = cache_directory()?;
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     trusted_directory(&cache, false)?;
     let dir = staging(&cache.join("index"))?;

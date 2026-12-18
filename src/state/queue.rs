@@ -1,6 +1,9 @@
 //! Persist only operation inputs. A worker commits a claim before dispatching it.
 use super::*;
-use std::collections::VecDeque;
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Pending {
@@ -261,6 +264,47 @@ impl Queue {
     }
 }
 
+pub(super) struct QueueRun {
+    started: std::time::Instant,
+    pub(super) elapsed: u64,
+    total: usize,
+    done: usize,
+    partial: usize,
+    failed: usize,
+    cancelled: usize,
+    waiting: usize,
+    current: String,
+    outcomes: String,
+}
+
+impl QueueRun {
+    fn new(total: usize) -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            elapsed: 0,
+            total,
+            done: 0,
+            partial: 0,
+            failed: 0,
+            cancelled: 0,
+            waiting: total,
+            current: String::new(),
+            outcomes: String::new(),
+        }
+    }
+    pub(super) fn tick(&mut self) {
+        self.elapsed = self.started.elapsed().as_secs();
+    }
+    fn clock(&self) -> String {
+        format!(
+            "{:02}:{:02}:{:02}",
+            self.elapsed / 3600,
+            self.elapsed / 60 % 60,
+            self.elapsed % 60
+        )
+    }
+}
+
 impl State {
     pub fn restore_queue(&mut self) {
         if self.busy() {
@@ -340,13 +384,124 @@ impl State {
         };
         let language = self.language;
         let tools = self.tools.clone();
-        let (send, receive) = mpsc::sync_channel(1);
-        self.start(Key::Queue, false, move |_, _| {
+        self.read_queue_async(move || {
             let mut reader = State::new(None);
             reader.language = language;
             reader.tools = tools;
             reader.load_queue(path.map_err(|e| e.to_string())?)?;
-            send.send(reader.queue)
+            Ok(reader.queue)
+        });
+    }
+    // A folder batch targets one chosen directory. Without a destination the picker
+    // supplied image files for verification. Validate the entire batch before saving.
+    pub fn enqueue_batch(&mut self, sources: Vec<PathBuf>, destination: Option<PathBuf>) {
+        if self.busy() || sources.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.clone();
+        let tools = self.configured();
+        let language = self.language;
+        let level = self
+            .field(Field::Level)
+            .parse::<u8>()
+            .ok()
+            .filter(|v| *v <= 9);
+        self.read_queue_async(move || {
+            let mut targets = HashSet::new();
+            if let Some(dir) = &destination {
+                if tools.options.recompress {
+                    return Err(language.text(Key::BatchCreationOnly).into());
+                }
+                if !dir.is_absolute() || dir.to_str().is_none() {
+                    return Err(language.text(Key::PickerError).into());
+                }
+                for job in queue.jobs.iter().chain(queue.running.as_deref()) {
+                    if let Operation::Pack { output, .. } | Operation::Extract { output, .. } =
+                        &job.operation
+                    {
+                        let canonical = output
+                            .parent()
+                            .and_then(|p| p.canonicalize().ok())
+                            .zip(output.file_name())
+                            .map(|(dir, name)| dir.join(name));
+                        targets.insert(canonical.unwrap_or_else(|| output.clone()));
+                    }
+                }
+            }
+            // Charge each snapshot as we build it: an oversized filter or input
+            // list must not be copied thousands of times before the final save.
+            let mut bytes = serde_json::to_vec(&queue.stored())
+                .map_err(|e| e.to_string())?
+                .len();
+            let mut images = HashSet::new();
+            for source in sources {
+                if !source.is_absolute() || source.to_str().is_none() {
+                    return Err(language.text(Key::PickerError).into());
+                }
+                let operation = if let Some(dir) = &destination {
+                    let output = operations::batch_output(&source, dir)?;
+                    if !targets.insert(output.clone()) {
+                        return Err(format!(
+                            "{}: {}",
+                            language.text(Key::BatchConflict),
+                            output.display()
+                        ));
+                    }
+                    let level = level.ok_or_else(|| language.text(Key::InvalidLevel).to_owned())?;
+                    Operation::Pack {
+                        source,
+                        output,
+                        level,
+                    }
+                } else {
+                    let image = operations::batch_image(&source)?;
+                    if !images.insert(image.clone()) {
+                        continue;
+                    }
+                    Operation::Inspect {
+                        image,
+                        mode: Inspect::Verify,
+                    }
+                };
+                let mut job = Pending {
+                    operation,
+                    tools: tools.clone(),
+                    title: String::new(),
+                };
+                job.validate(language)?;
+                bytes += serde_json::to_vec(&job).map_err(|e| e.to_string())?.len()
+                    + usize::from(!queue.jobs.is_empty());
+                if bytes > crate::library::LIMIT {
+                    return Err(language.text(Key::QueueLimit).into());
+                }
+                queue.jobs.push_back(job);
+            }
+            // The first claim is the largest active snapshot. Leave room for it.
+            if queue.running.is_none()
+                && let Some(first) = queue.jobs.pop_front()
+            {
+                let active = Stored::Active {
+                    running: &first,
+                    jobs: &queue.jobs,
+                };
+                if serde_json::to_vec(&active)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    > crate::library::LIMIT
+                {
+                    return Err(language.text(Key::QueueLimit).into());
+                }
+                queue.jobs.push_front(first);
+            }
+            queue.save(language)?;
+            Ok(queue)
+        });
+    }
+    fn read_queue_async(&mut self, read: impl FnOnce() -> Result<Queue, String> + Send + 'static) {
+        let language = self.language;
+        let (send, receive) = mpsc::sync_channel(1);
+        self.start(Key::Queue, false, move |_, _| {
+            send.send(read()?)
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             Ok(Report {
                 image: None,
@@ -446,17 +601,151 @@ impl State {
         }
     }
 
+    pub fn queue_seconds(&self) -> Option<u64> {
+        self.queue_run
+            .as_ref()
+            .filter(|_| self.draining)
+            .map(|run| run.elapsed)
+    }
+    pub fn queue_progress(&self) -> Option<String> {
+        let run = self.queue_run.as_ref().filter(|_| self.draining)?;
+        Some(format!(
+            "{} {}/{}  {}",
+            self.language.text(Key::Queue),
+            run.done + run.partial + 1,
+            run.total,
+            run.clock()
+        ))
+    }
+    // Only localized labels, totals and elapsed time may be sent to a desktop notifier.
+    pub fn queue_summary(&self) -> Option<String> {
+        let run = self.queue_run.as_ref().filter(|_| !self.draining)?;
+        let l = self.language;
+        let mut lines = vec![format!(
+            "{} ({})  {}",
+            l.text(Key::Queue),
+            run.total,
+            run.clock()
+        )];
+        for (key, n) in [
+            (Key::StatusDone, run.done),
+            (Key::StatusPartial, run.partial),
+            (Key::StatusFailed, run.failed),
+            (Key::StatusCancelled, run.cancelled),
+            (Key::QueueWaiting, run.waiting),
+        ] {
+            if n > 0 || key == Key::StatusDone {
+                lines.push(format!("{}: {n}", l.text(key)));
+            }
+        }
+        Some(lines.join("\n"))
+    }
+    pub(super) fn queue_outcome(&mut self) {
+        let Some(run) = &mut self.queue_run else {
+            return;
+        };
+        run.tick();
+        run.waiting = self.queue.jobs.len();
+        let key = match self.status {
+            Status::Done => {
+                run.done += 1;
+                Key::StatusDone
+            }
+            Status::Partial => {
+                run.partial += 1;
+                Key::StatusPartial
+            }
+            Status::Cancelled => {
+                run.cancelled += 1;
+                Key::StatusCancelled
+            }
+            _ => {
+                run.failed += 1;
+                Key::StatusFailed
+            }
+        };
+        operations::row(
+            &mut run.outcomes,
+            &format!(
+                "#{}  {}",
+                run.done + run.partial + run.failed + run.cancelled,
+                self.language.text(key)
+            ),
+            &run.current.escape_debug().to_string(),
+        );
+        use std::fmt::Write;
+        if !self.queue_log.is_empty() {
+            self.queue_log.push_str("\n\n");
+        }
+        let _ = writeln!(
+            self.queue_log,
+            "{}/{}  {}  {}",
+            run.done + run.partial + run.failed + run.cancelled,
+            run.total,
+            self.language.text(key),
+            run.current
+        );
+        self.queue_log.push_str(&self.output);
+        let start = self
+            .queue_log
+            .ceil_char_boundary(self.queue_log.len().saturating_sub(24 * 1024));
+        self.queue_log.drain(..start);
+    }
+    pub(super) fn finish_queue(&mut self) {
+        self.draining = false;
+        let Some(run) = &mut self.queue_run else {
+            return;
+        };
+        let l = self.language;
+        let mut output = String::new();
+        operations::row(&mut output, l.text(Key::PackElapsed), &run.clock());
+        for (key, n) in [
+            (Key::Queue, run.total),
+            (Key::StatusDone, run.done),
+            (Key::StatusPartial, run.partial),
+            (Key::StatusFailed, run.failed),
+            (Key::StatusCancelled, run.cancelled),
+            (Key::QueueWaiting, run.waiting),
+        ] {
+            operations::row(&mut output, l.text(key), &n.to_string());
+        }
+        // Keep one outcome per job even when long diagnostics roll off the log.
+        if !run.outcomes.is_empty() {
+            output.push('\n');
+            output.push_str(&std::mem::take(&mut run.outcomes));
+        }
+        for line in self.queue_log.lines().filter(|s| !s.is_empty()) {
+            operations::row(&mut output, l.text(Key::Output), line);
+        }
+        self.details = Some(operations::ReportView::Queue);
+        self.output = output;
+        self.queue_log.clear();
+    }
     pub fn next(&mut self) {
         if self.busy() || self.queue.running.is_some() {
             return;
         }
+        let mut queue = self.queue.clone();
+        let Some(job) = queue.jobs.pop_front() else {
+            return;
+        };
         if !self.draining {
             self.queue_log.clear();
+            self.queue_run = Some(QueueRun::new(self.queue.jobs.len()));
         }
-        self.draining = false;
-        let mut queue = self.queue.clone();
-        if let Some(job) = queue.jobs.pop_front() {
-            self.commit_queue(queue, Some(job));
+        if let Some(run) = &mut self.queue_run {
+            run.current = match &job.operation {
+                Operation::Pack { output, .. } | Operation::Extract { output, .. } => output,
+                Operation::Inspect { image, .. } => image,
+                _ => unreachable!("validated queue job"),
+            }
+            .display()
+            .to_string();
+        }
+        self.commit_queue(queue, Some(job));
+        if !self.busy() {
+            self.queue_outcome();
+            self.finish_queue();
         }
     }
 
@@ -511,7 +800,89 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::wait;
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn folder_batch_is_atomic_and_never_uses_an_existing_or_duplicate_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let queue = root.join("queue.json");
+        let a = root.join("Пример.1");
+        let b = root.join("other");
+        let c = b.join("Пример.1");
+        let out = root.join("images");
+        for path in [&a, &b, &c, &out] {
+            fs::create_dir(path).unwrap();
+        }
+        let mut state = State::new(None);
+        state.load_queue(queue.clone()).unwrap();
+        state.enqueue_batch(vec![a.clone(), c], Some(out.clone()));
+        wait(&mut state);
+        assert!(
+            state
+                .take_queue_error()
+                .unwrap()
+                .contains(state.language.text(Key::BatchConflict))
+        );
+        assert!(!queue.exists());
+        fs::write(out.join("other.dwarfs"), b"keep").unwrap();
+        state.enqueue_batch(vec![a.clone(), b.clone()], Some(out.clone()));
+        wait(&mut state);
+        assert!(state.take_queue_error().is_some());
+        assert_eq!(fs::read(out.join("other.dwarfs")).unwrap(), b"keep");
+        assert!(!queue.exists());
+        state.enqueue_batch(vec![a.clone(), b.clone()], Some(b.clone()));
+        wait(&mut state);
+        assert!(state.take_queue_error().is_some());
+        assert!(!queue.exists());
+        state.enqueue_batch(vec![a.clone(), b], Some(root.to_owned()));
+        wait(&mut state);
+        assert_eq!(state.take_queue_error(), None);
+        assert_eq!(state.queued().len(), 2);
+        assert!(state.queued().next().unwrap().contains("Пример.1.dwarfs"));
+        assert!(!root.join("Пример.1.dwarfs").exists());
+        let saved = fs::read(&queue).unwrap();
+        state.enqueue_batch(vec![a], Some(root.to_owned()));
+        wait(&mut state);
+        assert!(
+            state
+                .take_queue_error()
+                .unwrap()
+                .contains(state.language.text(Key::BatchConflict))
+        );
+        assert_eq!(fs::read(&queue).unwrap(), saved);
+    }
+
+    #[test]
+    fn verification_batch_waits_for_start_and_keeps_paths_out_of_notifications() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("private-image.dwarfs");
+        let b = tmp.path().join("other.dwarfs");
+        fs::write(&a, b"broken").unwrap();
+        fs::write(&b, b"other").unwrap();
+        let mut state = State::new(None);
+        state.enqueue_batch(vec![a.clone(), a, b], None);
+        wait(&mut state);
+        assert_eq!(state.queued().len(), 2);
+        assert!(state.queued().all(|job| job.contains("--check-integrity")));
+        assert!(state.queue_progress().is_none());
+        assert!(state.queue_summary().is_none());
+        state.next();
+        assert!(state.queue_progress().unwrap().contains("1/2"));
+        wait(&mut state);
+        let summary = state.queue_summary().unwrap();
+        assert!(summary.contains(&format!("{}: 1", state.language.text(Key::StatusFailed))));
+        assert!(summary.contains(&format!("{}: 1", state.language.text(Key::QueueWaiting))));
+        assert!(!summary.contains("private-image"));
+        assert!(!summary.contains(&tmp.path().display().to_string()));
+        assert!(state.output.contains("private-image"));
+        assert_eq!(state.details, Some(operations::ReportView::Queue));
+        assert!(state.output.lines().all(|l| l.matches('\t').count() == 1));
+        assert_eq!(state.queued().len(), 1);
+    }
+
     #[test]
     fn migration_reloads_a_concurrently_updated_queue() {
         let dir = tempfile::tempdir().unwrap();

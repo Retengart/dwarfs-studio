@@ -397,6 +397,17 @@ impl Gui {
                                         gui.start(w, cx, |state| state.compare_image(i));
                                     })),
                             )
+                            .child(
+                                Button::new(("compare-links", i))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("↗")
+                                    .tooltip(self.state.language.text(Key::CompareLinks))
+                                    .disabled(self.locked() || !self.image_ready(cx))
+                                    .on_click(cx.listener(move |gui, _, w, cx| {
+                                        gui.start(w, cx, |state| state.compare_metadata(i, true))
+                                    })),
+                            )
                         },
                     )
                     .when(self.state.page == Page::Inspect && !active, |row| {

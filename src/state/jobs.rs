@@ -68,6 +68,11 @@ impl State {
         {
             pack.elapsed = pack.started.elapsed();
         }
+        if self.draining
+            && let Some(run) = &mut self.queue_run
+        {
+            run.tick();
+        }
         let pending = job.latest.lock().ok().and_then(|mut slot| slot.take());
 
         if let Some(update) = pending {
@@ -108,6 +113,9 @@ impl State {
             }
             return None;
         }
+        if let Some(rx) = self.pending_comparison.take() {
+            self.comparison = result.is_ok().then(|| rx.try_recv().ok()).flatten();
+        }
         if let Some(rx) = self.tree.take()
             && result.is_ok()
             && let Ok(browser) = rx.try_recv()
@@ -142,6 +150,7 @@ impl State {
         }
         let success = matches!(self.status, Status::Done | Status::Partial);
         if !success {
+            self.comparison = None;
             self.packing = None;
         }
         if let Some(run) = report {
@@ -149,23 +158,11 @@ impl State {
         }
         let used = self.used_image.take().filter(|_| success);
         if self.draining {
-            if !self.queue_log.is_empty() {
-                self.queue_log.push_str("\n\n");
-            }
-            if let Some(path) = &used {
-                self.queue_log.push_str(path);
-                self.queue_log.push('\n');
-            }
-            self.queue_log.push_str(&self.output);
-            let start = self
-                .queue_log
-                .ceil_char_boundary(self.queue_log.len().saturating_sub(24 * 1024));
-            self.queue_log.drain(..start);
+            self.queue_outcome();
             if !stopped && success && self.queued().next().is_some() {
                 self.next();
             } else {
-                self.draining = false;
-                self.output = std::mem::take(&mut self.queue_log);
+                self.finish_queue();
             }
         }
         used
@@ -188,6 +185,7 @@ impl State {
     ) {
         let editing = label == Key::Queue;
         if !editing {
+            self.comparison = None;
             self.packing = None;
             self.details = None;
         }

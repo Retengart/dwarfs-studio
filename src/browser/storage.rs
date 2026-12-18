@@ -21,6 +21,8 @@ pub(super) struct Outline {
     pub selectable: bool,
     has_size: bool,
     bytes: u64,
+    pub files: u32,
+    pub cost: u32,
 }
 
 impl Outline {
@@ -30,12 +32,13 @@ impl Outline {
 }
 
 fn store(db: &Connection, i: usize, entry: &Entry) -> rusqlite::Result<()> {
-    db.prepare_cached("INSERT OR REPLACE INTO tree VALUES (?1,?2,?3,?4)")?
+    db.prepare_cached("INSERT OR REPLACE INTO tree VALUES (?1,?2,?3,?4,?5)")?
         .execute(params![
             i as i64,
             entry.path.as_ref(),
             entry.inode.map(|n| n as i64),
-            entry.modestring.as_deref()
+            entry.modestring.as_deref(),
+            entry.extra.as_deref()
         ])?;
     Ok(())
 }
@@ -46,7 +49,7 @@ impl Rows {
             return Ok(());
         }
         let db = temporary_index()?;
-        db.execute_batch("BEGIN; CREATE TABLE tree(id INTEGER PRIMARY KEY, path TEXT, inode INTEGER, mode TEXT);")
+        db.execute_batch("BEGIN; CREATE TABLE tree(id INTEGER PRIMARY KEY, path TEXT, inode INTEGER, mode TEXT, extra BLOB);")
             .map_err(|e| e.to_string())?;
         for (i, entry) in self.memory.drain(..).enumerate() {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -60,6 +63,21 @@ impl Rows {
     }
 
     pub fn finish(&mut self) -> Result<(), String> {
+        // Collapse subtrees in reverse preorder, once, before publication.
+        let mut totals = [(0u32, Some(0u64)); 257];
+        for row in self.outline.iter_mut().rev() {
+            let d = usize::from(row.depth);
+            if row.directory {
+                let (files, bytes) = std::mem::replace(&mut totals[d + 1], (0, Some(0)));
+                row.files = files;
+                row.has_size = bytes.is_some();
+                row.bytes = bytes.unwrap_or_default();
+            }
+            if row.directory || row.regular {
+                totals[d].0 = totals[d].0.saturating_add(row.files);
+                totals[d].1 = totals[d].1.and_then(|n| n.checked_add(row.size()?));
+            }
+        }
         if let Some(db) = &mut self.disk {
             db.get_mut()
                 .map_err(|e| e.to_string())?
@@ -77,6 +95,10 @@ impl Rows {
             directory: entry.directory,
             has_size: entry.size.is_some(),
             bytes: entry.size.unwrap_or_default(),
+            files: u32::from(entry.regular),
+            cost: (entry.path.len().saturating_mul(2) + 32)
+                .try_into()
+                .unwrap_or(u32::MAX),
         };
         if i == self.outline.len() {
             self.outline.push(info);
@@ -101,18 +123,19 @@ impl Rows {
         let row = &self.outline[i];
         let guard = db.lock().map_err(|e| e.to_string())?;
         let mut stmt = guard
-            .prepare_cached("SELECT path,inode,mode FROM tree WHERE id=?1")
+            .prepare_cached("SELECT path,inode,mode,extra FROM tree WHERE id=?1")
             .map_err(|e| e.to_string())?;
         stmt.query_row([i as i64], |r| {
             Ok(Entry {
                 path: r.get::<_, String>(0)?.into_boxed_str(),
                 inode: r.get::<_, Option<i64>>(1)?.map(|n| n as u64),
                 modestring: r.get::<_, Option<String>>(2)?.map(String::into_boxed_str),
+                extra: r.get::<_, Option<[u8; 32]>>(3)?.map(Box::new),
                 depth: row.depth,
                 directory: row.directory,
                 regular: row.regular,
                 selectable: row.selectable,
-                size: row.size(),
+                size: if row.directory { None } else { row.size() },
             })
         })
         .map_err(|e| e.to_string())

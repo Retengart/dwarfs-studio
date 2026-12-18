@@ -6,9 +6,11 @@ use gpui_kit::PathPromptOptions;
 pub(super) enum Target {
     OpenImage,
     CompareFolder,
+    CompareExport(bool),
     Field(Field),
     Report(Export),
     PackReport,
+    FilterReport,
     Setting(fn(&mut crate::advanced::Options) -> &mut String),
 }
 
@@ -37,12 +39,18 @@ impl Gui {
         let field = match &target {
             Target::OpenImage => Some(Field::Image),
             Target::Field(f) => Some(*f),
-            Target::Report(_) | Target::PackReport | Target::Setting(_) | Target::CompareFolder => {
-                None
-            }
+            Target::CompareExport(_)
+            | Target::FilterReport
+            | Target::Report(_)
+            | Target::PackReport
+            | Target::Setting(_)
+            | Target::CompareFolder => None,
         };
         let suggested = match &target {
             Target::PackReport => "packing.json",
+            Target::CompareExport(true) => "comparison.json",
+            Target::CompareExport(false) => "comparison.csv",
+            Target::FilterReport => "filters.jsonl",
             Target::Report(Export::Files) => "files.txt",
             Target::Report(Export::Json) => "metadata.json",
             Target::Report(Export::Raw) => "raw-metadata.json",
@@ -54,7 +62,9 @@ impl Gui {
         let initial = PathBuf::from(suggested);
         let save = matches!(
             target,
-            Target::PackReport
+            Target::CompareExport(_)
+                | Target::FilterReport
+                | Target::PackReport
                 | Target::Report(_)
                 | Target::Field(Field::Archive | Field::Destination)
         );
@@ -97,7 +107,13 @@ impl Gui {
                         gui.sync_output(window, cx);
                     }
                     Ok(Some(path)) => match target {
+                        Target::CompareExport(json) => gui.start(window, cx, |s| {
+                            s.filter_comparison(None, Some((path, json)))
+                        }),
                         Target::PackReport => gui.start(window, cx, |s| s.export_pack(path)),
+                        Target::FilterReport => {
+                            gui.start(window, cx, |s| s.preview_filters(Some(path)))
+                        }
                         Target::CompareFolder => gui.start(window, cx, |s| s.compare_folder(path)),
                         Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),
                         Target::OpenImage => gui.open_image(path, window, cx),
@@ -111,6 +127,69 @@ impl Gui {
                         }
                         Target::Field(f) => gui.set_field(f, path, window, cx),
                     },
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Gui {
+    pub(super) fn pick_batch(&mut self, pack: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let l = self.state.language;
+        let sources = cx.prompt_for_paths(PathPromptOptions {
+            files: !pack,
+            directories: pack,
+            multiple: true,
+            prompt: Some(
+                l.text(if pack {
+                    Key::BatchPack
+                } else {
+                    Key::BatchVerify
+                })
+                .into(),
+            ),
+        });
+        self.picking = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = sources.await.ok().and_then(Result::ok);
+            let result = match selected {
+                Some(Some(paths)) if pack && !paths.is_empty() => {
+                    let Ok(folder) = this.update_in(cx, |_, _, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some(l.text(Key::BatchDestination).into()),
+                        })
+                    }) else {
+                        return;
+                    };
+                    folder
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(chosen)
+                        .map(|dir| dir.map(|output| (paths, Some(output))))
+                }
+                Some(Some(paths)) if !pack && !paths.is_empty() => Some(Some((paths, None))),
+                Some(None) => Some(None),
+                _ => None,
+            };
+            let _ = this.update_in(cx, |g, window, cx| {
+                g.picking = false;
+                match result {
+                    Some(Some((paths, destination))) => {
+                        g.notice = None;
+                        g.edit_queue(window, cx, |state| state.enqueue_batch(paths, destination));
+                    }
+                    Some(None) => {}
+                    None => g.notice = Some(l.text(Key::PickerError).into()),
                 }
                 cx.notify();
             });

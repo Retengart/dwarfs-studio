@@ -54,6 +54,7 @@ pub(super) struct OutputPanel {
     displayed: SharedString,
     report_source: SharedString,
     report_filter: Option<gpui_kit::Task<()>>,
+    folded_paths: std::collections::BTreeSet<String>,
     report_page: usize,
     report_ranges: Vec<std::ops::Range<usize>>,
 }
@@ -106,6 +107,7 @@ impl OutputPanel {
             displayed: SharedString::default(),
             report_source: SharedString::default(),
             report_filter: None,
+            folded_paths: Default::default(),
             report_page: 0,
             report_ranges: Vec::new(),
         }
@@ -113,6 +115,7 @@ impl OutputPanel {
     pub(super) fn filter_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.report_filter = None;
         let query = self.filter.read(cx).value().to_string();
+        self.folded_paths.clear();
         self.query.clone_from(&query);
         let source = self.report_source.clone();
         let json = self.details == Some(ReportView::Image(DetailSection::Json));
@@ -207,13 +210,58 @@ impl Render for OutputPanel {
             Some(ReportView::Image(section)) => Some(section),
             _ => None,
         };
-        let body_h = h - px(if section.is_some() { 92. } else { 54. });
+        let comparison = matches!(self.details, Some(ReportView::Comparison { .. }))
+            && gui.state.has_comparison();
+        let body_h = h - px(if section.is_some() || comparison {
+            92.
+        } else {
+            54.
+        });
         let body = if details && self.details != Some(ReportView::Image(DetailSection::Json)) {
             let mut rows = v_flex().w_full();
-            for line in self.report_text().lines() {
+            let mut last_parent = "";
+            for (position, line) in self.report_text().lines().enumerate() {
                 let (key, value) = line.split_once('\t').unwrap_or(("", line));
+                // Keep full paths in the searchable and copyable report. Only group
+                // the visible page, so every page can be understood independently.
+                let value = if self.details == Some(ReportView::Filters)
+                    && value.starts_with("./")
+                    && let Some((parent, name)) = value.rsplit_once('/')
+                {
+                    let folded = self.folded_paths.contains(parent);
+                    if last_parent != parent {
+                        last_parent = parent;
+                        let path = parent.to_owned();
+                        let group = if parent == "." {
+                            l.text(Key::FieldSource).to_owned()
+                        } else {
+                            format!("{parent}/")
+                        };
+                        rows = rows.child(
+                            div().px_3().py_1().bg(cx.theme().sidebar).child(
+                                Button::new(("filter-folder", position))
+                                    .small()
+                                    .ghost()
+                                    .label(format!("{} {group}", if folded { "▸" } else { "▾" }))
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        if !panel.folded_paths.remove(&path) {
+                                            panel.folded_paths.insert(path.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                        );
+                    }
+                    if folded {
+                        continue;
+                    }
+                    name
+                } else {
+                    last_parent = "";
+                    value
+                };
                 let emphasis = match self.details {
-                    Some(ReportView::Comparison) => {
+                    Some(ReportView::Comparison { .. }) => {
                         key == l.text(Key::DiffResult) || key == l.text(Key::DiffStatus)
                     }
                     Some(ReportView::Trials) => key == l.text(Key::AutoSelected),
@@ -294,7 +342,11 @@ impl Render for OutputPanel {
                             .truncate()
                             .child(l.text(match self.details {
                                 Some(ReportView::Folder) => Key::ScanSource,
-                                Some(ReportView::Comparison) => Key::DiffTitle,
+                                Some(ReportView::Diagnostics) => Key::Diagnostics,
+                                Some(ReportView::Queue) => Key::Queue,
+                                Some(ReportView::Duplicates) => Key::Duplicates,
+                                Some(ReportView::Filters) => Key::FilterPreview,
+                                Some(ReportView::Comparison{..}) => Key::DiffTitle,
                                 Some(ReportView::Trials) => Key::AutoTitle,
                                 Some(ReportView::Space) => Key::SpaceTitle,
                                 Some(ReportView::Image(_)) => Key::ActionInfo,
@@ -343,6 +395,19 @@ impl Render for OutputPanel {
                                 .aria_label(l.text(Key::Filter)),
                         ),
                     )
+                    .when(self.details == Some(ReportView::Filters), |r| {
+                        r.child(
+                            Button::new("filter-export")
+                                .small()
+                                .ghost()
+                                .icon(IconName::ArrowDown)
+                                .tooltip(l.text(Key::FilterExport))
+                                .disabled(gui.locked())
+                                .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                    g.pick(picker::Target::FilterReport, w, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("copy")
                             .small()
@@ -364,8 +429,7 @@ impl Render for OutputPanel {
                             .tooltip(l.text(Key::Clear))
                             .disabled(gui.locked())
                             .on_click(window.listener_for(&owner, |g, _, w, cx| {
-                                g.state.output.clear();
-                                g.state.details = None;
+                                g.state.clear_report();
                                 if g.state.packing.is_none() {
                                     g.state.status = Status::Ready;
                                 }
@@ -401,6 +465,66 @@ impl Render for OutputPanel {
                             })),
                     ),
             )
+            .when(comparison, |panel| {
+                let mut actions = h_flex()
+                    .id("comparison-actions")
+                    .overflow_x_scroll()
+                    .flex_none()
+                    .h(px(38.))
+                    .gap_1();
+                for (id, key, filter) in [
+                    ("diff-all", Key::DiffChanges, None),
+                    ("diff-right", Key::DiffRight, Some(0)),
+                    ("diff-left", Key::DiffLeft, Some(1)),
+                    ("diff-changed", Key::DiffModified, Some(2)),
+                    ("diff-same", Key::DiffSame, Some(3)),
+                ] {
+                    let active = matches!(self.details, Some(ReportView::Comparison { filter: current, .. }) if current == filter);
+                    actions = actions.child(
+                        Button::new(id)
+                            .xsmall()
+                            .map(|b| if active { b.primary() } else { b.ghost() })
+                            .aria_selected(active)
+                            .label(l.text(key))
+                            .disabled(gui.locked())
+                            .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                g.start(w, cx, |s| s.filter_comparison(filter, None))
+                            })),
+                    );
+                }
+                for (id, json) in [("CSV", false), ("JSON", true)] {
+                    actions = actions.child(
+                        Button::new(id)
+                            .xsmall()
+                            .outline()
+                            .label(id)
+                            .disabled(gui.locked())
+                            .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                g.pick(picker::Target::CompareExport(json), w, cx)
+                            })),
+                    );
+                }
+                for (id, key, right) in [
+                    ("diff-select-first", Key::DiffSelectLeft, false),
+                    ("diff-select-second", Key::DiffSelectRight, true),
+                ] {
+                    if gui.state.can_select_changes(right) {
+                        actions = actions.child(
+                            Button::new(id)
+                                .xsmall()
+                                .outline()
+                                .label(l.text(key))
+                                .tooltip(l.text(Key::DiffSelectHelp))
+                                .disabled(gui.locked())
+                                .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                    g.start(w, cx, |s| s.select_changes(right));
+                                    g.sync_image(w, cx);
+                                })),
+                        );
+                    }
+                }
+                panel.child(actions)
+            })
             .when_some(section, |panel, active| {
                 let mut tabs = h_flex()
                     .id("detail-tabs")
@@ -413,6 +537,7 @@ impl Render for OutputPanel {
                     (DetailSection::Compression, l.text(Key::DetailCompression)),
                     (DetailSection::Metadata, l.text(Key::DetailMemory)),
                     (DetailSection::Sections, l.text(Key::DetailSections)),
+                    (DetailSection::Privacy, l.text(Key::PrivacyAudit)),
                     (DetailSection::History, l.text(Key::DetailHistory)),
                     (DetailSection::Json, "JSON"),
                 ] {
@@ -437,6 +562,27 @@ impl Render for OutputPanel {
                                     g.start(w, cx, |s| s.show_details(section));
                                     g.expanded = true;
                                 }
+                            })),
+                    );
+                }
+                if active == DetailSection::Privacy {
+                    tabs = tabs.child(
+                        Button::new("clean-copy")
+                            .small()
+                            .outline()
+                            .label(l.text(Key::PrivacyCopy))
+                            .tooltip(l.text(Key::PrivacyHint))
+                            .disabled(gui.locked() || !gui.image_ready(cx))
+                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                if g.locked() || !g.image_ready(cx) {
+                                    return;
+                                }
+                                let path = g.state.field(Field::Image).to_owned();
+                                g.go(Page::Pack, cx);
+                                g.state.edit_options(|o| o.clean_metadata());
+                                g.sync_settings(w, cx);
+                                g.set_field(Field::Source, path, w, cx);
+                                g.set_field(Field::Archive, String::new(), w, cx);
                             })),
                     );
                 }
@@ -479,6 +625,7 @@ impl Gui {
             } else {
                 s.status.label_in(l)
             }))
+            .when_some(s.queue_progress(), |row, progress| row.child(progress))
             .when(s.busy() && (s.packing.is_none() || self.expanded), |row| {
                 row.child(
                     div().w(px(120.)).child(

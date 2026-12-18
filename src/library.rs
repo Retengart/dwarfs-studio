@@ -31,7 +31,7 @@ pub(crate) fn location() -> io::Result<PathBuf> {
     Ok(base.join("dwarfs-studio/library.json"))
 }
 
-const LIMIT: usize = 1024 * 1024;
+pub(crate) const LIMIT: usize = 1024 * 1024;
 
 pub(crate) fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use std::os::unix::fs::OpenOptionsExt;
