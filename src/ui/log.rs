@@ -44,19 +44,78 @@ fn pages(text: &str, json: bool) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+pub(super) struct OutputPanel {
+    owner: gpui_kit::WeakEntity<Gui>,
+    filter: Entity<InputState>,
+    details: Option<DetailSection>,
+    _subscription: Subscription,
+    query: String,
+    output: Entity<TextareaState>,
+    displayed: SharedString,
+    report_source: SharedString,
+    report_filter: Option<gpui_kit::Task<()>>,
+    report_page: usize,
+    report_ranges: Vec<std::ops::Range<usize>>,
+}
+
 impl Gui {
     pub(super) fn sync_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.report_source.as_str() != self.state.output {
-            self.report_source = self.state.output.clone().into();
-        }
-        self.filter_output(window, cx);
+        self.update_output(window, cx);
+        cx.notify();
     }
 
+    // Keep the command log in the model. Only materialize its visible representation on demand.
+    pub(super) fn update_output(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.log {
+            return;
+        }
+        let panel = self.output_panel.read(cx);
+        if panel.report_source.as_str() == self.state.output
+            && panel.details == self.state.details
+            && panel.query == self.filter.read(cx).value().as_str()
+        {
+            return;
+        }
+        self.output_panel.update(cx, |panel, cx| {
+            panel.details = self.state.details;
+            panel.report_source = self.state.output.clone().into();
+            panel.filter_output(window, cx);
+        });
+    }
+}
+impl OutputPanel {
+    pub(super) fn new(
+        owner: gpui_kit::WeakEntity<Gui>,
+        filter: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let output = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let subscription = cx.subscribe_in(&filter, window, |panel, _, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                panel.filter_output(window, cx);
+            }
+        });
+        Self {
+            owner,
+            filter,
+            details: None,
+            _subscription: subscription,
+            query: String::new(),
+            output,
+            displayed: SharedString::default(),
+            report_source: SharedString::default(),
+            report_filter: None,
+            report_page: 0,
+            report_ranges: Vec::new(),
+        }
+    }
     pub(super) fn filter_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.report_filter = None;
         let query = self.filter.read(cx).value().to_string();
+        self.query.clone_from(&query);
         let source = self.report_source.clone();
-        let json = self.state.details == Some(DetailSection::Json);
+        let json = self.details == Some(DetailSection::Json);
         if source.len() <= PAGE_BYTES {
             let shown = if query.is_empty() {
                 source
@@ -94,8 +153,8 @@ impl Gui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.report_ranges = if ranges.is_empty() && self.state.details.is_some() {
-            pages(&shown, self.state.details == Some(DetailSection::Json))
+        self.report_ranges = if ranges.is_empty() && self.details.is_some() {
+            pages(&shown, self.details == Some(DetailSection::Json))
         } else {
             ranges
         };
@@ -112,7 +171,7 @@ impl Gui {
     }
 
     fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = if matches!(self.state.details, None | Some(DetailSection::Json)) {
+        let text = if matches!(self.details, None | Some(DetailSection::Json)) {
             self.report_text().to_owned()
         } else {
             String::new()
@@ -121,21 +180,25 @@ impl Gui {
             .update(cx, |out, cx| out.set_value(text, window, cx));
         cx.notify();
     }
-
-    pub(super) fn log_view(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + 'static {
-        let l = self.state.language;
-        let h = if self.expanded {
-            window.viewport_size().height - px(76.)
-        } else {
-            px(184.)
+}
+pub(super) fn height(window: &Window, expanded: bool) -> gpui_kit::Pixels {
+    if expanded {
+        window.viewport_size().height - px(TAB_HEIGHT + STATUS_HEIGHT + 1.)
+    } else {
+        px(184.)
+    }
+}
+impl Render for OutputPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            return div().into_any_element();
         };
-        let details = self.state.details.is_some();
+        let gui = owner.read(cx);
+        let l = gui.state.language;
+        let h = height(window, gui.expanded);
+        let details = self.details.is_some();
         let body_h = h - px(if details { 92. } else { 54. });
-        let body = if details && self.state.details != Some(DetailSection::Json) {
+        let body = if details && self.details != Some(DetailSection::Json) {
             let mut rows = v_flex().w_full();
             for line in self.report_text().lines() {
                 let (key, value) = line.split_once('\t').unwrap_or(("", line));
@@ -175,12 +238,14 @@ impl Gui {
                 .into_any_element()
         } else {
             Textarea::new(&self.output)
+                .w_full()
                 .readonly(true)
                 .aria_label(l.text(Key::Output))
                 .h(body_h)
                 .into_any_element()
         };
         v_flex()
+            .w_full()
             .h(h)
             .flex_shrink_0()
             .bg(cx.theme().sidebar)
@@ -266,8 +331,8 @@ impl Gui {
                             .ghost()
                             .icon(IconName::Delete)
                             .tooltip(l.text(Key::Clear))
-                            .disabled(self.locked())
-                            .on_click(cx.listener(|g, _, w, cx| {
+                            .disabled(gui.locked())
+                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
                                 g.state.output.clear();
                                 g.state.details = None;
                                 if g.state.packing.is_none() {
@@ -281,13 +346,13 @@ impl Gui {
                         Button::new("expand")
                             .small()
                             .ghost()
-                            .icon(if self.expanded {
+                            .icon(if gui.expanded {
                                 IconName::Minimize
                             } else {
                                 IconName::Maximize
                             })
                             .tooltip(l.text(Key::Expand))
-                            .on_click(cx.listener(|g, _, _, cx| {
+                            .on_click(window.listener_for(&owner, |g, _, _, cx| {
                                 g.expanded = !g.expanded;
                                 cx.notify();
                             })),
@@ -298,14 +363,14 @@ impl Gui {
                             .ghost()
                             .icon(IconName::Close)
                             .tooltip(l.text(Key::ClosePanel))
-                            .on_click(cx.listener(|g, _, _, cx| {
+                            .on_click(window.listener_for(&owner, |g, _, _, cx| {
                                 g.log = false;
                                 g.expanded = false;
                                 cx.notify();
                             })),
                     ),
             )
-            .when_some(self.state.details, |panel, active| {
+            .when_some(self.details, |panel, active| {
                 let mut tabs = h_flex()
                     .id("detail-tabs")
                     .overflow_x_scroll()
@@ -335,8 +400,8 @@ impl Gui {
                                 matches!(section, DetailSection::Json | DetailSection::History),
                                 |b| b.tooltip(l.text(Key::DetailSensitive)),
                             )
-                            .disabled(self.locked())
-                            .on_click(cx.listener(move |g, _, w, cx| {
+                            .disabled(gui.locked())
+                            .on_click(window.listener_for(&owner, move |g, _, w, cx| {
                                 if active != section {
                                     g.start(w, cx, |s| s.show_details(section));
                                     g.expanded = true;
@@ -347,8 +412,10 @@ impl Gui {
                 panel.child(tabs)
             })
             .child(body)
+            .into_any_element()
     }
-
+}
+impl Gui {
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
         let s = &self.state;
@@ -358,7 +425,8 @@ impl Gui {
             _ => cx.theme().muted_foreground,
         };
         h_flex()
-            .h(px(33.))
+            .w_full()
+            .h(px(STATUS_HEIGHT))
             .px_3()
             .flex_shrink_0()
             .gap_3()
@@ -418,8 +486,9 @@ impl Gui {
                     .icon(IconName::PanelBottom)
                     .label(l.text(Key::LogTab))
                     .disabled(self.confirm.is_some())
-                    .on_click(cx.listener(|g, _, _, cx| {
+                    .on_click(cx.listener(|g, _, window, cx| {
                         g.log = !g.log;
+                        g.update_output(window, cx);
                         g.expanded = false;
                         cx.notify();
                     })),

@@ -74,7 +74,7 @@ impl Gui {
         if query.is_empty() {
             self.state.update_browser(browser::Action::Search(query));
             self.tree_scroll = Default::default();
-            cx.notify();
+            self.notify_browser(cx);
             return;
         }
         let job = self.state.browser().search_job(query);
@@ -85,7 +85,7 @@ impl Gui {
             let _ = weak.update(cx, |gui, cx| {
                 gui.state.update_browser(result);
                 gui.tree_scroll = Default::default();
-                cx.notify();
+                gui.notify_browser(cx);
             });
         }));
     }

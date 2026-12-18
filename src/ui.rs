@@ -52,6 +52,9 @@ enum Edit {
     Remove,
 }
 
+const TAB_HEIGHT: f32 = 42.;
+const IMAGE_TAB_HEIGHT: f32 = 33.;
+const STATUS_HEIGHT: f32 = 33.;
 type Save = Box<dyn FnOnce() -> std::io::Result<library::Library> + Send>;
 
 struct Gui {
@@ -62,13 +65,15 @@ struct Gui {
     fields: [Entity<InputState>; Field::COUNT],
     value: Entity<InputState>,
     search: Entity<InputState>,
+    image_browser: Entity<explorer::ImageBrowser>,
     filter: Entity<InputState>,
-    output: Entity<TextareaState>,
-    displayed: SharedString,
-    report_source: SharedString,
-    report_filter: Option<gpui_kit::Task<()>>,
-    report_page: usize,
-    report_ranges: Vec<std::ops::Range<usize>>,
+    output_panel: Entity<log::OutputPanel>,
+    pack_panel: Entity<packing::PackingProgress>,
+    sidebar_view: Entity<view::Bar>,
+    tab_view: Entity<view::Bar>,
+    status_view: Entity<view::Bar>,
+    notice: Option<String>,
+    close_after_save: bool,
     file_view: Option<tree::FileView>,
     tree_scroll: gpui_kit::UniformListScrollHandle,
     tree_revision: u64,
@@ -203,7 +208,21 @@ impl Gui {
         let value = cx.new(|cx| InputState::new(window, cx));
         let search = cx.new(|cx| InputState::new(window, cx));
         let filter = cx.new(|cx| InputState::new(window, cx));
-        let output = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let owner = cx.weak_entity();
+        let sidebar_view = cx.new(|_| view::Bar::Sidebar(owner.clone()));
+        let tab_view = cx.new(|_| view::Bar::Tabs(owner.clone()));
+        let status_view = cx.new(|_| view::Bar::Status(owner.clone()));
+        let pack_panel = cx.new(|_| packing::PackingProgress(owner.clone()));
+        let output_panel =
+            cx.new(|cx| log::OutputPanel::new(owner.clone(), filter.clone(), window, cx));
+        window.on_window_should_close(cx, move |_, cx| {
+            owner
+                .update(cx, |gui, _| {
+                    gui.close_after_save = gui.saving;
+                    !gui.saving
+                })
+                .unwrap_or(true)
+        });
         let (language, listener) = sidebar::language_select(state.language, window, cx);
         let mut subscriptions = vec![listener];
         for f in FIELDS {
@@ -234,13 +253,6 @@ impl Gui {
             cx.subscribe_in(&search, window, |gui, field, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     gui.search_tree(field.read(cx).value().to_string(), cx);
-                }
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe_in(&filter, window, |gui, _, event, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    gui.filter_output(window, cx);
                 }
             }),
         );
@@ -289,6 +301,7 @@ impl Gui {
                             &g.search
                         } else {
                             g.log = true;
+                            g.update_output(window, cx);
                             &g.filter
                         };
                         target.update(cx, |s, cx| {
@@ -306,6 +319,8 @@ impl Gui {
             }
         }));
         let page = state.page;
+        let owner = cx.weak_entity();
+        let image_browser = cx.new(|_| explorer::ImageBrowser { owner });
         let mut gui = Self {
             library,
             settings: settings::Settings::new(window, cx),
@@ -316,13 +331,15 @@ impl Gui {
             fields,
             value,
             search,
+            image_browser,
             filter,
-            output,
-            displayed: SharedString::default(),
-            report_source: SharedString::default(),
-            report_filter: None,
-            report_page: 0,
-            report_ranges: Vec::new(),
+            output_panel,
+            pack_panel,
+            sidebar_view,
+            tab_view,
+            status_view,
+            notice: None,
+            close_after_save: false,
             file_view: None,
             tree_scroll: Default::default(),
             tree_revision: 0,
@@ -392,6 +409,28 @@ impl Gui {
             }
         }
         self.sync_output(window, cx);
+        self.watch_job(window, cx);
+    }
+
+    fn edit_queue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut State),
+    ) {
+        if self.locked() {
+            return;
+        }
+        self.read_settings(window, cx);
+        edit(&mut self.state);
+        if let Some(error) = self.state.take_queue_error() {
+            self.notice = Some(error);
+        }
+        self.watch_job(window, cx);
+        cx.notify();
+    }
+
+    fn watch_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.busy() {
             return;
         }
@@ -401,6 +440,8 @@ impl Gui {
                 executor.timer(Duration::from_millis(80)).await;
                 let active = weak.update_in(cx, |gui, window, cx| {
                     let status = gui.state.status;
+                    let editing = gui.state.editing_queue();
+                    let queued = gui.state.queued().len();
                     let progress = gui.state.percent;
                     let elapsed = gui.state.packing.as_ref().map(|p| p.elapsed.as_secs());
                     if let Some(path) = gui.state.poll()
@@ -411,6 +452,15 @@ impl Gui {
                             cx,
                             Box::new(move || library::Library::recording(path)),
                         );
+                    }
+                    if editing {
+                        if !gui.state.busy() {
+                            if let Some(error) = gui.state.take_queue_error() {
+                                gui.notice = Some(error);
+                            }
+                            cx.notify();
+                        }
+                        return gui.state.busy();
                     }
                     if !gui.state.busy() {
                         let image = gui.state.field(Field::Image);
@@ -428,15 +478,25 @@ impl Gui {
                             gui.log = true;
                         }
                     }
-                    if elapsed != gui.state.packing.as_ref().map(|p| p.elapsed.as_secs()) {
+                    let job_changed = !gui.state.busy()
+                        || status != gui.state.status
+                        || queued != gui.state.queued().len();
+                    let progress_changed = progress != gui.state.percent;
+                    if job_changed
+                        || (progress_changed && (gui.state.packing.is_none() || gui.expanded))
+                    {
                         cx.notify();
                     }
-                    if status != gui.state.status
-                        || progress != gui.state.percent
-                        || gui.report_source.as_str() != gui.state.output
+                    // Refresh secondary counters with the clock while the percentage is stable.
+                    if !gui.expanded
+                        && gui.state.packing.is_some()
+                        && (job_changed
+                            || progress_changed
+                            || elapsed != gui.state.packing.as_ref().map(|p| p.elapsed.as_secs()))
                     {
-                        gui.sync_output(window, cx);
+                        App::notify(cx, gui.pack_panel.entity_id());
                     }
+                    gui.update_output(window, cx);
                     gui.state.busy()
                 });
                 if !matches!(active, Ok(true)) {

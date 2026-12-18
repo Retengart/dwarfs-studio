@@ -321,13 +321,15 @@ impl Gui {
                 match result {
                     Ok(library) => gui.library = library,
                     Err(error) => {
-                        gui.state.output.push_str(&format!("\n{error}"));
-                        gui.log = true;
-                        gui.sync_output(window, cx);
+                        gui.notice = Some(error.to_string());
+                        gui.close_after_save = false;
                     }
                 }
                 if let Some(next) = gui.saves.pop_front() {
                     gui.schedule_save(window, cx, next);
+                } else if gui.close_after_save {
+                    window.remove_window();
+                    return;
                 }
                 cx.notify();
             });

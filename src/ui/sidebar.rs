@@ -248,7 +248,7 @@ impl Gui {
         let theme = cx.theme();
         let dim = theme.muted_foreground;
         let mut tabs = h_flex()
-            .h(px(42.))
+            .h(px(TAB_HEIGHT))
             .flex_shrink_0()
             .bg(theme.sidebar)
             .border_b_1()
@@ -353,6 +353,7 @@ impl Gui {
     pub(super) fn image_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let mut row = h_flex()
             .id("images")
+            .h(px(IMAGE_TAB_HEIGHT))
             .overflow_x_scroll()
             .flex_none()
             .gap_1()

@@ -41,9 +41,7 @@ impl Gui {
                                 )
                                 .label(action.label_in(l))
                                 .on_click(cx.listener(move |g, _, w, cx| {
-                                    g.start(w, cx, |s| s.enqueue_async(action));
-                                    g.log = g.state.status == Status::Failed;
-                                    cx.notify();
+                                    g.edit_queue(w, cx, |s| s.enqueue_async(action));
                                 })),
                         );
                     }
@@ -72,9 +70,7 @@ impl Gui {
                                         .tooltip(l.text(Key::Remove))
                                         .icon(IconName::Close)
                                         .on_click(cx.listener(move |g, _, w, cx| {
-                                            g.start(w, cx, |s| s.dequeue_async(i));
-                                            g.log = g.state.status == Status::Failed;
-                                            cx.notify();
+                                            g.edit_queue(w, cx, |s| s.dequeue_async(i));
                                         })),
                                 ),
                         );

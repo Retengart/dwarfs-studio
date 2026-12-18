@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::StyleRefinement;
 use gpui_kit::{ExternalPaths, component::switch::Switch};
 
 impl Gui {
@@ -393,35 +394,76 @@ impl Gui {
     }
 }
 
+// These views depend on workspace changes, not each packing update.
+pub(super) enum Bar {
+    Sidebar(gpui_kit::WeakEntity<Gui>),
+    Tabs(gpui_kit::WeakEntity<Gui>),
+    Status(gpui_kit::WeakEntity<Gui>),
+}
+impl Render for Bar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (Self::Sidebar(owner) | Self::Tabs(owner) | Self::Status(owner)) = &*self;
+        owner
+            .update(cx, |gui, cx| match self {
+                Self::Sidebar(_) => gui.sidebar(cx).into_any_element(),
+                Self::Status(_) => gui.status_bar(cx).into_any_element(),
+                Self::Tabs(_) => {
+                    let width = window.viewport_size().width;
+                    let available = if gui.show_sidebar(width) {
+                        width - gui.sidebar_width
+                    } else {
+                        width
+                    };
+                    let mut bar = v_flex().flex_none().w_full().child(gui.tabs(available, cx));
+                    if gui.show_image_tabs() {
+                        bar = bar.child(gui.image_tabs(cx));
+                    }
+                    bar.into_any_element()
+                }
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+impl Gui {
+    fn show_image_tabs(&self) -> bool {
+        !self.expanded && (self.state.images().count() > 1 || self.state.has_image())
+    }
+    fn show_sidebar(&self, width: gpui_kit::Pixels) -> bool {
+        self.sidebar_open && (self.panel.is_none() || width >= px(865.) + self.sidebar_width)
+    }
+}
 impl Render for Gui {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = window.viewport_size().width >= px(865.) + self.sidebar_width;
-        let show_sidebar = self.sidebar_open && (self.panel.is_none() || wide);
-        let tab_width = window.viewport_size().width
-            - if show_sidebar {
-                self.sidebar_width
-            } else {
-                px(0.)
-            };
-        let mut center = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.tabs(tab_width, cx));
+        let show_sidebar = self.show_sidebar(window.viewport_size().width);
+        let mut center = v_flex().flex_1().min_w_0().h_full().child(
+            self.tab_view
+                .clone()
+                .cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .flex_none()
+                        .h(px(TAB_HEIGHT
+                            + if self.show_image_tabs() {
+                                IMAGE_TAB_HEIGHT
+                            } else {
+                                0.
+                            })),
+                ),
+        );
         if !self.expanded {
-            if self.state.images().count() > 1 || !self.state.field(Field::Image).is_empty() {
-                center = center.child(self.image_tabs(cx));
-            }
             let mut work = v_flex()
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
                 .child(self.toolbar(cx));
             let compact = window.viewport_size().height < px(645.);
-            if let Some(pack) = &self.state.packing {
-                work = work.child(self.pack_view(pack, compact, cx));
+            // The work area has definite bounds. Dynamic content can be laid out
+            // inside it without changing the enclosing navigation layout.
+            let slot = StyleRefinement::default().flex_1().min_h_0().w_full();
+            if self.state.packing.is_some() {
+                work = work.child(self.pack_panel.clone().cached(slot));
             } else if self.state.page == Page::Inspect || self.in_tree() {
-                work = work.child(self.explorer(cx));
+                work = work.child(self.image_browser.clone().cached(slot));
             } else {
                 work = work.child(self.form(compact, cx));
             }
@@ -436,12 +478,28 @@ impl Render for Gui {
             center = center.child(split);
         }
         if self.log {
-            center = center.child(self.log_view(window, cx));
+            center = center.child(
+                self.output_panel.clone().cached(
+                    StyleRefinement::default()
+                        .w_full()
+                        .h(log::height(window, self.expanded))
+                        .flex_none(),
+                ),
+            );
         }
         let mut main = h_flex()
             .flex_1()
             .min_h_0()
-            .when(show_sidebar, |row| row.child(self.sidebar(cx)))
+            .when(show_sidebar, |row| {
+                row.child(
+                    self.sidebar_view.clone().cached(
+                        StyleRefinement::default()
+                            .flex_none()
+                            .h_full()
+                            .w(self.sidebar_width),
+                    ),
+                )
+            })
             .child(center);
         if let Some(edit) = self.confirm {
             main = h_flex()
@@ -456,7 +514,39 @@ impl Render for Gui {
             .text_color(cx.theme().foreground)
             .text_size(px(14.))
             .child(main)
-            .child(self.status_bar(cx))
+            .when_some(self.notice.clone(), |root, message| {
+                root.child(
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .bg(cx.theme().sidebar)
+                        .child(
+                            Icon::new(IconName::CircleAlert)
+                                .small()
+                                .text_color(cx.theme().danger),
+                        )
+                        .child(div().flex_1().text_sm().child(message))
+                        .child(
+                            Button::new("dismiss-error")
+                                .small()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(|g, _, _, cx| {
+                                    g.notice = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                self.status_view.clone().cached(
+                    StyleRefinement::default()
+                        .flex_none()
+                        .h(px(STATUS_HEIGHT))
+                        .w_full(),
+                ),
+            )
             .on_drop(cx.listener(|g, paths: &ExternalPaths, w, cx| {
                 if g.locked() {
                     return;

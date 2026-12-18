@@ -77,7 +77,7 @@ impl Gui {
             text: text.into(),
             image: None,
         });
-        cx.notify();
+        self.notify_browser(cx);
         if preview && let Some(read) = self.state.file_preview(index) {
             let task = cx.background_executor().spawn(async move {
                 let result = read(&stop).map(|preview| match preview {
@@ -102,7 +102,7 @@ impl Gui {
                         let (text, image) = result.unwrap_or_else(|e| (e, None));
                         view.text = text.into();
                         view.image = image;
-                        cx.notify();
+                        gui.notify_browser(cx);
                     }
                 });
             })
@@ -127,7 +127,7 @@ impl Gui {
                         .label(l.text(Key::ClosePanel))
                         .on_click(cx.listener(|gui, _, _, cx| {
                             gui.file_view = None;
-                            cx.notify();
+                            gui.notify_browser(cx);
                         })),
                 );
             let body = if let Some(image) = &view.image {
@@ -233,8 +233,17 @@ impl Gui {
 
     fn tree_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.state.busy() {
+            let selection = matches!(action, Action::Select(_) | Action::Clear);
             self.state.update_browser(action);
-            cx.notify();
+            // The command panel outside this entity also displays selected paths.
+            if selection
+                && self.state.page == crate::state::Page::Extract
+                && self.panel == Some(super::Panel::Preview)
+            {
+                cx.notify();
+            } else {
+                self.notify_browser(cx);
+            }
         }
     }
 

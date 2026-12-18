@@ -1,10 +1,28 @@
 use super::*;
 
+// The listing and its selection have one owner in State. This weak reference
+// gives the browser a separate render boundary without copying the tree.
+pub(super) struct ImageBrowser {
+    pub(super) owner: gpui_kit::WeakEntity<Gui>,
+}
+
+impl Render for ImageBrowser {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .update(cx, |gui, cx| gui.explorer_body(cx).into_any_element())
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 impl Gui {
-    pub(super) fn explorer(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+    pub(super) fn notify_browser(&self, cx: &mut App) {
+        cx.notify(self.image_browser.entity_id());
+    }
+
+    fn explorer_body(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
         let extract = self.state.page == Page::Extract;
-        let mut area = v_flex().flex_1().min_h_0().min_w_0();
+        let mut area = v_flex().size_full().min_h_0().min_w_0();
         let top = h_flex()
             .gap_2()
             .p_3()

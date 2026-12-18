@@ -159,13 +159,25 @@ impl Default for Queue {
 
 impl Queue {
     fn save(&mut self, language: Language) -> Result<(), String> {
+        self.save_until(language, &AtomicBool::new(false))
+    }
+    fn save_until(&mut self, language: Language, stop: &AtomicBool) -> Result<(), String> {
         if let Some(file) = self.file.as_mut().map_err(|e| e.clone())? {
             let _lock = crate::library::lock_file(&file.path).map_err(|e| e.to_string())?;
             if crate::library::read_bytes(&file.path).map_err(|e| e.to_string())? != file.snapshot {
                 return Err(language.text(Key::QueueChanged).into());
             }
-            file.snapshot =
-                Some(crate::library::write(&file.path, &self.jobs).map_err(|e| e.to_string())?);
+            file.snapshot = Some(
+                crate::library::write_if(&file.path, &self.jobs, || {
+                    // Commit boundary: order this decision with cancel() after all
+                    // blocking preparation, immediately before atomic replacement.
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(std::io::Error::other(language.text(Key::Cancelled)));
+                    }
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?,
+            );
         }
         Ok(())
     }
@@ -189,7 +201,41 @@ impl State {
 
     pub(super) fn load_queue(&mut self, path: std::path::PathBuf) -> Result<(), String> {
         let snapshot = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
-        let mut jobs: VecDeque<Pending> = match snapshot.as_deref() {
+        self.install_queue(path, snapshot)
+    }
+
+    fn install_queue(
+        &mut self,
+        path: std::path::PathBuf,
+        mut snapshot: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let mut jobs = self.decode_queue(snapshot.as_deref())?;
+        if let Some(bytes) = snapshot.as_ref()
+            && serde_json::to_vec(&jobs).map_err(|e| e.to_string())? != *bytes
+        {
+            // Re-read under the lock: another instance may have migrated,
+            // added or claimed work since our first read.
+            let _lock = crate::library::lock_file(&path).map_err(|e| e.to_string())?;
+            let current = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
+            if current != snapshot {
+                jobs = self.decode_queue(current.as_deref())?;
+                snapshot = current;
+            }
+            if let Some(bytes) = snapshot.as_ref()
+                && serde_json::to_vec(&jobs).map_err(|e| e.to_string())? != *bytes
+            {
+                snapshot = Some(crate::library::write(&path, &jobs).map_err(|e| e.to_string())?);
+            }
+        }
+        self.queue = Queue {
+            jobs,
+            file: Ok(Some(QueueFile { path, snapshot })),
+        };
+        Ok(())
+    }
+
+    fn decode_queue(&self, snapshot: Option<&[u8]>) -> Result<VecDeque<Pending>, String> {
+        let mut jobs: VecDeque<Pending> = match snapshot {
             Some(data) => serde_json::from_slice(data).map_err(|e| e.to_string())?,
             None => Default::default(),
         };
@@ -198,23 +244,18 @@ impl State {
             #[cfg(feature = "bundled")]
             job.tools.share_directory(&self.tools);
         }
-        let migrate = if let Some(bytes) = &snapshot {
-            serde_json::to_vec(&jobs).map_err(|e| e.to_string())? != *bytes
-        } else {
-            false
-        };
-        let mut queue = Queue {
-            jobs,
-            file: Ok(Some(QueueFile { path, snapshot })),
-        };
-        if migrate {
-            queue.save(self.language)?;
-        }
-        self.queue = queue;
-        Ok(())
+        Ok(jobs)
     }
 
-    pub fn queued(&self) -> impl Iterator<Item = &str> {
+    pub fn editing_queue(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.editing_queue)
+    }
+
+    pub fn take_queue_error(&mut self) -> Option<String> {
+        self.queue_error.take()
+    }
+
+    pub fn queued(&self) -> impl ExactSizeIterator<Item = &str> {
         self.queue.jobs.iter().map(|p| p.title.as_str())
     }
 
@@ -263,7 +304,7 @@ impl State {
         }
         match self.with_job(action) {
             Ok(queue) => self.commit_queue(queue, None),
-            Err(e) => self.fail(e),
+            Err(e) => self.queue_error = Some(e),
         }
     }
 
@@ -308,7 +349,7 @@ impl State {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(language.text(Key::Cancelled).into());
             }
-            queue.save(language)?;
+            queue.save_until(language, stop)?;
             send.send(queue)
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             if let Some(job) = claim {
@@ -323,8 +364,49 @@ impl State {
             }
         });
         if self.busy() {
-            self.packing = packing;
+            if self.draining {
+                self.packing = packing;
+            }
             self.queue_commit = Some(receive);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migration_reloads_a_concurrently_updated_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let mut first = State::new(Some("/image".into()));
+        first.load_queue(path.clone()).unwrap();
+        first.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+        let mut old = std::fs::read(&path).unwrap();
+        old.push(b' ');
+        first.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
+        let current = std::fs::read(&path).unwrap();
+        let mut second = State::new(None);
+        second.install_queue(path.clone(), Some(old)).unwrap();
+        assert!(second.queued().eq(first.queued()));
+        assert_eq!(std::fs::read(&path).unwrap(), current);
+    }
+
+    #[test]
+    fn cancellation_before_commit_keeps_the_waiting_job_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let mut state = State::new(Some("/image".into()));
+        state.load_queue(path.clone()).unwrap();
+        state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+        let current = std::fs::read(&path).unwrap();
+        let mut claim = state.queue.clone();
+        claim.jobs.pop_front();
+        let stop = AtomicBool::new(true);
+        assert!(claim.save_until(state.language, &stop).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), current);
+        stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        claim.save_until(state.language, &stop).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
     }
 }

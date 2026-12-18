@@ -45,7 +45,7 @@ impl State {
         if let Some(job) = &self.job
             && job.cancellable
         {
-            job.stop.store(true, Ordering::Relaxed);
+            job.stop.store(true, Ordering::SeqCst);
             self.status = Status::Cancelling;
         }
     }
@@ -61,7 +61,9 @@ impl State {
             self.queue = queue;
             self.queue_commit = None;
         }
-        if let Some(pack) = &mut self.packing {
+        if !job.editing_queue
+            && let Some(pack) = &mut self.packing
+        {
             pack.elapsed = pack.started.elapsed();
         }
         let pending = job.latest.lock().ok().and_then(|mut slot| slot.take());
@@ -79,8 +81,20 @@ impl State {
             Err(TryRecvError::Empty) => return None,
         };
         let stopped = job.stop.load(Ordering::Relaxed);
+        let editing = self.editing_queue();
         self.job = None;
         self.queue_commit = None;
+        if editing {
+            self.queue_error = result.err();
+            if self.status == Status::Running(Key::Queue) {
+                self.status = if self.queue_error.is_some() {
+                    Status::Failed
+                } else {
+                    Status::Done
+                };
+            }
+            return None;
+        }
         if let Some(rx) = self.tree.take()
             && result.is_ok()
             && let Ok(browser) = rx.try_recv()
@@ -156,8 +170,11 @@ impl State {
         cancellable: bool,
         run: impl FnOnce(&AtomicBool, &mut dyn FnMut(Update)) -> Result<Report, String> + Send + 'static,
     ) {
-        self.packing = None;
-        self.details = None;
+        let editing = label == Key::Queue;
+        if !editing {
+            self.packing = None;
+            self.details = None;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(None));
         let worker_stop = Arc::clone(&stop);
@@ -181,25 +198,39 @@ impl State {
         match worker {
             Ok(handle) => {
                 self.job = Some(Job {
+                    editing_queue: editing,
                     handle: Some(handle),
                     stop,
                     cancellable,
                     latest,
                     finished,
                 });
-                self.status = Status::Running(label);
+                // An edit is independent of the displayed report and its completion state.
+                if !editing
+                    || (self.output.is_empty() && self.details.is_none() && self.packing.is_none())
+                {
+                    self.status = Status::Running(label);
+                }
                 self.percent = None;
-                self.output.clear();
+                if !editing {
+                    self.output.clear();
+                }
             }
             Err(error) => {
                 self.draining = false;
                 self.used_image = None;
-                self.fail(format!("{}: {error}", self.language.text(Key::Spawn)));
+                let error = format!("{}: {error}", self.language.text(Key::Spawn));
+                if editing {
+                    self.queue_error = Some(error);
+                } else {
+                    self.fail(error);
+                }
             }
         }
     }
 }
 pub(super) struct Job {
+    pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     pub(super) cancellable: bool,
@@ -210,7 +241,7 @@ pub(super) struct Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if self.cancellable {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::SeqCst);
         }
         // A filesystem or FUSE operation can stall in the kernel. A timed-out
         // worker must never hold up window teardown indefinitely.
@@ -219,7 +250,7 @@ impl Drop for Job {
                 .recv_timeout(std::time::Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::SeqCst);
             eprintln!("DwarFS worker did not stop within the shutdown grace period");
             return;
         }

@@ -378,3 +378,30 @@ fn public_image_edit_never_transfers_another_images_selection() {
     assert!(state.edit_options(|o| o.offset = "42".into()));
     assert!(!state.browser().is_loaded());
 }
+
+#[test]
+fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut state = State::new(Some("/image".into()));
+    state.load_queue(path.clone()).unwrap();
+    state.status = Status::Done;
+    state.output = "{}".into();
+    state.details = Some(operations::DetailSection::Json);
+    state.enqueue_async(Action::Inspect(Inspect::Verify));
+    assert!(state.editing_queue());
+    assert_eq!(state.output, "{}");
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 1);
+    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(state.output, "{}");
+    assert!(state.take_queue_error().is_none());
+    std::fs::write(&path, b"[]").unwrap();
+    state.dequeue_async(0);
+    wait(&mut state);
+    assert_eq!(state.queued().len(), 1);
+    assert!(state.take_queue_error().is_some());
+    assert_eq!(state.status, Status::Done);
+    assert_eq!(state.details, Some(operations::DetailSection::Json));
+    assert_eq!(state.output, "{}");
+}
