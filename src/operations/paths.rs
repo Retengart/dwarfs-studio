@@ -92,10 +92,30 @@ pub(super) fn cache_directory() -> Result<PathBuf> {
     Ok(cache)
 }
 
+fn prepare_cache(cache: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    // Validate from the root before creating each missing component.
+    for dir in cache.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::DirBuilder::new().mode(0o700).create(dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                dir.symlink_metadata().map_err(|e| e.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        check_directory(dir, &metadata, dir != cache)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
     let cache = cache_directory()?;
-    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    trusted_directory(&cache, false)?;
+    prepare_cache(&cache)?;
     let dir = staging(&cache.join("index"))?;
     let path = dir.path().join("index.sqlite");
     private_file(&path)?;
@@ -163,13 +183,30 @@ pub(super) fn trusted_directory(path: &Path, allow_sticky_leaf: bool) -> Result<
         let metadata = ancestor
             .symlink_metadata()
             .map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        let sticky = metadata.mode() & 0o1000 != 0 && (allow_sticky_leaf || ancestor != path);
-        let writable_by_others = metadata.mode() & 0o022 != 0;
-        if !metadata.is_dir() || !trusted_owner(&metadata) || (writable_by_others && !sticky) {
-            return Err(with_path(PathKey::UnsafeDirectory, ancestor));
-        }
+        check_directory(ancestor, &metadata, allow_sticky_leaf || ancestor != path)?;
     }
     Ok(())
+}
+
+fn check_directory(path: &Path, metadata: &fs::Metadata, allow_sticky: bool) -> Result<()> {
+    let sticky = metadata.mode() & 0o1000 != 0 && allow_sticky;
+    let writable_by_others = metadata.mode() & 0o022 != 0;
+    if !metadata.is_dir() || !trusted_owner(metadata) || (writable_by_others && !sticky) {
+        return Err(with_path(PathKey::UnsafeDirectory, path));
+    }
+    Ok(())
+}
+
+#[test]
+fn cache_creation_cannot_cross_a_symlink_before_refusing_it() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    assert!(prepare_cache(&alias.join("unwanted")).is_err());
+    assert!(!root.path().join("unwanted").exists());
+    let nested = root.path().join("trusted/cache");
+    prepare_cache(&nested).unwrap();
+    assert_eq!(nested.metadata().unwrap().mode() & 0o777, 0o700);
 }
 
 pub(super) fn trusted_owner(metadata: &fs::Metadata) -> bool {

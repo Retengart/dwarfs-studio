@@ -462,10 +462,21 @@ fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_co
     assert_eq!(state.details, Some(operations::ReportView::Space));
     assert!(state.output.contains("(6000 B)"), "{}", state.output);
     assert!(state.output.contains("(9000 B)"));
+    // There is no destination yet. Selection totals should be independent of host storage.
     assert!(
         state
             .output
+            .contains(&format!("{}\t—", state.language.text(Key::SpaceFree)))
+    );
+    assert!(
+        !state
+            .output
             .contains(state.language.text(Key::SpaceSurplus))
+    );
+    assert!(
+        !state
+            .output
+            .contains(state.language.text(Key::SpaceDeficit))
     );
     assert!(
         !state

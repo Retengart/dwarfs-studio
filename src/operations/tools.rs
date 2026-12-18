@@ -72,3 +72,20 @@ fn unpack() -> Result<tempfile::TempDir> {
         .map_err(|e| e.to_string())?;
     Ok(dir)
 }
+
+#[cfg(all(test, feature = "bundled"))]
+#[test]
+fn failed_unpack_still_reports_other_diagnostics() {
+    let tools = Tools::default();
+    assert!(tools.directory.set(Err("unpack failed".into())).is_ok());
+    let report = super::diagnostics::run(
+        &tools,
+        Some(("sample GPU".into(), false)),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(report.partial);
+    assert!(report.output.contains("Sandbox test\tUnavailable"));
+    assert!(report.output.contains("FUSE device access\t"));
+    assert!(report.output.contains("sample GPU"));
+}

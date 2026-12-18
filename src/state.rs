@@ -481,7 +481,7 @@ impl State {
         });
         self.start(Key::RunningInspect, true, move |stop, _| {
             let display = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), operations::exact);
-            let free = crate::advanced::space(&path);
+            let free = crate::advanced::destination_space(&path);
             let mut output = String::new();
             let mut add = |key, value: &str| operations::row(&mut output, l.text(key), value);
             if extract {

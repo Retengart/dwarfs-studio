@@ -16,6 +16,11 @@ fn probe(tools: &Tools, binary: &str, stop: &AtomicBool) -> Result<String> {
     String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
+fn index_writable(db: &rusqlite::Connection) -> bool {
+    db.execute_batch("CREATE TABLE probe(value INTEGER); INSERT INTO probe VALUES (1);")
+        .is_ok()
+}
+
 pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool) -> Result<Report> {
     let mut output = String::new();
     let mut partial = false;
@@ -72,19 +77,21 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
             add(message(Key::DiagCodecs), codecs);
         }
     }
-    let mut cmd = tool(BWRAP);
-    cmd.args([
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        "--ro-bind",
-    ])
-    .arg(tools.path(DWARFSCK)?)
-    .args([DWARFSCK, "--", DWARFSCK, "-h"]);
-    let sandbox = bounded_report(cmd, stop, 256 * 1024)
-        .ok()
-        .flatten()
-        .is_some_and(|v| !v.is_empty());
+    let sandbox = tools.path(DWARFSCK).is_ok_and(|binary| {
+        let mut cmd = tool(BWRAP);
+        cmd.args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind",
+        ])
+        .arg(binary)
+        .args([DWARFSCK, "--", DWARFSCK, "-h"]);
+        bounded_report(cmd, stop, 256 * 1024)
+            .ok()
+            .flatten()
+            .is_some_and(|v| !v.is_empty())
+    });
     if stop.load(Ordering::Relaxed) {
         return Err(message(Key::Cancelled).into());
     }
@@ -111,6 +118,7 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
         message(Key::DiagCache),
         paths::temporary_index()
             .ok()
+            .filter(index_writable)
             .and_then(|_| paths::cache_directory().ok())
             .and_then(|p| crate::advanced::space(&p))
             .map(exact),
@@ -124,6 +132,9 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
                 device
             }),
         );
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(message(Key::Cancelled).into());
     }
     Ok(Report {
         image: None,
@@ -146,4 +157,12 @@ fn configured_programs_and_sandbox_run_without_touching_user_images() {
     assert!(report.output.contains("zstd"));
     assert!(report.output.contains("Sandbox test\tAvailable"));
     assert!(run(&Tools::default(), None, &AtomicBool::new(true)).is_err());
+}
+
+#[test]
+fn opening_an_index_is_not_enough_if_the_first_write_fails() {
+    let db = paths::temporary_index().unwrap();
+    db.execute_batch("PRAGMA max_page_count=1").unwrap();
+    assert!(!index_writable(&db));
+    assert!(index_writable(&paths::temporary_index().unwrap()));
 }

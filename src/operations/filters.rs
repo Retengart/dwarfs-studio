@@ -31,6 +31,13 @@ pub(crate) fn preview(
     let source = std::path::absolute(source).map_err(|e| e.to_string())?;
     paths::trusted_directory(&source, false)?;
     let source = paths::existing(&source, true)?;
+    let export = export.map(paths::destination).transpose()?;
+    if export
+        .as_ref()
+        .is_some_and(|target| target.starts_with(&source))
+    {
+        return Err(message(Key::OutsideSource).into());
+    }
     let prefix = source
         .to_str()
         .filter(|s| !s.contains(['\n', '\r']))
@@ -100,10 +107,6 @@ pub(crate) fn preview(
         return Err(invalid());
     }
     if let Some(target) = export {
-        let target = paths::destination(target)?;
-        if target.starts_with(&source) {
-            return Err(message(Key::OutsideSource).into());
-        }
         return inspect::save_report(&target, stop, |file| {
             let mut writer = io::BufWriter::new(file);
             list(&db, stop, Some(&mut writer))?;
@@ -251,4 +254,9 @@ fn exclusion_applies_to_descendants_without_matching_a_sibling_prefix() {
     assert!(preview(&tools, &src, Some(&target), &stop).is_err());
     std::fs::write(src.join("a\n+ forged"), b"x").unwrap();
     assert!(preview(&tools, &src, None, &stop).is_err());
+    // An ambiguous filename would fail the walk; invalid destinations take precedence.
+    assert_eq!(
+        preview(&tools, &src, Some(&src.join("results.jsonl")), &stop).unwrap_err(),
+        message(Key::OutsideSource)
+    );
 }

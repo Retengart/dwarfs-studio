@@ -23,7 +23,9 @@ pub(crate) fn find(tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<Rep
 
 fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
     let db = &files.db;
-    let mut groups=db.prepare("SELECT a,MAX(sa),COUNT(*)-SUM(hard),SUM(hard) FROM files GROUP BY a HAVING COUNT(*) > 1").map_err(|e|e.to_string())?;
+    let mut groups = db
+        .prepare("SELECT a,MAX(sa),COUNT(*)-SUM(hard),SUM(hard) FROM files GROUP BY a")
+        .map_err(|e| e.to_string())?;
     let mut rows = groups.query([]).map_err(|e| e.to_string())?;
     let mut paths = db
         .prepare("SELECT path,hard FROM files WHERE a=?1 ORDER BY path")
@@ -69,6 +71,9 @@ fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
             lines.push_str(&line);
         }
     }
+    if stop.load(Ordering::Relaxed) {
+        return Err(message(Key::Cancelled).into());
+    }
     let mut output = String::new();
     for (key, n) in [
         (Key::DupeGroups, count),
@@ -101,6 +106,15 @@ fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
         partial,
         output,
     })
+}
+
+#[test]
+fn cancellation_without_digest_groups_is_not_a_successful_empty_report() {
+    let files = Files::new().unwrap();
+    assert_eq!(
+        report(&files, &AtomicBool::new(true)).unwrap_err(),
+        message(Key::Cancelled)
+    );
 }
 
 #[test]

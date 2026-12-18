@@ -528,17 +528,30 @@ impl Options {
     }
 }
 
-pub(crate) fn space(path: &Path) -> Option<u64> {
-    path.ancestors()
-        .find_map(|p| {
-            rustix::fs::statvfs(if p.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                p
-            })
-            .ok()
-        })
-        .and_then(|s| s.f_bavail.checked_mul(s.f_frsize))
+pub(crate) fn space(directory: &Path) -> Option<u64> {
+    let stats = rustix::fs::statvfs(directory).ok()?;
+    stats.f_bavail.checked_mul(stats.f_frsize)
+}
+
+// New files and directories are placed directly in an existing parent.
+// A failed lookup must never fall back to another mount or the working directory.
+pub(crate) fn destination_space(target: &Path) -> Option<u64> {
+    target.file_name()?;
+    let parent = target.parent()?;
+    space(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+}
+
+#[test]
+fn inaccessible_destination_never_reports_space_from_an_ancestor() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(destination_space(&root.path().join("new.dwarfs")).is_some());
+    assert!(destination_space(&root.path().join("missing/new.dwarfs")).is_none());
+    assert!(destination_space(Path::new("")).is_none());
+    assert!(destination_space(Path::new("relative.dwarfs")).is_some());
 }
 
 #[cfg(test)]
