@@ -19,7 +19,7 @@ for edition in system bundled; do
             rm -r -- "$work"
         }
         # The headless backend has no wl_seat. Only Weston sees the virtual X server.
-        WAYLAND_DEBUG=server weston --backend=x11-backend.so --socket="$WAYLAND_DISPLAY" \
+        WAYLAND_DEBUG=server weston --backend=x11-backend.so --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" \
             --idle-time=0 --no-config --width=1280 --height=900 >"$work/weston.log" 2>&1 &
         server=$!
         unset DISPLAY
@@ -39,12 +39,7 @@ for edition in system bundled; do
         client=$!
         for ((i=0;i<150;i++)); do
             kill -0 "$client" 2>/dev/null || break
-            if awk '
-                /xdg_toplevel.*set_app_id\("io\.github\.Retengart\.DwarfsStudio"\)/ { studio=1 }
-                studio && /wl_surface.*\.attach\(wl_buffer/ { buffer=1 }
-                buffer && /wl_surface.*\.commit\(/ { shown=1 }
-                END { exit !shown }
-            ' "$work/weston.log"; then
+            if awk -f "$(dirname "$0")/studio-window.awk" "$work/weston.log"; then
                 kill -0 "$server" "$client"
                 exit 0
             fi
