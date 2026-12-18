@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package the committed tree and the two mandatory UPX builds.
 set -euo pipefail
+# Release payloads must be readable by users other than the builder.
+umask 022
 export LC_ALL=C
 unset UPX
 cd "$(dirname "$0")/.."

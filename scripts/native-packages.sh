@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package the same tested executable and notices as the portable archive.
 set -euo pipefail
+# Release payloads must be readable by users other than the builder.
+umask 022
 export LC_ALL=C
 stage=$(realpath "$1")
 out=$(realpath "$2")
@@ -24,6 +26,8 @@ cp -R "$stage/bin" "$stage/share" "$work/root/usr/"
 cd "$work"
 
 mkdir root/DEBIAN
+[[ $(stat -c %a root/DEBIAN) == 755 ]]
+[[ $(stat -c %a root/usr/bin/dwarfs-studio) == 755 ]]
 cat >root/DEBIAN/control <<EOF
 Package: $name
 Version: $version-1

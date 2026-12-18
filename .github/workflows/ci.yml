@@ -118,7 +118,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.package && github.ref_name || '' }}
         run: |
-          mise run package
+          (umask 077 && mise run package)
           mise exec -- .github/scripts/test-package.sh
           .github/scripts/test-desktop.sh "dist/release/$(git rev-parse HEAD)"
           echo "path=dist/release/$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
