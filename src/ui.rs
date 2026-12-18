@@ -471,6 +471,7 @@ impl Gui {
                 let active = weak.update_in(cx, |gui, window, cx| {
                     let status = gui.state.status;
                     let editing = gui.state.editing_queue();
+                    let applying_selection = gui.state.applying_selection();
                     let queued = gui.state.queued().len();
                     let queue_clock = gui.state.queue_seconds();
                     let progress = gui.state.percent;
@@ -502,6 +503,9 @@ impl Gui {
                         return gui.state.busy();
                     }
                     if !gui.state.busy() {
+                        if applying_selection && gui.state.status == Status::Done {
+                            gui.notify_browser(cx);
+                        }
                         let image = gui.state.field(Field::Image);
                         if gui.fields[Field::Image as usize].read(cx).value().as_str() != image {
                             gui.sync_image(window, cx);

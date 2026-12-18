@@ -100,7 +100,8 @@ impl State {
         // and this poll. Never reinterpret errors or already published outputs.
         if stopped
             && let Ok(report) = &result
-            && (self.tree.is_some()
+            && (job.filter_only
+                || self.tree.is_some()
                 || self.pending_comparison.is_some()
                 || matches!(
                     report.details,
@@ -268,6 +269,7 @@ impl State {
                     language,
                     pack_report: None,
                     auto_level: None,
+                    filter_only: false,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -305,6 +307,7 @@ pub(super) struct Job {
     language: Language,
     pub(super) pack_report: Option<Box<PackRun>>,
     pub(super) auto_level: Option<Receiver<u8>>,
+    pub(super) filter_only: bool,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
@@ -362,4 +365,37 @@ fn cancel_after_reservation_failure_preserves_the_error_and_failure_total() {
     assert!(state.output.contains(state.language.text(Key::QueueActive)));
     assert!(state.queue_summary().unwrap().contains("Failed: 1"));
     assert_eq!(state.queued().len(), 1);
+}
+
+#[test]
+fn late_cancel_discards_only_unpublished_comparison_results() {
+    let (dir, mut state) = super::images::compared_images();
+    let original = state.output.clone();
+    let view = state.details;
+    let finish_then_cancel = |state: &mut State| {
+        state
+            .job
+            .as_mut()
+            .unwrap()
+            .handle
+            .take()
+            .unwrap()
+            .join()
+            .unwrap();
+        state.cancel();
+        state.poll();
+    };
+    state.filter_comparison(Some(1), None);
+    finish_then_cancel(&mut state);
+    assert_eq!(state.status, Status::Cancelled);
+    assert_eq!(state.details, view);
+    assert!(state.output.ends_with(&original));
+    assert!(state.has_comparison());
+
+    let output = dir.path().join("saved.json");
+    state.filter_comparison(None, Some((output.to_str().unwrap().into(), true)));
+    finish_then_cancel(&mut state);
+    assert_eq!(state.status, Status::Done);
+    assert!(output.is_file());
+    assert!(state.output.contains("saved.json"));
 }

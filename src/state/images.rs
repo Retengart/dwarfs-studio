@@ -168,6 +168,7 @@ impl State {
             }) if export.is_some() => current,
             _ => filter,
         };
+        let filter_only = export.is_none();
         self.comparison_action(move |stop| {
             let files = snapshot.files.lock().map_err(|e| e.to_string())?;
             let mut report = files.filtered(
@@ -188,6 +189,9 @@ impl State {
             }
             Ok(report)
         });
+        if let Some(job) = &mut self.job {
+            job.filter_only = filter_only;
+        }
     }
 
     // A follow-up reads the retained database. Keep the report and its controls
@@ -236,6 +240,10 @@ impl State {
             && tree.is_loaded()
             && !tree.over_limit)
             .then_some(i)
+    }
+
+    pub fn applying_selection(&self) -> bool {
+        self.pending_selection.is_some()
     }
 
     pub fn can_select_changes(&self, right: bool) -> bool {
@@ -518,7 +526,7 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
 }
 
 #[cfg(test)]
-fn compared_images() -> (tempfile::TempDir, State) {
+pub(super) fn compared_images() -> (tempfile::TempDir, State) {
     let dir = tempfile::tempdir().unwrap();
     let mut state = State::new(None);
     for name in ["first", "second"] {
