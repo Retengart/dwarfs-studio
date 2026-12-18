@@ -392,3 +392,14 @@ fn packing_report_hashes_only_the_original_publication_and_omits_paths()
     assert!(!report.exists());
     Ok(())
 }
+
+#[test]
+fn closing_the_diagnostic_pipe_does_not_turn_a_failed_trial_into_success() {
+    let mut cmd = tool("/usr/bin/sh");
+    cmd.args([
+        "-c",
+        "printf 'trial failed'; exec 1>&- 2>&-; sleep 0.02; exit 1",
+    ]);
+    let error = checked(cmd, &AtomicBool::new(false), false, &mut |_| {}).unwrap_err();
+    assert!(error.contains("trial failed"));
+}
