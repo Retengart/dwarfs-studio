@@ -13,8 +13,8 @@ actionlint = "1.7.12"
 shellcheck = "0.12.0"
 
 [env]
-# Keep local Cargo and toolchain paths out of compiled diagnostics.
-RUSTFLAGS = { default = "--remap-path-prefix={{env.HOME}}/.cargo=/cargo --remap-path-prefix={{env.HOME}}/.rustup=/rustup" }
+# The CI checkout, generated sources and toolchains all live under HOME.
+RUSTFLAGS = { default = "--remap-path-prefix={{env.HOME}}=/build --remap-path-prefix={{env.HOME}}/.cargo=/cargo --remap-path-prefix={{env.HOME}}/.rustup=/rustup" }
 
 [tasks.dev]
 run = "cargo run --locked"

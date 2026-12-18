@@ -1,51 +1,40 @@
-include!(concat!(env!("OUT_DIR"), "/keys.rs"));
-
 use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
 use fluent_syntax::ast::PatternElement;
 use std::{cell::Cell, path::Path, sync::OnceLock};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Language {
-    #[default]
-    English,
-    German,
-    Russian,
+macro_rules! catalogs {
+    ($($(#[$attr:meta])* $variant:ident => ($tag:literal, $dir:literal),)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum Language { $($(#[$attr])* $variant,)+ }
+        impl Language {
+            pub const ALL: [Self; [$($tag,)+].len()] = [$(Self::$variant,)+];
+            pub fn code(self) -> &'static str { match self { $(Self::$variant => $tag,)+ } }
+        }
+        static CATALOG: Catalog = Catalog::new([
+            $(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),"/locales/", $dir, "/messages.ftl")),)+
+        ]);
+    };
 }
+include!(concat!(env!("OUT_DIR"), "/keys.rs"));
 
 impl Language {
-    pub const ALL: [Self; 3] = [Self::English, Self::German, Self::Russian];
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::English => "en",
-            Self::German => "de",
-            Self::Russian => "ru",
-        }
-    }
-
-    pub(crate) fn text(self, key: Key) -> &'static str {
+    pub fn text(self, key: Key) -> &'static str {
         CATALOG.text(self, key.id())
     }
 }
 
-static CATALOG: Catalog = Catalog::new([
-    include_str!("../locales/en/messages.ftl"),
-    include_str!("../locales/de/messages.ftl"),
-    include_str!("../locales/ru/messages.ftl"),
-]);
-
 type Bundle = FluentBundle<FluentResource>;
 
 /// Embedded Fluent resources in Language::ALL order. Each locale is loaded on first use.
-struct Catalog {
-    files: [&'static str; 3],
-    messages: [OnceLock<Option<Bundle>>; 3],
+struct Catalog<const N: usize = { Language::ALL.len() }> {
+    files: [&'static str; N],
+    messages: [OnceLock<Option<Bundle>>; N],
 }
-impl Catalog {
-    const fn new(files: [&'static str; 3]) -> Self {
+impl<const N: usize> Catalog<N> {
+    const fn new(files: [&'static str; N]) -> Self {
         Self {
             files,
-            messages: [const { OnceLock::new() }; 3],
+            messages: [const { OnceLock::new() }; N],
         }
     }
 
@@ -86,7 +75,7 @@ impl Catalog {
 }
 
 impl Language {
-    pub(crate) fn count(self, key: CountKey, count: usize) -> String {
+    pub fn count(self, key: CountKey, count: usize) -> String {
         let mut args = FluentArgs::new();
         args.set("count", count);
         CATALOG

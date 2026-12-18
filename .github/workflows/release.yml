@@ -80,5 +80,8 @@ jobs:
         run: |
           tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
           [[ "$tag_commit" == "$GITHUB_SHA" ]] || { echo "Release tag moved" >&2; exit 1; }
+          root="dwarfs-studio-${GITHUB_REF_NAME#v}"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$root"
+          sources="Matching sources for the bundled edition are available free of charge in the [Studio source archive]($base-source.tar.gz) and [DwarFS source archive]($base-dwarfs-sources.tar.gz)."
           gh release create "$GITHUB_REF_NAME" signed/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes --title "DwarFS Studio $GITHUB_REF_NAME"
+            --verify-tag --draft --generate-notes --notes "$sources" --title "DwarFS Studio $GITHUB_REF_NAME"

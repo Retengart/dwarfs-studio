@@ -1,299 +1,552 @@
-//! COSMIC application lifecycle and message routing.
+//! GPUI adapter. State owns validation, job scheduling and all tool execution.
 mod labels;
+mod packing;
+mod panels;
 mod picker;
+mod settings;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod view;
-use crate::locale::Language;
-use crate::operations::Export;
-use crate::state::{Action, Field, Page, State, Status};
-use cosmic::{
-    Core, app, executor,
-    iced::{self, Size, Subscription},
-    prelude::*,
-    widget::{icon, nav_bar},
+
+use crate::{
+    browser, library,
+    locale::{Key, Language},
+    operations::{self, Export, Inspect},
+    state::{Action, Field, Page, State, Status},
+};
+use gpui_kit::{
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    component::{
+        ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeMode,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder,
+    px, rgb,
 };
 use labels::Label;
-use std::time::Duration;
+use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-fn filter_id() -> iced::id::Id {
-    iced::id::Id::new("output-filter")
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Advanced,
+    Profiles,
+    Queue,
+    Export,
+    Preview,
+    About,
 }
-
-struct App {
-    core: Core,
-    nav: nav_bar::Model,
-    sidebar: sidebar::Sidebar,
-    state: State,
-    value: String,
-    confirm: Option<Edit>,
-    filter: String,
-    expanded: bool,
-    report: usize,
-    picker: Option<picker::Target>,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
     Set,
     Remove,
 }
-#[derive(Clone, Debug)]
-enum Msg {
-    Language(usize),
-    Theme,
-    Resize(sidebar::Resize),
-    Input(Field, String),
-    Value(String),
-    Browse(Field),
-    Selected(Result<Option<String>, String>),
-    Run(Action),
 
-    Confirm(Edit),
-    Dismiss,
-    Apply,
-    Cancel,
-    Tick,
-    Filter(String),
-    Copy,
-    Expand,
-    Report(usize),
-    Save,
-    Clear,
+struct Gui {
+    state: State,
+    library: library::Library,
+    settings: settings::Settings,
+    language: Entity<sidebar::LanguageSelect>,
+    fields: [Entity<InputState>; Field::COUNT],
+    value: Entity<InputState>,
+    search: Entity<InputState>,
+    filter: Entity<InputState>,
+    output: Entity<TextareaState>,
+    displayed: SharedString,
+    detail_rows: usize,
+    file_view: Option<tree::FileView>,
+    tree_scroll: gpui_kit::UniformListScrollHandle,
+    tree_revision: u64,
+    tabs: Vec<Page>,
+    panel: Option<Panel>,
+    log: bool,
+    expanded: bool,
+    picking: bool,
+    confirm: Option<Edit>,
+    sidebar_width: gpui_kit::Pixels,
+    sidebar_open: bool,
+    extract_tree: bool,
+    _subscriptions: Vec<Subscription>,
 }
+const FIELDS: [Field; Field::COUNT] = [
+    Field::Source,
+    Field::Archive,
+    Field::Level,
+    Field::Image,
+    Field::Destination,
+    Field::Pattern,
+    Field::Mountpoint,
+    Field::LocalPath,
+    Field::Attribute,
+];
 
-fn navigation(lang: Language, current: Page) -> nav_bar::Model {
-    let mut nav = nav_bar::Model::default();
-    for (i, p) in Page::ALL.into_iter().enumerate() {
-        let symbol = match p {
-            Page::Pack => "package-x-generic-symbolic",
-            Page::Inspect => "system-search-symbolic",
-            Page::Extract => "folder-download-symbolic",
-            Page::Mount => "drive-harddisk-symbolic",
-            Page::Attributes => "document-properties-symbolic",
-        };
-        nav.insert()
-            .text(p.label_in(lang))
-            .icon(icon::from_name(symbol).size(18))
-            .data(p);
-        if current == p {
-            nav.activate_position(i as u16);
-        }
-    }
-    nav
-}
-
-impl cosmic::Application for App {
-    type Executor = executor::Default;
-    type Message = Msg;
-    type Flags = ();
-    const APP_ID: &'static str = "io.github.Retengart.DwarfsStudio";
-    fn core(&self) -> &Core {
-        &self.core
-    }
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
-    fn init(core: Core, _: ()) -> (Self, app::Task<Msg>) {
-        let mut state = State::from_args();
-        state.language = labels::system_language();
-        let nav = navigation(state.language, state.page);
-        let mut app = Self {
-            core,
-            nav,
-            sidebar: sidebar::Sidebar::default(),
-            state,
-            value: String::new(),
-            confirm: None,
-            filter: String::new(),
-            expanded: false,
-            report: 0,
-            picker: None,
-        };
-        app.set_header_title("DwarFS Studio".into());
-        let task = app
-            .core
-            .main_window_id()
-            .map_or_else(app::Task::none, |id| {
-                app.set_window_title("DwarFS Studio".into(), id)
-            });
-        (app, task)
-    }
-    fn nav_model(&self) -> Option<&nav_bar::Model> {
-        Some(&self.nav)
-    }
-    fn nav_bar(&self) -> Element<'_, cosmic::Action<Msg>> {
-        self.sidebar()
-    }
-    fn on_window_resize(&mut self, id: iced::window::Id, width: f32, _height: f32) {
-        if self.core.main_window_id() == Some(id) {
-            self.sidebar
-                .window_resized(width / self.core.scale_factor());
-        }
-    }
-    fn on_nav_select(&mut self, id: nav_bar::Id) -> app::Task<Msg> {
-        if !self.state.busy()
-            && self.confirm.is_none()
-            && self.picker.is_none()
-            && let Some(&page) = self.nav.data::<Page>(id)
-        {
-            self.nav.activate(id);
-            if page != self.state.page {
-                self.state.output.clear();
-                self.state.status = Status::Ready;
-                self.filter.clear();
-            }
-            self.state.page = page;
-            self.expanded = false;
-        }
-        app::Task::none()
-    }
-    fn header_end(&self) -> Vec<Element<'_, Msg>> {
-        self.preferences()
-    }
-    fn view(&self) -> Element<'_, Msg> {
-        self.content()
-    }
-    fn dialog(&self) -> Option<Element<'_, Msg>> {
-        self.confirm.map(|edit| self.confirmation(edit))
-    }
-    fn on_search(&mut self) -> app::Task<Msg> {
-        if self.state.output.is_empty() || self.state.busy() || self.confirm.is_some() {
-            return app::Task::none();
-        }
-        self.expanded = true;
-        cosmic::widget::text_input::focus(filter_id())
-    }
-    fn on_escape(&mut self) -> app::Task<Msg> {
-        self.sidebar.update(sidebar::Resize::End);
-        if self.confirm.take().is_none() {
-            self.expanded = false;
-            self.filter.clear();
-        }
-        app::Task::none()
-    }
-    fn subscription(&self) -> Subscription<Msg> {
-        let drag = self.sidebar.subscription();
-        if self.state.busy() {
-            Subscription::batch([
-                drag,
-                iced::time::every(Duration::from_millis(80)).map(|_| Msg::Tick),
-            ])
-        } else {
-            drag
-        }
-    }
-    fn update(&mut self, msg: Msg) -> app::Task<Msg> {
-        if self.picker.is_some() && !matches!(msg, Msg::Selected(_)) {
-            return app::Task::none();
-        }
-        if self.confirm.is_some() && !matches!(msg, Msg::Dismiss | Msg::Apply) {
-            return app::Task::none();
-        }
-        let s = &mut self.state;
-        match msg {
-            Msg::Resize(event) => self.sidebar.update(event),
-            Msg::Theme => {
-                return cosmic::command::set_theme(palette(!cosmic::theme::is_dark()));
-            }
-            Msg::Language(i) => {
-                if let Some(&lang) = Language::ALL.get(i) {
-                    s.language = lang;
-                    self.nav = navigation(lang, s.page);
+pub fn run() -> ExitCode {
+    use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, size};
+    use std::{cell::Cell, rc::Rc};
+    let failed = Rc::new(Cell::new(false));
+    let failure = failed.clone();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            gpui_kit::base::set_popups_beyond_window(false, cx);
+            apply_theme(ThemeMode::Dark, cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
                 }
-            }
-            Msg::Filter(query) => self.filter = query,
-            Msg::Copy => return iced::clipboard::write(self.filtered().into_owned()),
-            Msg::Expand => self.expanded = !self.expanded,
-            Msg::Tick => {
-                s.poll();
-            }
-            Msg::Cancel => s.cancel(),
-            _ if s.busy() => {}
-            Msg::Report(index) => self.report = index,
-            Msg::Save => {
-                let kind = match self.report {
-                    1 => Export::Json,
-                    2 => Export::Sha256,
-                    _ => Export::Files,
-                };
-                return self.choose(picker::Target::Report(kind));
-            }
-            Msg::Selected(result) => {
-                if let Some(target) = self.picker.take() {
-                    match result {
-                        Ok(Some(path)) => {
-                            self.filter.clear();
-                            match target {
-                                picker::Target::Field(f) => {
-                                    *s.field_mut(f) = path;
-                                    s.status = Status::Ready;
-                                    s.output.clear();
-                                }
-                                picker::Target::Report(kind) => s.export(kind, path),
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.filter.clear();
-                            s.fail(error);
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1120.), px(744.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(780.), px(520.))),
+                app_id: Some("io.github.Retengart.DwarfsStudio".into()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("DwarFS Studio".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let open =
+                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Gui::new(window, cx)));
+            cx.spawn(async move |cx| {
+                if let Err(e) = open.await {
+                    eprintln!("DwarFS Studio: {e:#}");
+                    failure.set(true);
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
+    if failed.get() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn apply_theme(mode: ThemeMode, cx: &mut App) {
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| {
+        let dark = mode.is_dark();
+        let pair = |a, b| rgb(if dark { a } else { b }).into();
+        let c = &mut theme.colors;
+        c.background = pair(0x1e2023, 0xfafafa);
+        c.sidebar = pair(0x141518, 0xf1f1f1);
+        c.muted = pair(0x282b30, 0xebebeb);
+        c.foreground = pair(0xe0e3e7, 0x191919);
+        c.muted_foreground = pair(0xadb3bb, 0x565656);
+        c.border = pair(0x42454b, 0xc6c6c6);
+        // GPUI Kit uses input for both editable fields and outlined buttons.
+        c.input = pair(0x868b93, 0x808080);
+        c.primary = pair(0xb0c3d6, 0x202020);
+        c.primary_hover = pair(0xc9d8e6, 0x393939);
+        c.primary_active = pair(0x94aabe, 0x080808);
+        c.primary_foreground = pair(0x12181e, 0xffffff);
+        c.accent = pair(0x333e48, 0xdcdcdc);
+        c.accent_foreground = c.foreground;
+        c.list_active = c.accent;
+        c.list_hover = pair(0x282b30, 0xe9e9e9);
+        c.table_head = c.muted;
+        c.popover = pair(0x202020, 0xffffff);
+        c.popover_foreground = c.foreground;
+        c.selection = c.primary.opacity(0.24);
+        c.switch = pair(0x707070, 0x868686);
+        c.button_primary = c.primary;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
+        c.ring = c.primary;
+        c.success = c.primary;
+        theme.font_family = "Noto Sans".into();
+        theme.radius = px(3.);
+        theme.radius_lg = theme.radius;
+        theme.window_radius = px(0.);
+        theme.shadow = false;
+    });
+}
+
+impl Gui {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut state = State::from_args();
+        let library = library::Library::load().unwrap_or_else(|e| {
+            state.fail(e.to_string());
+            Default::default()
+        });
+        state.language = library.language().unwrap_or_else(labels::system_language);
+        state.restore_queue();
+        if library.light {
+            apply_theme(ThemeMode::Light, cx);
+        }
+        let fields = FIELDS.map(|f| {
+            cx.new(|cx| InputState::new(window, cx).default_value(state.field(f).to_owned()))
+        });
+        let value = cx.new(|cx| InputState::new(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let filter = cx.new(|cx| InputState::new(window, cx));
+        let output = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(false));
+        let (language, listener) = sidebar::language_select(state.language, window, cx);
+        let mut subscriptions = vec![listener];
+        for f in FIELDS {
+            subscriptions.push(cx.subscribe_in(
+                &fields[f as usize],
+                window,
+                move |gui, field, event, window, cx| {
+                    if gui.locked() || f == Field::Level {
+                        return;
+                    }
+                    if f == Field::Image && matches!(event, InputEvent::PressEnter { .. }) {
+                        let path = field.read(cx).value().to_string();
+                        if !path.trim().is_empty() {
+                            gui.commit_image(path, window, cx);
                         }
                     }
+                    if matches!(event, InputEvent::Change) {
+                        // An edited image path is only a draft until Enter or a successful picker.
+                        if f != Field::Image {
+                            *gui.state.field_mut(f) = field.read(cx).value().to_string();
+                        }
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        subscriptions.push(
+            cx.subscribe_in(&search, window, |gui, field, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    gui.state
+                        .browser
+                        .update(browser::Action::Search(field.read(cx).value().to_string()));
+                    gui.tree_scroll = Default::default();
+                    cx.notify();
                 }
-            }
-            Msg::Clear => {
-                s.output.clear();
-                s.status = Status::Ready;
-                self.filter.clear();
-                self.expanded = false;
-            }
-            Msg::Input(f, v) => *s.field_mut(f) = v,
-            Msg::Value(v) => self.value = v,
-            Msg::Browse(f) => return self.choose(picker::Target::Field(f)),
-            Msg::Run(a) => {
-                self.filter.clear();
-                s.run(a);
-            }
-            Msg::Confirm(edit) => self.confirm = Some(edit),
-            Msg::Dismiss => self.confirm = None,
-            Msg::Apply => {
-                if let Some(edit) = self.confirm.take() {
-                    self.filter.clear();
-                    s.edit_attribute((edit == Edit::Set).then(|| self.value.clone()));
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe_in(&filter, window, |gui, _, event, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    gui.sync_output(window, cx);
                 }
+            }),
+        );
+        let owner = window.window_handle().window_id();
+        let weak = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            let key = &ev.keystroke;
+            if owner != window.window_handle().window_id() {
+                return;
+            }
+            if let Some(gui) = weak.upgrade() {
+                gui.update(cx, |g, cx| {
+                    if g.picking {
+                        return;
+                    }
+                    if key.key == "escape" {
+                        use gpui_kit::Focusable;
+                        if g.language
+                            .read(cx)
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                        {
+                            return;
+                        }
+                        if g.confirm.take().is_none() && g.file_view.take().is_none() {
+                            if g.expanded {
+                                g.expanded = false;
+                            } else if g.panel.take().is_none() {
+                                if g.log {
+                                    g.log = false;
+                                } else {
+                                    g.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                    g.state
+                                        .browser
+                                        .update(browser::Action::Search(String::new()));
+                                    g.tree_scroll = Default::default();
+                                }
+                            }
+                        }
+                    } else if g.confirm.is_some() {
+                        return;
+                    } else if key.modifiers.control && key.key == "f" {
+                        let target = if g.in_tree()
+                            && !g.state.browser.over_limit
+                            && !g.expanded
+                            && !g.log
+                        {
+                            &g.search
+                        } else {
+                            g.log = true;
+                            &g.filter
+                        };
+                        target.update(cx, |s, cx| {
+                            s.focus(window, cx);
+                            s.select_all(window, cx);
+                        });
+                    } else if key.modifiers.control && key.key == "o" {
+                        g.pick(picker::Target::OpenImage, window, cx);
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                });
+            }
+        }));
+        let page = state.page;
+        let mut gui = Self {
+            library,
+            settings: settings::Settings::new(window, cx),
+            language,
+            tabs: vec![page],
+            log: !state.output.is_empty(),
+            state,
+            fields,
+            value,
+            search,
+            filter,
+            output,
+            displayed: SharedString::default(),
+            detail_rows: panels::ROW_BATCH,
+            file_view: None,
+            tree_scroll: Default::default(),
+            tree_revision: 0,
+            panel: None,
+            expanded: false,
+            picking: false,
+            confirm: None,
+            sidebar_width: px(211.),
+            sidebar_open: true,
+            extract_tree: false,
+            _subscriptions: subscriptions,
+        };
+        gui.sync_output(window, cx);
+        if page == Page::Inspect && gui.state.status != Status::Failed {
+            gui.load_tree(window, cx);
+        }
+        gui
+    }
+
+    fn in_tree(&self) -> bool {
+        self.state.browser.is_loaded()
+            && (self.state.page == Page::Inspect
+                || (self.state.page == Page::Extract && self.extract_tree))
+    }
+    fn image_draft(&self, cx: &App) -> bool {
+        self.fields[Field::Image as usize].read(cx).value().as_str()
+            != self.state.field(Field::Image)
+    }
+    fn image_ready(&self, cx: &App) -> bool {
+        self.state.has_image() && !self.image_draft(cx)
+    }
+    fn locked(&self) -> bool {
+        self.state.busy() || self.picking || self.confirm.is_some()
+    }
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if !self.tabs.contains(&page) {
+            self.tabs.push(page);
+        }
+        self.file_view = None;
+        self.state.packing = None;
+        self.state.page = page;
+        self.extract_tree = false;
+
+        self.panel = None;
+        self.expanded = false;
+        self.log = false;
+        if page == Page::Mount {
+            self.state.refresh_mounts();
+        }
+        cx.notify();
+    }
+    fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.confirm.is_none() {
+            self.panel = (self.panel != Some(panel)).then_some(panel);
+            self.expanded = false;
+            cx.notify();
+        }
+    }
+    fn set_field(&mut self, f: Field, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if f == Field::Image {
+            self.state.select_image(path.clone());
+        } else {
+            *self.state.field_mut(f) = path.clone();
+        }
+        self.fields[f as usize].update(cx, |input, cx| input.set_value(path, window, cx));
+        cx.notify();
+    }
+    fn commit_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.page == Page::Inspect {
+            self.open_image(path, window, cx);
+        } else {
+            self.state.open_image(path);
+            self.sync_image(window, cx);
+        }
+    }
+
+    fn open_image(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        self.state.open_image(path);
+        self.activate_image(window, cx);
+    }
+
+    fn reset_tree_view(&mut self) {
+        self.tree_revision = self.tree_revision.wrapping_add(1);
+        self.file_view = None;
+        self.tree_scroll = Default::default();
+    }
+
+    fn sync_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_output(window, cx);
+        for field in [
+            Field::Image,
+            Field::Destination,
+            Field::Pattern,
+            Field::Mountpoint,
+        ] {
+            let value = self.state.field(field);
+            if self.fields[field as usize].read(cx).value().as_str() != value {
+                self.fields[field as usize].update(cx, |input, cx| {
+                    input.set_value(value.to_owned(), window, cx)
+                });
             }
         }
-        app::Task::none()
+        self.sync_settings(window, cx);
+        self.search.update(cx, |input, cx| {
+            input.set_value(self.state.browser.query().to_owned(), window, cx)
+        });
+        self.reset_tree_view();
     }
-}
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    app::run::<App>(
-        app::Settings::default()
-            // On X11 a transparent surface uses depth 32. The software fallback
-            // needs a 24-bit visual, including on headless X servers.
-            .transparent(std::env::var_os("WAYLAND_DISPLAY").is_some())
-            .default_icon_theme("Adwaita")
-            .theme(palette(
-                cosmic::theme::system_preference().theme_type.is_dark(),
-            ))
-            .size(Size::new(1030., 710.))
-            .size_limits(
-                iced::advanced::layout::Limits::NONE
-                    .min_width(760.)
-                    .min_height(490.),
-            ),
-        (),
-    )?;
-    Ok(())
-}
+    fn activate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_image(window, cx);
+        self.navigate(Page::Inspect, window, cx);
+    }
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if self.image_draft(cx) {
+            self.sync_image(window, cx);
+        }
+        self.go(page, cx);
+        if page == Page::Inspect && !self.state.browser.is_loaded() && self.state.has_image() {
+            self.load_tree(window, cx);
+        }
+    }
+    fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.browser.is_loaded() {
+            self.extract_tree = self.state.page == Page::Extract;
+            self.log = false;
+            cx.notify();
+        } else {
+            self.load_tree(window, cx);
+        }
+    }
 
-fn palette(dark: bool) -> cosmic::Theme {
-    use cosmic::cosmic_theme::{ThemeBuilder, palette::Srgb};
-    let builder = if dark {
-        ThemeBuilder::dark().accent(Srgb::new(0.36, 0.86, 0.77))
-    } else {
-        ThemeBuilder::light().accent(Srgb::new(0.0, 0.42, 0.40))
-    };
-    cosmic::Theme::custom(builder.build().into())
+    fn load_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || !self.state.has_image() {
+            return;
+        }
+        self.reset_tree_view();
+        self.extract_tree = self.state.page == Page::Extract;
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.start(window, cx, State::load_tree);
+        self.log = self.state.status == Status::Failed;
+    }
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut State)) {
+        if self.locked() {
+            return;
+        }
+        self.read_settings(window, cx);
+        self.filter.update(cx, |s, cx| s.set_value("", window, cx));
+        self.log = true;
+        self.expanded = false;
+        if self.state.page == Page::Pack {
+            let path = self.state.field(Field::Archive);
+            let name = State::archive_name(path);
+            if name != path {
+                self.set_field(Field::Archive, name, window, cx);
+            }
+        }
+        run(&mut self.state);
+        if self.state.packing.is_some() {
+            self.log = false;
+            self.panel = None;
+        }
+        if self.state.page == Page::Mount {
+            let mount = self.state.field(Field::Mountpoint);
+            if self.fields[Field::Mountpoint as usize]
+                .read(cx)
+                .value()
+                .as_str()
+                != mount
+            {
+                self.set_field(Field::Mountpoint, mount.to_owned(), window, cx);
+            }
+        }
+        self.sync_output(window, cx);
+        if !self.state.busy() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            loop {
+                executor.timer(Duration::from_millis(80)).await;
+                let active = weak.update_in(cx, |gui, window, cx| {
+                    let status = gui.state.status;
+                    let progress = gui.state.percent;
+                    let elapsed = gui.state.packing.as_ref().map(|p| p.elapsed.as_secs());
+                    if let Some(path) = gui.state.poll()
+                        && let Err(e) = gui.library.record(path)
+                    {
+                        gui.state.output.push_str(&format!("\n{e}"));
+                        gui.log = true;
+                    }
+                    if !gui.state.busy() {
+                        let image = gui.state.field(Field::Image);
+                        if gui.fields[Field::Image as usize].read(cx).value().as_str() != image {
+                            gui.sync_image(window, cx);
+                        }
+                        if gui.state.page == Page::Mount {
+                            gui.state.refresh_mounts();
+                        }
+                        if gui.state.details.is_some() {
+                            gui.expanded = true;
+                            gui.log = true;
+                        }
+                        if gui.state.status == Status::Failed {
+                            gui.log = true;
+                        }
+                    }
+                    if elapsed != gui.state.packing.as_ref().map(|p| p.elapsed.as_secs()) {
+                        cx.notify();
+                    }
+                    if status != gui.state.status
+                        || progress != gui.state.percent
+                        || gui.displayed.as_str() != gui.state.output
+                    {
+                        gui.sync_output(window, cx);
+                    }
+                    gui.state.busy()
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
 }

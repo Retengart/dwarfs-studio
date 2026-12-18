@@ -2,13 +2,21 @@
 use super::{Result, tool};
 use std::{path::PathBuf, process::Command};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tools {
+    pub(crate) options: crate::advanced::Options,
+    pub(crate) patterns: Vec<String>,
     #[cfg(feature = "bundled")]
+    #[serde(skip)]
     directory: std::sync::Arc<std::sync::OnceLock<Result<tempfile::TempDir>>>,
 }
 
 impl Tools {
+    #[cfg(feature = "bundled")]
+    pub(crate) fn share_directory(&mut self, tools: &Self) {
+        self.directory = tools.directory.clone();
+    }
+
     #[cfg(not(feature = "bundled"))]
     pub(super) fn path(&self, program: &str) -> Result<PathBuf> {
         Ok(PathBuf::from(program))
@@ -23,7 +31,7 @@ impl Tools {
             .map_err(Clone::clone)
     }
 
-    pub(super) fn command(&self, program: &str) -> Result<Command> {
+    pub(crate) fn command(&self, program: &str) -> Result<Command> {
         use std::os::unix::process::CommandExt;
         // Universal dispatches by argv[0]. The sandbox bind uses the same name.
         let mut cmd = tool(self.path(program)?);

@@ -1,143 +1,132 @@
-//! XDG file selection runs on the COSMIC executor, outside the command worker.
-use super::{App, Msg, labels::Label};
-use crate::{
-    locale::{Key, Language},
-    operations::Export,
-    state::Field,
-};
-use cosmic::{
-    app,
-    dialog::{
-        ashpd,
-        file_chooser::{Error, FileFilter, open, save},
-    },
-};
-use std::path::PathBuf;
+//! Asynchronous system prompts. A cancellation must never start a job.
+use super::*;
+use gpui_kit::PathPromptOptions;
 
+#[derive(Clone)]
 pub(super) enum Target {
+    OpenImage,
     Field(Field),
     Report(Export),
+    Setting(fn(&mut crate::advanced::Options) -> &mut String),
 }
 
-impl App {
-    pub(super) fn choose(&mut self, target: Target) -> app::Task<Msg> {
-        let lang = self.state.language;
-        let (field, title, initial) = match &target {
-            Target::Field(f) => (
-                Some(*f),
-                f.label_in(lang),
-                PathBuf::from(self.state.field(*f)),
-            ),
-            Target::Report(kind) => (
-                None,
-                lang.text(Key::SaveReport),
-                PathBuf::from(match kind {
-                    Export::Files => "files.txt",
-                    Export::Sha256 => "checksums.sha256",
-                    Export::Json => "metadata.json",
-                }),
-            ),
+fn chosen(paths: Option<Vec<PathBuf>>) -> Option<Option<PathBuf>> {
+    match paths {
+        None => Some(None), // Explicit cancellation.
+        Some(mut paths) => paths.pop().map(Some),
+    }
+}
+
+fn local(path: PathBuf, l: Language) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err(l.text(Key::PickerError).into());
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| l.text(Key::Utf8).to_string())
+}
+
+impl Gui {
+    pub(super) fn pick(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let l = self.state.language;
+        let field = match &target {
+            Target::OpenImage => Some(Field::Image),
+            Target::Field(f) => Some(*f),
+            Target::Report(_) | Target::Setting(_) => None,
         };
-        self.picker = Some(target);
-        cosmic::task::future(async move {
-            Msg::Selected(selection(request(field, title, initial, lang).await, lang))
+        let suggested = match &target {
+            Target::Report(Export::Files) => "files.txt",
+            Target::Report(Export::Json) => "metadata.json",
+            Target::Report(Export::Raw) => "raw-metadata.json",
+            Target::Report(Export::Sha256) => "checksums.txt",
+            Target::OpenImage => self.state.field(Field::Image),
+            Target::Field(f) => self.state.field(*f),
+            Target::Setting(_) => "",
+        };
+        let initial = PathBuf::from(suggested);
+        let save = matches!(
+            target,
+            Target::Report(_) | Target::Field(Field::Archive | Field::Destination)
+        );
+        let folder = matches!(field, Some(Field::Mountpoint))
+            || (field == Some(Field::Source) && !self.state.options.recompress);
+        self.picking = true;
+        cx.notify();
+        let directory = initial
+            .parent()
+            .filter(|p| p.is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let receiver = if save {
+            let name = initial.file_name().and_then(|v| v.to_str());
+            let rx = cx.prompt_for_new_path(&directory, name);
+            cx.spawn(async move |_, _| rx.await.ok().and_then(Result::ok))
+        } else {
+            let rx = cx.prompt_for_paths(PathPromptOptions {
+                files: !folder,
+                directories: folder,
+                multiple: false,
+                prompt: Some(l.text(Key::Browse).into()),
+            });
+            cx.spawn(async move |_, _| rx.await.ok().and_then(Result::ok).and_then(chosen))
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |gui, window, cx| {
+                gui.picking = false;
+                match result
+                    .map(|p| p.map(|p| local(p, l)).transpose())
+                    .unwrap_or_else(|| Err(l.text(Key::PickerError).to_owned()))
+                {
+                    Ok(None) => {}
+                    Err(e) => {
+                        gui.state.fail(e);
+                        gui.log = true;
+                        gui.sync_output(window, cx);
+                    }
+                    Ok(Some(path)) => match target {
+                        Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),
+                        Target::OpenImage => gui.open_image(path, window, cx),
+                        Target::Field(Field::Image) => gui.commit_image(path, window, cx),
+                        Target::Setting(value) => {
+                            *value(&mut gui.state.options) = path;
+                            gui.sync_settings(window, cx);
+                        }
+                        Target::Field(Field::Archive) => {
+                            gui.set_field(Field::Archive, State::archive_name(&path), window, cx)
+                        }
+                        Target::Field(f) => gui.set_field(f, path, window, cx),
+                    },
+                }
+                cx.notify();
+            });
         })
+        .detach();
     }
-}
-
-fn selection(
-    result: Result<Option<PathBuf>, Error>,
-    lang: Language,
-) -> Result<Option<String>, String> {
-    match result {
-        Ok(Some(path)) if path.is_absolute() => path
-            .into_os_string()
-            .into_string()
-            .map(Some)
-            .map_err(|_| lang.text(Key::Utf8).into()),
-        Ok(None)
-        | Err(
-            Error::Cancelled
-            | Error::Save(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)),
-        ) => Ok(None),
-        _ => Err(lang.text(Key::PickerError).into()),
-    }
-}
-
-async fn request(
-    field: Option<Field>,
-    title: &str,
-    initial: PathBuf,
-    lang: Language,
-) -> Result<Option<PathBuf>, Error> {
-    let images = || {
-        FileFilter::new(lang.text(Key::Images))
-            .glob("*.dwarfs")
-            .glob("*.dwfs")
-    };
-    let all = || FileFilter::new(lang.text(Key::AllFiles)).glob("*");
-    if matches!(field, None | Some(Field::Archive | Field::Destination)) {
-        let mut dialog = save::Dialog::new().title(title.to_owned());
-        if let Some(name) = initial.file_name().and_then(|v| v.to_str()) {
-            dialog = dialog.file_name(name.to_owned());
-        }
-        if let Some(dir) = initial.parent().filter(|d| d.is_absolute()) {
-            dialog = dialog.directory(dir.to_owned());
-        }
-        if field == Some(Field::Archive) {
-            dialog = dialog.filter(images()).filter(all());
-        }
-        let response = dialog.save_file().await?;
-        return response
-            .url()
-            .map(|u| u.to_file_path().map_err(|_| Error::UrlAbsolute))
-            .transpose();
-    }
-    let mut dialog = open::Dialog::new().title(title);
-    if field == Some(Field::Image) {
-        dialog = dialog.filter(images()).filter(all());
-    }
-    let response = if matches!(field, Some(Field::Source | Field::Mountpoint)) {
-        dialog.open_folder().await?
-    } else {
-        dialog.open_file().await?
-    };
-    response
-        .url()
-        .to_file_path()
-        .map(Some)
-        .map_err(|_| Error::UrlAbsolute)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn cancellation_is_not_a_file_error() {
-        let lang = Language::English;
-        assert_eq!(selection(Err(Error::Cancelled), lang), Ok(None));
-        let cancelled = Error::Save(ashpd::Error::Response(
-            ashpd::desktop::ResponseError::Cancelled,
-        ));
-        assert_eq!(selection(Err(cancelled), lang), Ok(None));
-    }
-
-    #[test]
-    fn only_absolute_local_utf8_paths_reach_the_form() {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-        let lang = Language::English;
-        assert!(selection(Ok(Some(PathBuf::from("relative"))), lang).is_err());
-        assert!(
-            selection(
-                Ok(Some(PathBuf::from(OsString::from_vec(vec![b'/', 255])))),
-                lang
-            )
-            .is_err()
-        );
-        let local = "/tmp/test folder/пример.dwarfs";
+    fn empty_success_is_not_a_cancelled_picker() {
+        assert_eq!(chosen(None), Some(None));
+        assert_eq!(chosen(Some(Vec::new())), None);
         assert_eq!(
-            selection(Ok(Some(local.into())), lang),
-            Ok(Some(local.into()))
+            chosen(Some(vec!["/tmp/image".into()])),
+            Some(Some("/tmp/image".into()))
         );
+    }
+    #[test]
+    fn only_absolute_utf8_paths_reach_the_form() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        let l = Language::English;
+        assert!(local("relative".into(), l).is_err());
+        assert!(local(OsString::from_vec(vec![b'/', 255]).into(), l).is_err());
+        assert_eq!(local("/tmp/путь".into(), l).unwrap(), "/tmp/путь");
     }
 }

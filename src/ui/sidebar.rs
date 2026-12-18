@@ -1,148 +1,400 @@
-//! Widths are logical pixels. COSMIC caps the entire navigation slot at 280.
-use super::{App, Msg};
-use cosmic::{
-    Action, Element, app,
-    iced::{self, Length::Fill, Subscription, mouse},
-    theme, widget,
+use super::*;
+use gpui_kit::base::InteractiveElementExt;
+use gpui_kit::{
+    Axis, DragMoveEvent,
+    component::resizable::{HandleEdge, resize_handle},
 };
 
-const GRIP: f32 = 12.;
-const DEFAULT: f32 = 184.;
-const MIN: f32 = 172.;
-const MAX: f32 = 280. - GRIP;
+use gpui_kit::component::{
+    IndexPath,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+};
 
-pub(super) struct Sidebar {
-    preferred: f32,
-    limit: f32,
-    dragging: bool,
+#[derive(Clone)]
+pub(super) struct LocaleItem(Language);
+
+impl SelectItem for LocaleItem {
+    type Value = Language;
+    fn title(&self) -> SharedString {
+        self.0.text(Key::LanguageName).into()
+    }
+    fn value(&self) -> &Language {
+        &self.0
+    }
+    fn matches(&self, query: &str) -> bool {
+        let q = query.to_lowercase();
+        self.0.code().contains(&q) || self.title().to_lowercase().contains(&q)
+    }
 }
 
-impl Default for Sidebar {
-    fn default() -> Self {
-        Self {
-            preferred: DEFAULT,
-            limit: MAX,
-            dragging: false,
+pub(super) type LanguageSelect = SelectState<SearchableVec<LocaleItem>>;
+
+pub(super) fn language_select(
+    current: Language,
+    window: &mut Window,
+    cx: &mut Context<Gui>,
+) -> (Entity<LanguageSelect>, Subscription) {
+    let mut items = Language::ALL.map(LocaleItem).to_vec();
+    items.sort_by_cached_key(|item| item.title().to_lowercase());
+    let selected = items
+        .iter()
+        .position(|item| item.0 == current)
+        .map(IndexPath::new);
+    let search = items.len() > 6;
+    let state = cx.new(|cx| {
+        SelectState::new(SearchableVec::new(items), selected, window, cx).searchable(search)
+    });
+    let listener = cx.subscribe_in(&state, window, |gui, _, event, window, cx| {
+        if let SelectEvent::Confirm(Some(language)) = event {
+            gui.state.language = *language;
+            gui.save_library(window, cx, |lib| {
+                lib.locale = Some(language.code().to_owned())
+            });
         }
+    });
+    (state, listener)
+}
+
+#[derive(Clone)]
+struct SidebarEdge;
+impl Render for SidebarEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum Resize {
-    Start,
-    To(f32),
-    End,
-    Reset,
+pub(super) fn symbol(page: Page) -> IconName {
+    match page {
+        Page::Pack => IconName::Plus,
+        Page::Inspect => IconName::FolderOpen,
+        Page::Extract => IconName::ArrowDown,
+        Page::Mount => IconName::HardDrive,
+        Page::Attributes => IconName::Settings2,
+    }
 }
-
-impl Sidebar {
-    pub fn window_resized(&mut self, width: f32) {
-        // Keep enough room for the localized form and its action row.
-        self.limit = (width - 540.).clamp(MIN, MAX);
+pub(super) fn section(label: &'static str, cx: &App) -> impl IntoElement + 'static {
+    div()
+        .px_3()
+        .pb_1()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label.to_uppercase())
+}
+impl Gui {
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let theme = cx.theme();
+        let accent = theme.primary;
+        let dim = theme.muted_foreground;
+        let hover = theme.border;
+        let mut rail = v_flex()
+            .relative()
+            .flex_shrink_0()
+            .h_full()
+            .w(self.sidebar_width)
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(hover)
+            .child(
+                h_flex()
+                    .h(px(50.))
+                    .px_4()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::GalleryVerticalEnd)
+                            .with_size(px(20.))
+                            .text_color(accent),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(15.))
+                            .truncate()
+                            .child("DwarFS Studio"),
+                    ),
+            );
+        let mut nav = v_flex()
+            .px_2()
+            .pt_4()
+            .gap_1()
+            .child(section(l.text(Key::Workspace), cx));
+        for page in Page::ALL {
+            let active = self.state.page == page;
+            nav = nav.child(
+                h_flex()
+                    .id(("nav", page as usize))
+                    .h(px(33.))
+                    .px_3()
+                    .gap_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(active, |row| {
+                        row.bg(accent.opacity(0.12)).text_color(accent)
+                    })
+                    .when(!active, |row| row.hover(move |s| s.bg(hover.opacity(0.65))))
+                    .child(
+                        Icon::new(symbol(page))
+                            .with_size(px(16.))
+                            .text_color(if active { accent } else { dim }),
+                    )
+                    .child(div().flex_1().truncate().child(page.label_in(l)))
+                    .on_click(cx.listener(move |gui, _, w, cx| gui.navigate(page, w, cx))),
+            );
+        }
+        nav = nav
+            .child(div().h_5())
+            .child(section(l.text(Key::Tools), cx));
+        for (i, (panel, name, icon)) in [
+            (Panel::Queue, Key::Queue, IconName::Inbox),
+            (Panel::Profiles, Key::Profiles, IconName::Settings),
+            (Panel::About, Key::AboutStudio, IconName::Info),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            nav = nav.child(
+                h_flex()
+                    .id(("side", i))
+                    .h(px(32.))
+                    .gap_3()
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover.opacity(0.65)))
+                    .when(self.panel == Some(panel), |row| {
+                        row.bg(accent.opacity(0.12)).text_color(accent)
+                    })
+                    .child(Icon::new(icon).with_size(px(16.)).text_color(dim))
+                    .child(div().flex_1().truncate().child(l.text(name)))
+                    .when(panel == Panel::Queue, |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(dim)
+                                .child(self.state.queued().count().to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |gui, _, _, cx| gui.toggle(panel, cx))),
+            );
+        }
+        rail = rail
+            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(nav))
+            .child(
+                h_flex()
+                    .px_2()
+                    .gap_1()
+                    .h(px(46.))
+                    .border_t_1()
+                    .border_color(hover)
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            Select::new(&self.language)
+                                .small()
+                                .w_full()
+                                .menu_width(px(232.))
+                                .search_placeholder(l.text(Key::Language))
+                                .menu_max_h(px(260.))
+                                .accessibility_label(l.text(Key::Language)),
+                        ),
+                    )
+                    .child(
+                        Button::new("theme")
+                            .small()
+                            .ghost()
+                            .tooltip(l.text(if theme.is_dark() {
+                                Key::ThemeLight
+                            } else {
+                                Key::ThemeDark
+                            }))
+                            .icon(if theme.is_dark() {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .on_click(cx.listener(|gui, _, window, cx| {
+                                let light = cx.theme().is_dark();
+                                apply_theme(
+                                    if light {
+                                        ThemeMode::Light
+                                    } else {
+                                        ThemeMode::Dark
+                                    },
+                                    cx,
+                                );
+                                gui.save_library(window, cx, |lib| lib.light = light);
+                            })),
+                    ),
+            );
+        rail.on_drag_move(cx.listener(|gui, e: &DragMoveEvent<SidebarEdge>, _, cx| {
+            gui.sidebar_width = (e.event.position.x - e.bounds.left()).clamp(px(164.), px(315.));
+            cx.notify();
+        }))
+        .child(
+            resize_handle("sidebar-edge", Axis::Horizontal)
+                .inside(HandleEdge::Trailing)
+                .on_drag(SidebarEdge, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                .on_double_click(cx.listener(|gui, _, _, cx| {
+                    gui.sidebar_width = px(211.);
+                    cx.notify();
+                })),
+        )
     }
-
-    fn width(&self) -> f32 {
-        self.preferred.min(self.limit)
-    }
-
-    pub fn update(&mut self, event: Resize) {
-        match event {
-            Resize::Start => self.dragging = true,
-            Resize::To(x) if self.dragging => {
-                self.preferred = (x - 8. - GRIP / 2.).round().clamp(MIN, self.limit);
+    pub(super) fn tabs(
+        &self,
+        width: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
+        let l = self.state.language;
+        let theme = cx.theme();
+        let dim = theme.muted_foreground;
+        let mut tabs = h_flex()
+            .h(px(42.))
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().px_2().child(
+                    Button::new("side-toggle")
+                        .small()
+                        .ghost()
+                        .icon(IconName::PanelLeft)
+                        .tooltip(l.text(Key::HideSidebar))
+                        .on_click(cx.listener(|g, _, _, cx| {
+                            g.sidebar_open = !g.sidebar_open;
+                            cx.notify();
+                        })),
+                ),
+            );
+        // Preserve the active title when close buttons would leave only ellipses.
+        let compact = width < px(90. + 152. * self.tabs.len() as f32);
+        for &page in &self.tabs {
+            let active = page == self.state.page;
+            if compact && !active {
+                tabs = tabs.child(
+                    div().px_1().child(
+                        Button::new(("compact-tab", page as usize))
+                            .ghost()
+                            .icon(symbol(page))
+                            .tooltip(page.label_in(l))
+                            .disabled(self.locked())
+                            .on_click(cx.listener(move |gui, _, w, cx| gui.navigate(page, w, cx))),
+                    ),
+                );
+                continue;
             }
-            Resize::To(_) => {}
-            Resize::End => self.dragging = false,
-            Resize::Reset => {
-                self.dragging = false;
-                self.preferred = DEFAULT;
-            }
+            tabs = tabs.child(
+                h_flex()
+                    .id(("tab", page as usize))
+                    .min_w_0()
+                    .h_full()
+                    .gap_2()
+                    .px_3()
+                    .cursor_pointer()
+                    .bg(if active {
+                        theme.background
+                    } else {
+                        theme.sidebar
+                    })
+                    .border_t_2()
+                    .border_color(if active { theme.primary } else { theme.sidebar })
+                    .text_color(if active { theme.foreground } else { dim })
+                    .child(Icon::new(symbol(page)).small())
+                    .child(div().min_w_0().truncate().child(page.label_in(l)))
+                    .on_click(cx.listener(move |g, _, w, cx| g.navigate(page, w, cx)))
+                    .when(self.tabs.len() > 1, |tab| {
+                        tab.child(
+                            Button::new(("close-tab", page as usize))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .disabled(self.locked())
+                                .on_click(cx.listener(move |g, _, w, cx| {
+                                    cx.stop_propagation();
+                                    if g.locked() || g.tabs.len() < 2 {
+                                        return;
+                                    }
+                                    g.tabs.retain(|p| *p != page);
+                                    if g.state.page == page {
+                                        g.navigate(*g.tabs.last().unwrap(), w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
         }
-    }
-
-    pub fn subscription(&self) -> Subscription<Msg> {
-        if !self.dragging {
-            return Subscription::none();
-        }
-        iced::event::listen_with(|event, _, _| {
-            let resize = match event {
-                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    Resize::To(position.x)
-                }
-                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                | iced::Event::Window(iced::window::Event::Unfocused) => Resize::End,
-                _ => return None,
-            };
-            Some(Msg::Resize(resize))
-        })
+        tabs.child(div().flex_1()).child(
+            div().px_2().child(
+                Button::new("open")
+                    .small()
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(format!("{}  Ctrl+O", l.text(Key::OpenImage)))
+                    .disabled(self.locked())
+                    .on_click(cx.listener(|g, _, w, cx| {
+                        g.pick(picker::Target::OpenImage, w, cx);
+                    })),
+            ),
+        )
     }
 }
 
-impl App {
-    pub(super) fn sidebar(&self) -> Element<'_, Action<Msg>> {
-        let nav = widget::nav_bar(&self.nav, |id| Action::Cosmic(app::Action::NavBar(id)))
-            .window_id_maybe(self.core.main_window_id())
-            .on_surface_action(|action| Action::Surface(action.flatten()))
-            .into_container()
-            .width(self.sidebar.width());
-
-        let dragging = self.sidebar.dragging;
-        let grip = widget::container(widget::space().width(3).height(36)).class(
-            theme::Container::custom(move |theme| {
-                let color = if dragging {
-                    theme.cosmic().accent_color()
-                } else {
-                    theme.cosmic().bg_divider()
-                };
-                iced::widget::container::Style {
-                    background: Some(iced::Background::Color(color.into())),
-                    border: iced::Border::default().rounded(2),
-                    ..Default::default()
-                }
-            }),
-        );
-        let handle =
-            iced::widget::mouse_area(widget::container(grip).center_x(GRIP).center_y(Fill))
-                .interaction(mouse::Interaction::ResizingHorizontally)
-                .on_press(Action::App(Msg::Resize(Resize::Start)))
-                .on_double_press(Action::App(Msg::Resize(Resize::Reset)))
-                .on_release(Action::App(Msg::Resize(Resize::End)));
-        widget::row::with_capacity(2).push(nav).push(handle).into()
-    }
+#[test]
+fn language_search_uses_native_names_and_codes() {
+    let item = LocaleItem(Language::Russian);
+    assert!(item.matches("РУС"));
+    assert!(item.matches("RU"));
+    assert!(!item.matches("de"));
+    assert_eq!(*item.value(), Language::Russian);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn narrow_windows_reserve_form_space_without_forgetting_the_users_width() {
-        let mut sidebar = Sidebar::default();
-        sidebar.update(Resize::Start);
-        sidebar.update(Resize::To(264.));
-        sidebar.update(Resize::End);
-        let chosen = sidebar.width();
-        assert!(chosen > DEFAULT);
-        sidebar.window_resized(760.);
-        assert!(760. - sidebar.width() >= 540.);
-        sidebar.window_resized(1030.);
-        assert_eq!(sidebar.width(), chosen);
-    }
-
-    #[test]
-    fn motion_only_resizes_during_a_drag_and_reset_restores_the_default() {
-        let mut sidebar = Sidebar::default();
-        sidebar.update(Resize::To(0.));
-        assert_eq!(sidebar.width(), DEFAULT);
-        sidebar.update(Resize::Start);
-        sidebar.update(Resize::To(0.));
-        assert_eq!(sidebar.width(), MIN);
-        sidebar.update(Resize::To(1024.));
-        assert_eq!(sidebar.width(), MAX);
-        sidebar.update(Resize::End);
-        sidebar.update(Resize::To(0.));
-        assert_eq!(sidebar.width(), MAX);
-        sidebar.update(Resize::Reset);
-        assert_eq!(sidebar.width(), DEFAULT);
+impl Gui {
+    pub(super) fn image_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let mut row = h_flex()
+            .id("images")
+            .overflow_x_scroll()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for (i, (path, active)) in self.state.images().enumerate() {
+            let title = std::path::Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(self.state.language.text(Key::OpenImage));
+            row = row.child(
+                h_flex()
+                    .flex_none()
+                    .child(
+                        Button::new(("image-tab", i))
+                            .small()
+                            .max_w(px(210.))
+                            .label(title.to_owned())
+                            .tooltip(path.to_owned())
+                            .disabled(self.locked())
+                            .map(|b| if active { b.outline() } else { b.ghost() })
+                            .on_click(cx.listener(move |gui, _, w, cx| {
+                                gui.state.switch_image(i);
+                                gui.activate_image(w, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("close-image", i))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .disabled(self.locked())
+                            .on_click(cx.listener(move |gui, _, w, cx| {
+                                gui.state.close_image(i);
+                                gui.activate_image(w, cx);
+                            })),
+                    ),
+            );
+        }
+        row
     }
 }

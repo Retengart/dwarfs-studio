@@ -93,3 +93,36 @@ pub(super) fn trusted_directory(path: &Path, allow_sticky_leaf: bool) -> Result<
 pub(super) fn trusted_owner(metadata: &fs::Metadata) -> bool {
     metadata.uid() == 0 || metadata.uid() == rustix::process::geteuid().as_raw()
 }
+
+pub(super) fn mount_directory(path: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = if path.try_exists().map_err(|e| e.to_string())? {
+        existing(path, true)?
+    } else {
+        destination(path)?
+    };
+    if let Some(parent) = path.parent() {
+        trusted_directory(parent, false)?;
+    }
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    trusted_directory(&path, false)?;
+    Ok(path)
+}
+
+#[test]
+fn mount_creation_is_private_and_never_follows_a_dangling_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mount");
+    assert_eq!(mount_directory(&path).unwrap(), path);
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o700);
+    assert_eq!(mount_directory(&path).unwrap(), path);
+    let link = dir.path().join("dangling");
+    std::os::unix::fs::symlink(dir.path().join("unexpected"), &link).unwrap();
+    assert!(mount_directory(&link).is_err());
+    assert!(!dir.path().join("unexpected").exists());
+}

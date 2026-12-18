@@ -42,20 +42,39 @@ cmp "$root/packaging/dwarfs.lock" "$vendor/dwarfs.lock"
 )
 cargo build --manifest-path "$root/Cargo.toml" --target-dir "$target" --release --frozen
 unset WAYLAND_DISPLAY UPX
-export XDG_RUNTIME_DIR="$stage" ICED_BACKEND=tiny-skia
+export XDG_RUNTIME_DIR="$stage"
+if [[ -z ${VK_DRIVER_FILES:-} ]]; then
+    for driver in /usr/share/vulkan/icd.d/lvp_icd{,.x86_64}.json; do
+        if [[ -f $driver ]]; then
+            export VK_DRIVER_FILES="$driver"
+            break
+        fi
+    done
+fi
+: "${VK_DRIVER_FILES:?Install Mesa lavapipe or set VK_DRIVER_FILES to its ICD manifest}"
 for suffix in '' -bundled; do
     binary="$stage/$root-linux-x86_64$suffix"
     doc="$binary/share/doc/dwarfs-studio"
     cmp "$root/LICENSE" "$doc/LICENSE"
     test -s "$doc/DEPENDENCY_LICENSES.txt"
     test -s "$doc/UPX-LICENSE"
+    test -s "$doc/UPX-COPYING"
+    test -s "$doc/THIRD_PARTY_NOTICES.md"
+    grep -Fq 'Zed Industries' "$doc/GPUI-FAST-LICENSE"
+    grep -Fq 'Lucide Icons' "$doc/LICENSE-LUCIDE"
+    grep -Fq 'Cole Bemis' "$doc/LICENSE-LUCIDE"
+    grep -Fq 'gpui-fast ' "$doc/DEPENDENCY_LICENSES.txt"
     if [[ $suffix == -bundled ]]; then
         test -s "$doc/GPL-3.0.txt"
         test -s "$doc/DWARFS-LICENSE"
+        "$root/scripts/dwarfs-notices.sh" "$vendor" | cmp - "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
+        grep -Fq "GNU LESSER GENERAL PUBLIC LICENSE" "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
+        grep -Fq "Tim Kientzle" "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
         grep -Fq "$vendor.tar.gz" "$doc/SOURCE_CODE.txt"
     else
         test ! -e "$doc/DWARFS-LICENSE"
     fi
+    cmp "$root/assets/io.github.Retengart.DwarfsStudio.xml" "$binary/share/mime/packages/io.github.Retengart.DwarfsStudio.xml"
     desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
     upx -t "$binary/bin/dwarfs-studio"
     xvfb-run -a bash -euc '
@@ -64,7 +83,7 @@ for suffix in '' -bundled; do
     trap "kill $pid 2>/dev/null || true; wait $pid || true" EXIT
     for ((attempt=0;attempt<100;attempt++)); do
         kill -0 "$pid"
-        if xdotool search --onlyvisible --all --pid "$pid" --class "^dwarfs-studio$"; then
+        if xdotool search --onlyvisible --all --pid "$pid"; then
             sleep 0.5
             kill -0 "$pid"
             exit 0

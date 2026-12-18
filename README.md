@@ -6,21 +6,23 @@ Create, inspect and extract [DwarFS](https://github.com/mhx/dwarfs) images on Li
 
 ![DwarFS Studio showing the source folder, output image and compression controls](docs/screenshots/create-en.png)
 
-DwarFS Studio is built with Rust and [libcosmic](https://github.com/pop-os/libcosmic). It runs on Wayland and X11, supports light and dark themes, and includes English, German and Russian translations.
+DwarFS Studio uses [GPUI Kit](https://github.com/longbridge/gpui-kit) with the [GPUI Fast](https://github.com/longbridge/gpui-fast) renderer. The default `desktop` feature builds the graphical application. The Rust library owns image operations, validation, the job queue and the file tree. Run `cargo test --locked --release --no-default-features` to test it without GPUI. It runs on Wayland and X11, supports light and dark themes, and includes English, German and Russian translations.
 
 ## Getting started
 
 Choose the **system** archive if you already have DwarFS installed. The **bundled** archive embeds DwarFS Universal 0.15.10 and needs no separate DwarFS installation. Both variants run as a regular user and use the same [desktop and sandbox components](#requirements).
 
-[Verify your download](docs/verification.md), extract it into a new directory and run `./bin/dwarfs-studio` from that directory. To inspect an existing image, pass its path as the first argument.
+[Verify your download](docs/verification.md), extract it into a new directory and run `./bin/dwarfs-studio` from that directory. Use Ctrl+O to open an image or pass its path as the first argument. Open additional images with Ctrl+O. The image tabs below the operation tabs retain independent trees, searches, selections, offsets, extraction paths and mount points. The right panel contains options, profiles and the queue. The bottom panel shows command output.
 
 ```sh
 ./bin/dwarfs-studio "/path/to/archive.dwarfs"
 ```
 
+To register file associations, install the archive's `bin` and `share` directories under the same prefix on your PATH, such as `~/.local`. Run `update-mime-database ~/.local/share/mime` and `update-desktop-database ~/.local/share/applications` for that prefix. Choose DwarFS Studio from your file manager for `.dwarfs` and `.dwfs` files.
+
 ### Build from source
 
-Install Rust 1.100.1 or later, Cargo, mise, a C toolchain, pkg-config and the development packages for Wayland and xkbcommon. The [CI workflow](https://github.com/Retengart/dwarfs-studio/blob/main/.github/workflows/ci.yml) lists the Ubuntu build packages. Follow the [setup instructions](CONTRIBUTING.md) to review and install the pinned tools.
+Install Rust 1.100.1 or later, Cargo, mise, a C toolchain, pkg-config and the development packages for Wayland, X11, xkbcommon, Fontconfig and Vulkan. The [CI workflow](https://github.com/Retengart/dwarfs-studio/blob/main/.github/workflows/ci.yml) lists the Ubuntu build packages. Follow the [setup instructions](CONTRIBUTING.md) to review and install the pinned tools.
 
 ```sh
 mise run build
@@ -31,10 +33,13 @@ For the self-contained DwarFS toolchain use `mise run build:bundled` and start `
 
 ## Working with images
 
-- **Create** writes a new image outside the source folder. Choose compression level 0 for speed or 9 for a smaller image.
-- **Inspect** shows metadata, lists files and verifies blocks. Press Ctrl+F to filter the preview. Use **Save full report** to export the complete file list, JSON metadata or SHA-256 checksums. The 24 KiB preview limit does not apply to exports.
-- **Extract** creates a new destination folder. Leave the pattern empty for all files or enter a pattern such as `*.txt`.
-- **Mount** requires an empty directory. Closing the window leaves the mount active. Use **Unmount** to disconnect it.
+- **Create** writes to a new file. During packing, the progress view shows elapsed time and live mkdwarfs counters. On completion it shows the published image size. Use **Log** for diagnostic messages. Privacy is on by default and omits command history, image creation time and metadata version history. With privacy off, new images still omit the command line. Recompression always removes inherited command history. File names, ownership, file times and contents can still identify people.
+- **Advanced settings** include worker and memory limits, block size, compression, ordered filters, owner, group, timestamp resolution, input lists, category selection, file hashing, ordering and binary headers. Recompress an existing image into a new one using Bubblewrap and a static mkdwarfs.
+- **Inspect** verifies blocks, displays information and exports a listing, summary JSON, raw JSON metadata or file checksums. Ctrl+F focuses tree search or filters the 24 KiB output preview when the log is visible. The file tree opens automatically. Search includes collapsed directories. Use **Export** → **File list** for the complete listing and **Details** → **JSON** for structured information. The tree accepts up to 64 MiB of JSON. For larger trees export the full file list. Right-click a row to inspect properties, copy a path, change selection or preview text and images.
+- **Extract** accepts a pattern or a selection from the tree. Selection takes precedence. Choose a new directory or an archive (pax, gnutar, zip or 7zip). Set disk writers for directory output or choose an archive filter and compression level. Check free space against the uncompressed size of the full image.
+- **Mount** uses an empty directory. Leave the field blank to create one under your home directory. The folder button opens a mounted image via xdg-open. Refresh the list and select a mount point to disconnect it. Closing the window leaves the mount active.
+- **Profiles and recent images** saves named options and, only if enabled, up to ten recent paths. **Queue** takes a snapshot of each job and runs jobs in order until cancellation or failure. Pending jobs including paths are saved privately in `queue.json` and resume only on request. Language and theme persist in `library.json`. Both files live under `$XDG_CONFIG_HOME/dwarfs-studio` or `~/.config/dwarfs-studio`. Preview shows tool arguments with staging paths represented schematically.
+- Drop an image or source directory onto the window. To register the file type, install the packaged desktop file, icon and MIME XML under the corresponding XDG data directories and refresh the MIME and desktop databases. This does not change your chosen default application.
 - **Attributes** reads local extended attributes and lets you edit text values in the `user.*` namespace.
 
 ## Requirements
@@ -43,7 +48,7 @@ System tools are resolved in `/usr/bin`. The table lists system-build requiremen
 
 | Operation | Required components |
 | --- | --- |
-| Display the application | Wayland or X11, a wgpu-compatible graphics driver and Adwaita icons |
+| Display the application | Wayland or X11, a Vulkan driver, Fontconfig and system fonts |
 | Create images | `mkdwarfs` |
 | Inspect, verify and export | Statically linked `dwarfsck` and Bubblewrap |
 | Extract files | Statically linked `dwarfsextract` and Bubblewrap |
@@ -53,7 +58,7 @@ System tools are resolved in `/usr/bin`. The table lists system-build requiremen
 
 **Desktop integration.** No specific desktop environment is required. File dialogs use your session's XDG portal backend. You can also type paths directly into the form fields. Saving a full report requires the file chooser.
 
-**Sandboxing.** Inspection and extraction require unprivileged user namespaces. If Bubblewrap cannot start, the operation stops. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
+**Sandboxing.** Inspection, recompression and extraction require unprivileged user namespaces. If Bubblewrap cannot start, the operation stops. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
 
 ## Development
 
@@ -62,3 +67,5 @@ Run `mise run check` for secret scanning, linting, tests and dependency checks. 
 ## License
 
 Copyright 2026 Retengart. DwarFS Studio's own code is distributed under the [MIT license](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.
+
+The system edition uses DwarFS installed on your computer. The bundled edition also distributes DwarFS Universal with GPLv3 and MIT components. Its archive includes the applicable notices and a source download link in `share/doc/dwarfs-studio/SOURCE_CODE.txt`. Download both matching source archives from the same release for the Studio integration and DwarFS build materials.

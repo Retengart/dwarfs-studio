@@ -123,3 +123,177 @@ fn cancelled_export_does_not_wait_for_a_silent_process() {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     });
 }
+
+#[test]
+fn newly_materialized_tool_can_start_after_a_transient_writer_closes() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("helper");
+    fs::copy("/usr/bin/true", &executable)?;
+    let writer = fs::OpenOptions::new().write(true).open(&executable)?;
+    let mut cmd = tool(&executable);
+    assert_eq!(
+        cmd.spawn().unwrap_err().kind(),
+        std::io::ErrorKind::ExecutableFileBusy
+    );
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        drop(writer);
+    });
+    let result = checked(cmd, &AtomicBool::new(false), false, &mut |_| {});
+    release.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    Ok(())
+}
+
+#[test]
+fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
+    let capture = concat!(
+        "\r\x1b[A\x1b[2K\x1b[A\x1b[2K--------\nwriting: name with 99%\x1b[K\n",
+        "2 dirs, 0/0 soft/hard links, 3/5 files, 0 other\x1b[K\n",
+        "original size: 12 MiB, hashed: 0 B (0 files, 0 B/s)\x1b[K\n",
+        "scanned: 8 MiB (2 files, 201 MiB/s)\x1b[K\n",
+        "saved by deduplication: 4 MiB (1 files), saved by segmenting: 2.5 MiB\x1b[K\n",
+        "filesystem: 10 MiB in 8 blocks (8 chunks, 2 inodes)\x1b[K\n",
+        "compressed filesystem: 4 blocks/3 MiB written, using 50 MiB of RAM\x1b[K\n",
+        "====  = 64% -\n[compressing] compressed 850 B to 355 B (ratio 41.76%)   17 MiB/s\x1b[K\n",
+        "\r\x1b[A\x1b[AI diagnostic\x1b[K\n",
+    );
+    let mut progress = pack_progress::PackProgress::default();
+    let mut log = Vec::new();
+    for piece in capture.as_bytes().chunks(3) {
+        progress.consume(piece, &mut log);
+    }
+    assert_eq!(log, b"I diagnostic\n");
+    assert_eq!(progress.percent, Some(64));
+    let m = progress.metrics;
+    assert_eq!(
+        (m.files, m.blocks, m.total_blocks),
+        (Some(3), Some(4), Some(8))
+    );
+    assert_eq!(m.written, "3 MiB");
+    assert_eq!(m.original, "12 MiB");
+    assert_eq!(m.scanned, "8 MiB");
+    assert_eq!(m.duplicate_files, Some(1));
+    assert_eq!(m.dedup_saved, "4 MiB");
+    assert_eq!(m.segment_saved, "2.5 MiB");
+    assert_eq!(m.ram, "50 MiB");
+    assert_eq!(m.speed, "17 MiB/s");
+}
+
+#[test]
+fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let sample = dir.path().join("stage");
+    let dest = dir.path().join("published");
+    fs::write(&sample, b"123").map_err(|e| e.to_string())?;
+    let mut cmd = tool("/usr/bin/printf");
+    cmd.args([
+        "%s",
+        concat!(
+            "\r--------\nfilesystem: 16 MiB in 4 blocks (0 chunks, 0 inodes)\n",
+            "compressed filesystem: 4/4 blocks/3 MiB written, using 48 MiB of RAM\n",
+            "=========100% |\n"
+        ),
+    ]);
+    let mut last = None;
+    let log = process::checked_pack(cmd, &AtomicBool::new(false), &sample, &dest, &mut |u| {
+        if u.pack.as_ref().and_then(|m| m.image_bytes).is_some() {
+            assert!(dest.is_file());
+        }
+        last = Some(u)
+    })?;
+    assert!(log.is_empty());
+    let last = last.unwrap();
+    assert_eq!(last.percent, Some(100));
+    let metrics = last.pack.unwrap();
+    assert_eq!((metrics.blocks, metrics.total_blocks), (Some(4), Some(4)));
+    assert_eq!(metrics.original, "16 MiB");
+    assert_eq!(metrics.duplicate_files, None);
+    assert!(metrics.segment_saved.is_empty());
+    assert_eq!(metrics.image_bytes, Some(3));
+    Ok(())
+}
+
+#[test]
+fn failed_publication_does_not_report_published_size() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = dir.path().join("staged");
+    let dest = dir.path().join("existing");
+    fs::write(&image, b"new")?;
+    fs::write(&dest, b"old")?;
+    let result = process::checked_pack(
+        tool("/usr/bin/true"),
+        &AtomicBool::new(false),
+        &image,
+        &dest,
+        &mut |update| {
+            assert!(update.pack.unwrap().image_bytes.is_none());
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(dest)?, b"old");
+    Ok(())
+}
+
+#[test]
+fn unknown_block_counts_are_distinct_from_zero() {
+    let mut progress = pack_progress::PackProgress::default();
+    assert_eq!(
+        (progress.metrics.blocks, progress.metrics.total_blocks),
+        (None, None)
+    );
+    progress.consume(b"--------\nfilesystem: 0 B in 0 blocks (0 chunks)\ncompressed filesystem: 0 blocks/0 B written, using 1 MiB of RAM\n",&mut Vec::new());
+    assert_eq!(
+        (progress.metrics.blocks, progress.metrics.total_blocks),
+        (Some(0), Some(0))
+    );
+}
+
+#[test]
+fn preview_shows_user_paths_not_private_sandbox_paths() -> Result<()> {
+    let mut tools = Tools::default();
+    let image = PathBuf::from("chosen image.dwarfs");
+    let inspect = Operation::Inspect {
+        image: image.clone(),
+        mode: Inspect::Verify,
+    }
+    .preview(&tools)?;
+    assert!(inspect.contains("chosen image.dwarfs"));
+    for format in ["", "pax"] {
+        tools.options.archive = format.into();
+        let extract = Operation::Extract {
+            image: image.clone(),
+            output: "chosen output".into(),
+            pattern: String::new(),
+        }
+        .preview(&tools)?;
+        assert!(extract.contains("chosen image.dwarfs") && extract.contains("chosen output"));
+        assert!(!extract.contains("/input.dwarfs") && !extract.contains("/output"));
+    }
+    Ok(())
+}
+
+#[test]
+fn list_validation_cancels_before_resolving_entries_and_rejects_filters() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let list = dir.path().join("input-list");
+    fs::write(&list, b"../invalid\n")?;
+    let mut tools = Tools::default();
+    tools.options.input_list = list.display().to_string();
+    let mut cmd = Command::new("mkdwarfs");
+    assert_eq!(
+        tools
+            .options
+            .input_files(&mut cmd, Some((dir.path(), &AtomicBool::new(true))))
+            .unwrap_err(),
+        message(Key::Cancelled)
+    );
+    tools.options.filters = "- skip".into();
+    assert_eq!(
+        tools.options.pack(&mut cmd).unwrap_err(),
+        message(Key::AdvListFilter)
+    );
+    tools.options.recompress = true;
+    assert!(tools.options.pack(&mut cmd).is_ok());
+    Ok(())
+}

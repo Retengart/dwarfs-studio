@@ -3,9 +3,6 @@ use crate::locale::Language;
 use crate::operations::Inspect;
 use crate::state::{Action, Field, Page, Status};
 
-pub static NAMES: std::sync::LazyLock<[&str; 3]> =
-    std::sync::LazyLock::new(|| Language::ALL.map(|l| l.text(Key::LanguageName)));
-
 pub fn system_language() -> Language {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
@@ -16,16 +13,20 @@ pub fn system_language() -> Language {
 }
 
 fn language_for_locale(locale: &str) -> Language {
-    match locale
-        .split(['_', '-', '.', '@'])
+    let mut tag = locale
+        .split(['.', '@'])
         .next()
         .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "de" => Language::German,
-        "ru" => Language::Russian,
-        _ => Language::English,
+        .replace('_', "-")
+        .to_ascii_lowercase();
+    loop {
+        if let Some(lang) = Language::ALL.into_iter().find(|lang| lang.code() == tag) {
+            return lang;
+        }
+        let Some(end) = tag.rfind('-') else {
+            return Language::English;
+        };
+        tag.truncate(end);
     }
 }
 
@@ -83,7 +84,8 @@ impl Label for Action {
             Self::Inspect(Inspect::Summary) => Key::ActionInfo,
             Self::Inspect(Inspect::List) => Key::ActionList,
             Self::Inspect(Inspect::Json) => return "JSON",
-            Self::Inspect(Inspect::Sha256) => return "SHA-256",
+            Self::Inspect(Inspect::Sha256) => Key::Checksums,
+            Self::Inspect(Inspect::Raw) => Key::RawMetadata,
             Self::Inspect(Inspect::Verify) => Key::ActionVerify,
             Self::Extract => Key::ActionExtract,
             Self::Mount => Key::ActionMount,
@@ -114,8 +116,17 @@ fn regional_locales_and_posix_fallback() {
         ("RU-ru", Language::Russian),
         ("ru@cyrillic", Language::Russian),
         ("C", Language::English),
-        ("fr_FR", Language::English),
+        ("unknown_ZZ", Language::English),
     ] {
         assert_eq!(language_for_locale(locale), expected);
+    }
+}
+
+#[test]
+fn every_embedded_language_can_be_selected_by_its_system_locale() {
+    for lang in Language::ALL {
+        let locale = format!("{}.UTF-8", lang.code().replace('-', "_"));
+        assert_eq!(language_for_locale(&locale), lang);
+        assert!(!lang.text(Key::LanguageName).trim().is_empty());
     }
 }
