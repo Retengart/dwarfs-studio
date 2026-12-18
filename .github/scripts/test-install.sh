@@ -38,6 +38,9 @@ for edition in system bundled; do
     package=(/release/"$name"-*-linux-x86_64."$ext")
     rival=(/release/dwarfs-studio-"$other"-*-linux-x86_64."$ext")
     [[ ${#package[@]} == 1 && -s ${package[0]} && ${#rival[@]} == 1 && -s ${rival[0]} ]]
+    # Cache triggers can compare mtimes at whole-second resolution. Keep each
+    # transaction in a later second without refreshing the caches ourselves.
+    sleep 1
     echo "Installing $name and testing conflict with $other"
     case "$format" in
         deb)
@@ -75,6 +78,7 @@ for edition in system bundled; do
     done
     grep -aFq "$app" "$theme/icon-theme.cache"
 
+    sleep 1
     echo "Removing $name"
     case "$format" in
         deb) apt-get purge -y "$name" ;;
