@@ -25,7 +25,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
         });
         gate.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(stop.load(Ordering::Relaxed));
-        Err("cancelled".into())
+        Err(locale::message(Key::Cancelled).into())
     });
     state.check_space();
     state.run(Action::Unmount);
@@ -36,7 +36,7 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
     wait(&mut state);
     assert_eq!(state.status, Status::Cancelled);
     assert_eq!(state.percent, None);
-    assert_eq!(state.output, "cancelled");
+    assert_eq!(state.output, state.language.text(Key::Cancelled));
 }
 
 #[test]
@@ -152,8 +152,8 @@ fn invalid_queue_cannot_schedule_privileged_actions_or_supply_display_text() {
     state.load_queue(path.clone()).unwrap();
     state.enqueue(Action::Inspect(Inspect::Summary)).unwrap();
     let mut data: serde_json::Value = crate::library::read(&path).unwrap();
-    data[0]["operation"] = serde_json::json!({"Unmount":{"mountpoint":"/tmp"}});
-    data[0]["title"] = "Inspect".into();
+    data["jobs"][0]["operation"] = serde_json::json!({"Unmount":{"mountpoint":"/tmp"}});
+    data["jobs"][0]["title"] = "Inspect".into();
     crate::library::write(&path, &data).unwrap();
     let mut again = State::new(None);
     assert!(again.load_queue(path).is_err());
@@ -313,12 +313,12 @@ fn inspection_migrates_unrelated_paths_out_of_legacy_queues() {
     assert_eq!(state.status, Status::Done, "{}", state.output);
     let mut json: serde_json::Value = crate::library::read(&path).unwrap();
     assert_eq!(
-        json[0]["tools"]["options"],
+        json["jobs"][0]["tools"]["options"],
         serde_json::json!({"workers":"3","offset":"240"})
     );
-    json[0]["tools"]["options"] = serde_json::to_value(state.options()).unwrap();
-    json[0]["tools"]["patterns"] = serde_json::json!(["/unrelated/pattern"]);
-    crate::library::write(&path, &json).unwrap();
+    json["jobs"][0]["tools"]["options"] = serde_json::to_value(state.options()).unwrap();
+    json["jobs"][0]["tools"]["patterns"] = serde_json::json!(["/unrelated/pattern"]);
+    crate::library::write(&path, &json["jobs"]).unwrap();
     let mut restored = State::new(None);
     restored.load_queue(path.clone()).unwrap();
     assert!(restored.queued().eq(state.queued()));
@@ -330,7 +330,10 @@ fn inspection_migrates_unrelated_paths_out_of_legacy_queues() {
     restored.dequeue_async(0);
     wait(&mut restored);
     assert_eq!(restored.status, Status::Done);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "[]");
+    assert_eq!(
+        crate::library::read::<serde_json::Value>(&path).unwrap()["jobs"],
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -360,15 +363,15 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
     assert!(state.queued().next().unwrap().contains("--check-integrity"));
     let data: serde_json::Value = crate::library::read(&path).unwrap();
     assert_eq!(
-        data[0]["tools"]["options"],
+        data["jobs"][0]["tools"]["options"],
         serde_json::json!({"input_list":"/list","header":"/header","keep_times":true,"verify_pack":true})
     );
     assert_eq!(
-        data[1]["tools"]["options"],
+        data["jobs"][1]["tools"]["options"],
         serde_json::json!({"disk_writers":"4"})
     );
     assert_eq!(
-        data[2]["tools"]["options"],
+        data["jobs"][2]["tools"]["options"],
         serde_json::json!({"checksum":"sha512"})
     );
     let mut restored = State::new(None);
@@ -590,7 +593,7 @@ fn restored_rewrite_preserves_only_the_active_metadata_controls() {
     let mut restored = State::new(None);
     restored.load_queue(path.clone()).unwrap();
     let data: serde_json::Value = crate::library::read(&path).unwrap();
-    let first = &data[0]["tools"]["options"];
+    let first = &data["jobs"][0]["tools"]["options"];
     assert_eq!(first["recompress_mode"], "metadata");
     assert_eq!(first["metadata_codec"], "lz4");
     assert_eq!(first["verify_pack"], true);
@@ -602,7 +605,7 @@ fn restored_rewrite_preserves_only_the_active_metadata_controls() {
     ] {
         assert!(first.get(key).is_none());
     }
-    let second = &data[1]["tools"]["options"];
+    let second = &data["jobs"][1]["tools"]["options"];
     assert_eq!(second["owner"], "123");
     assert_eq!(second["normalize_permissions"], true);
     assert!(restored.queued().eq(state.queued()));
@@ -642,4 +645,38 @@ fn successful_folder_batch_then_verification_have_separate_totals_and_preserve_s
     assert_eq!(state.status, Status::Done, "{}", state.output);
     assert!(state.output.contains("Completed\t2"));
     assert_eq!(state.queued().len(), 0);
+}
+
+#[test]
+fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
+    for details in [
+        None,
+        Some(operations::ReportView::Diagnostics),
+        Some(operations::ReportView::Space),
+        Some(operations::ReportView::Duplicates),
+    ] {
+        let mut state = State::new(None);
+        if details.is_none() {
+            let (tx, rx) = mpsc::sync_channel(1);
+            tx.send(crate::browser::Browser::limited()).unwrap();
+            state.tree = Some(rx);
+        }
+        let (ready, wait_ready) = mpsc::sync_channel(0);
+        state.start(Key::RunningInspect, true, move |_, _| {
+            ready.send(()).unwrap();
+            Ok(Report {
+                image: None,
+                details,
+                output: "stale".into(),
+                partial: false,
+            })
+        });
+        wait_ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        state.cancel();
+        wait(&mut state);
+        assert_eq!(state.status, Status::Cancelled);
+        assert!(!state.browser.is_loaded());
+        assert!(state.details.is_none());
+        assert!(!state.output.contains("stale"));
+    }
 }

@@ -64,8 +64,17 @@ pub(super) fn checked_pack(
     let started = Instant::now();
     let mut log = run_checked(cmd, stop, true, Some(&mut pack), on_update)?;
     pack.metrics.pack_time = started.elapsed();
-    let metadata = image.metadata().map_err(|e| e.to_string())?;
-    let size = metadata.len();
+    // Keep the staging inode pinned across publication. chmod and rename both
+    // change ctime, so the digest report needs a stamp taken after publication.
+    let pinned = std::fs::File::from(
+        rustix::fs::open(
+            image,
+            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let size = pinned.metadata().map_err(|e| e.to_string())?.len();
     if size == 0 {
         return Err(message(Key::InvalidOutput).into());
     }
@@ -84,7 +93,7 @@ pub(super) fn checked_pack(
             &mut |_| {},
         )
         .map_err(|error| {
-            if stop.load(Ordering::Relaxed) {
+            if error == message(Key::Cancelled) {
                 message(Key::Cancelled).to_owned()
             } else {
                 format!("{}\n{error}", message(Key::PackCheckFailed))
@@ -96,7 +105,11 @@ pub(super) fn checked_pack(
         super::audit::verify_cleanup(&tools.pack_checker(), image, stop)?;
     }
     super::publish(image, output, stop)?;
-    pack.metrics.published = Some(std::sync::Arc::new((output.to_owned(), metadata)));
+    // Failure to obtain a stamp disables export without masking a successful publish.
+    pack.metrics.published = pinned
+        .metadata()
+        .ok()
+        .map(|m| std::sync::Arc::new((output.to_owned(), super::ImageStamp::from_metadata(&m))));
     pack.metrics.image_bytes = Some(size);
     on_update(Update {
         output: log.clone(),

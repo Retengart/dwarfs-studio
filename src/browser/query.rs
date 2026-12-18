@@ -25,12 +25,41 @@ fn bytes(text: &str) -> Option<u64> {
     n.parse::<u64>().ok()?.checked_mul(scale)
 }
 
+// Remove only a directive and one separator. Every other byte is literal path text.
+fn without_directives(input: &str, mut remove: impl FnMut(&str) -> bool) -> String {
+    let mut text = String::new();
+    for token in input.split_inclusive(char::is_whitespace) {
+        let word = token.trim_end();
+        if !word.is_empty() && remove(word) {
+            if word.len() == token.len() && text.ends_with(char::is_whitespace) {
+                text.pop();
+            }
+        } else {
+            text.push_str(token);
+        }
+    }
+    text
+}
+
+pub fn toolbar_query(input: &str, instruction: &str) -> String {
+    let replace_kind = instruction.starts_with("type:");
+    let mut query = without_directives(input, |word| {
+        let lower = word.to_ascii_lowercase();
+        matches!(lower.as_str(), "sort:name" | "sort:size")
+            || (replace_kind && matches!(lower.as_str(), "type:file" | "type:dir"))
+    });
+    if !query.is_empty() {
+        query.push(' ');
+    }
+    query.push_str(instruction);
+    query
+}
+
 impl Query {
     fn parse(query: &str) -> Self {
         let folded = unicase::UniCase::new(query).to_folded_case();
         let mut q = Self::default();
-        let mut words = Vec::new();
-        for word in folded.split_whitespace() {
+        q.text = without_directives(&folded, |word| {
             match word {
                 "type:file" => q.kind = Some(false),
                 "type:dir" => q.kind = Some(true),
@@ -41,23 +70,13 @@ impl Query {
                 }
                 w if w.starts_with("min:") && bytes(&w[4..]).is_some() => q.min = bytes(&w[4..]),
                 w if w.starts_with("max:") && bytes(&w[4..]).is_some() => q.max = bytes(&w[4..]),
-                _ => words.push(word),
+                _ => return false,
             }
-        }
-        q.text = if q.kind.is_none()
-            && q.extension.is_none()
-            && q.sort.is_none()
-            && q.min.is_none()
-            && q.max.is_none()
-        {
-            folded
-        } else {
-            words.join(" ")
-        };
+            true
+        });
         q
     }
 }
-
 impl Rows {
     pub(super) fn search(&self, query: &str) -> Result<Vec<usize>, String> {
         let q = Query::parse(query);
@@ -189,4 +208,96 @@ fn rejected_bulk_selection_cannot_turn_into_whole_image_extraction() {
     tree.update(Action::All);
     assert!(!tree.selection_limit);
     assert_eq!(tree.patterns().unwrap().len(), 2);
+}
+
+#[test]
+fn directives_and_toolbar_preserve_literal_whitespace_and_unrecognized_prefixes() {
+    use crate::browser::{Action, Browser};
+    let text = "  a  b\tc sort:later type:photo  ";
+    assert_eq!(
+        Query::parse(&format!("type:file {text} sort:name")).text,
+        text
+    );
+    let edited = toolbar_query(&format!("TYPE:DIR {text} SORT:NAME"), "type:file sort:size");
+    assert_eq!(edited, format!("{text} type:file sort:size"));
+    let q = Query::parse(&edited);
+    assert_eq!(q.text, text);
+    assert_eq!(q.kind, Some(false));
+    assert_eq!(q.sort, Some("size"));
+    assert_eq!(
+        toolbar_query("TYPE:FILE sort:name", "sort:size"),
+        "TYPE:FILE sort:size"
+    );
+    for budget in [0, usize::MAX] {
+        let data = br#"{"root":{"type":"directory","inodes":[
+          {"name":"one  two.txt","type":"file","size":1},
+          {"name":"one two.txt","type":"file","size":2}
+        ]}}"#;
+        let mut tree = Browser::parse_with_budget(data.as_slice(), budget).unwrap();
+        tree.update(Action::Search(toolbar_query(
+            "one  two ext:txt",
+            "sort:size",
+        )));
+        assert_eq!(tree.visible_count(), 1);
+        assert_eq!(tree.row(0).unwrap().name, "one  two.txt");
+    }
+}
+
+#[test]
+fn failed_sort_keeps_the_last_successful_view_and_selection_usable() {
+    use crate::browser::{Action, Browser, SearchResult};
+    let data = br#"{"root":{"type":"directory","inodes":[
+        {"name":"b","type":"file","size":1},{"name":"a","type":"file","size":2}
+    ]}}"#;
+    let mut tree = Browser::parse_with_budget(data.as_slice(), 0).unwrap();
+    tree.update(Action::Search("a".into()));
+    tree.update(Action::All);
+    tree.update(Action::IndexError(SearchResult {
+        entries: tree.entries.clone(),
+        query: "sort:name".into(),
+        matches: Vec::new(),
+    }));
+    assert!(tree.search_failed && !tree.over_limit);
+    assert_eq!(tree.query(), "a");
+    assert_eq!(tree.visible_count(), 1);
+    assert_eq!(tree.row(0).unwrap().name, "a");
+    assert_eq!(tree.patterns().unwrap(), [":a"]);
+    tree.update(Action::Search(String::new()));
+    assert!(!tree.search_failed);
+    assert_eq!(tree.visible_count(), 2);
+}
+
+#[test]
+fn inversion_budget_applies_to_the_final_selection_even_when_old_hits_sort_last() {
+    use crate::browser::{Action, Browser};
+    let mut json = String::from(r#"{"root":{"type":"directory","inodes":["#);
+    for i in 0..40000 {
+        if i != 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(r#"{{"name":"{i}","type":"file","size":1}}"#));
+    }
+    json.push_str("]}}");
+    let mut tree = Browser::parse(json.as_bytes()).unwrap();
+    tree.selected.extend(20000..40000);
+    tree.recount();
+    assert!(tree.fits(&tree.selected));
+    tree.update(Action::Invert);
+    assert!(!tree.selection_limit);
+    assert!(tree.selected.iter().copied().eq(0..20000));
+    assert_eq!(tree.selection_totals().bytes, Some(20000));
+    tree.update(Action::All);
+    assert!(tree.selection_limit);
+    assert!(tree.selected.iter().copied().eq(0..20000));
+}
+
+#[test]
+fn cancelled_space_check_on_empty_selection_must_not_return_success() {
+    use crate::browser::Browser;
+    use std::sync::atomic::AtomicBool;
+    let job = Browser::default().unique_size_job();
+    assert_eq!(
+        job(&AtomicBool::new(true)).unwrap_err(),
+        message(Key::Cancelled)
+    );
 }

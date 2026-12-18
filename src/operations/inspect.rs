@@ -156,9 +156,13 @@ pub(crate) fn browse(
     image: &Path,
     stop: &AtomicBool,
 ) -> Result<crate::browser::Browser> {
-    let mut cmd = inspect_command(tools, image, Inspect::Json)?;
+    let (mut cmd, stamp) = super::sandbox_with_identity(tools, DWARFSCK, image, None, false)?;
+    inspect_args(&mut cmd, tools, Inspect::Json, Path::new("/input.dwarfs"))?;
     cmd.arg("--detail=4");
-    stream_tree(cmd, stop)
+    let mut tree = stream_tree(cmd, stop)?;
+    stamp.verify(image)?;
+    tree.image_stamp = Some(stamp);
+    Ok(tree)
 }
 
 fn stream_tree(cmd: Command, stop: &AtomicBool) -> Result<crate::browser::Browser> {
@@ -188,6 +192,9 @@ fn stream_tree(cmd: Command, stop: &AtomicBool) -> Result<crate::browser::Browse
         let tree = parser
             .join()
             .map_err(|_| message(Key::BrowserInvalid).to_owned())?;
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(message(Key::Cancelled).into());
+        }
         if guard.exceeded {
             return Ok(crate::browser::Browser::limited());
         }

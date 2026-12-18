@@ -251,7 +251,8 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
             selectable,
             regular: kind == "file",
             inode,
-            size,
+            // A directory's displayed size is derived from its children in Rows::finish.
+            size: if directory { None } else { size },
             modestring: modestring.map(String::into_boxed_str),
         };
         if !directory {

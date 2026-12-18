@@ -518,7 +518,6 @@ impl Render for OutputPanel {
                                 .disabled(gui.locked())
                                 .on_click(window.listener_for(&owner, move |g, _, w, cx| {
                                     g.start(w, cx, |s| s.select_changes(right));
-                                    g.sync_image(w, cx);
                                 })),
                         );
                     }

@@ -1,6 +1,9 @@
 //! Hash regular file paths without extracting files to disk. Keep the two
 //! digests per path in one private index, independent of the visible trees.
-use super::{DWARFSEXTRACT, Key, Report, Result, Tools, local_compare, message, process, sandbox};
+use super::{
+    DWARFSEXTRACT, ImageStamp, Key, Report, Result, Tools, local_compare, message, process,
+    sandbox_with_identity,
+};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
@@ -46,6 +49,7 @@ fn format_size(n: Option<u64>) -> String {
     n.map_or_else(|| "—".into(), |n| format!("{n} B"))
 }
 pub(crate) struct Files {
+    pub(crate) stamps: [Option<ImageStamp>; 2],
     pub(super) db: rusqlite::Connection,
     pub(crate) right: bool,
 }
@@ -64,6 +68,10 @@ fn selectable(key: &[u8], content: bool) -> bool {
     content || matches!(key, [_, 1, _, ..] | [_, _, 1, ..])
 }
 
+fn browser_path(path: &[u8]) -> bool {
+    std::str::from_utf8(path).is_ok_and(|s| !s.contains('\u{fffd}'))
+}
+
 fn invalid() -> String {
     message(Key::ContentInvalid).to_owned()
 }
@@ -75,7 +83,11 @@ impl Files {
             "BEGIN; CREATE TABLE files(path BLOB PRIMARY KEY, a BLOB, b BLOB, sa INTEGER, sb INTEGER, hard INTEGER DEFAULT 0) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
-        Ok(Self { db, right: false })
+        Ok(Self {
+            db,
+            right: false,
+            stamps: [None, None],
+        })
     }
 
     pub(crate) fn insert_sized(
@@ -170,27 +182,30 @@ impl Files {
         ];
         let mut counts = [0u64; 4];
         let mut sides = [false; 2];
+        let mut unsupported = [false; 2];
         let mut lines = String::new();
         let mut partial = false;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             check(stop)?;
             let status = usize::from(row.get::<_, u8>(1).map_err(|e| e.to_string())?);
             counts[status] += 1;
+            let bytes = row
+                .get_ref(0)
+                .map_err(|e| e.to_string())?
+                .as_blob()
+                .map_err(|_| invalid())?;
             if status != 3 {
+                let supported = browser_path(bytes);
                 for (i, found) in sides.iter_mut().enumerate() {
-                    if !*found
-                        && let Ok(key) = row.get_ref(4 + i).map_err(|e| e.to_string())?.as_blob()
+                    if let Ok(key) = row.get_ref(4 + i).map_err(|e| e.to_string())?.as_blob()
+                        && selectable(key, scope == Key::ContentScope)
                     {
-                        *found = selectable(key, scope == Key::ContentScope);
+                        unsupported[i] |= !supported;
+                        *found = !unsupported[i];
                     }
                 }
             }
             if filter.map_or(status < 3, |n| usize::from(n) == status) && !partial {
-                let bytes = row
-                    .get_ref(0)
-                    .map_err(|e| e.to_string())?
-                    .as_blob()
-                    .map_err(|_| invalid())?;
                 let path = std::ffi::OsStr::from_bytes(bytes);
                 let sizes = sizes(row)?;
                 let line = format!(
@@ -223,6 +238,9 @@ impl Files {
         add(Key::DiffSecond, &report_path(to.as_os_str()));
         for index in [3, 2, 1, 0] {
             add(labels[index], &counts[index].to_string());
+        }
+        if unsupported.contains(&true) {
+            add(Key::ScanCaution, message(Key::UnsupportedSelection));
         }
         if partial {
             add(Key::ScanCaution, message(Key::DiffTruncated));
@@ -338,6 +356,9 @@ impl Files {
                 continue;
             }
             let path = row.get::<_, Vec<u8>>(0).map_err(|e| e.to_string())?;
+            if !browser_path(&path) {
+                return Err(message(Key::UnsupportedSelection).into());
+            }
             budget = budget
                 .checked_sub(path.len() * 2 + 32)
                 .ok_or_else(|| message(Key::SelectionLimit).to_owned())?;
@@ -398,8 +419,13 @@ impl Files {
         }
     }
 
-    pub(super) fn image(&self, tools: &Tools, image: &Path, stop: &AtomicBool) -> Result<()> {
-        let mut cmd = sandbox(tools, DWARFSEXTRACT, image, None)?;
+    pub(super) fn image(
+        &self,
+        tools: &Tools,
+        image: &Path,
+        stop: &AtomicBool,
+    ) -> Result<ImageStamp> {
+        let (mut cmd, stamp) = sandbox_with_identity(tools, DWARFSEXTRACT, image, None, false)?;
         cmd.args([
             "--input",
             "/input.dwarfs",
@@ -425,7 +451,8 @@ impl Files {
             if ended_early {
                 return Err(invalid());
             }
-            Ok(())
+            stamp.verify(image)?;
+            Ok(stamp)
         })
     }
 }
@@ -438,26 +465,31 @@ pub(crate) fn compare_content(
     stop: &AtomicBool,
 ) -> Result<(Report, Files)> {
     check(stop)?;
-    let stamp = |path: &Path| {
-        use std::os::unix::fs::MetadataExt;
-        path.metadata()
-            .map(|m| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
-            .map_err(|e| e.to_string())
-    };
-    let source = stamp(from)?;
-    let target = other_offset.as_ref().map(|_| stamp(to)).transpose()?;
+    let target = other_offset
+        .as_ref()
+        .map(|_| {
+            to.metadata()
+                .map(|m| ImageStamp::from_metadata(&m))
+                .map_err(|e| e.to_string())
+        })
+        .transpose()?;
     let mut files = Files::new()?;
-    files.image(&tools, from, stop)?;
+    files.stamps[0] = Some(files.image(&tools, from, stop)?);
     files.right = true;
     if let Some(offset) = other_offset {
         tools.options.offset = offset;
-        files.image(&tools, to, stop)?;
+        files.stamps[1] = Some(files.image(&tools, to, stop)?);
     } else {
         local_compare::scan(to, stop, &files)?;
     }
     let report = files.filtered(from, to, stop, Key::ContentScope, None)?;
-    if stamp(from)? != source || (target.is_some() && Some(stamp(to)?) != target) {
+    if files.stamps[1] != target {
         return Err(message(Key::ComparisonChanged).into());
+    }
+    for (stamp, path) in files.stamps.iter().zip([from, to]) {
+        if let Some(stamp) = stamp {
+            stamp.verify(path)?;
+        }
     }
     Ok((report, files))
 }
@@ -688,4 +720,38 @@ mod tests {
         assert!(!output.join("a").exists());
         Ok(())
     }
+}
+
+#[test]
+fn non_utf8_changes_export_losslessly_and_never_partially_select_a_side() {
+    let mut files = Files::new().unwrap();
+    let invalid = Path::new(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    files.insert_sized(invalid, [1; 32], Some(42)).unwrap();
+    files
+        .insert_sized(Path::new("other"), [1; 32], Some(4))
+        .unwrap();
+    files.right = true;
+    files
+        .insert_sized(Path::new("valid"), [2; 32], Some(5))
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    let report = files
+        .report(Path::new("a"), Path::new("b"), &stop, Key::ContentScope)
+        .unwrap();
+    assert!(matches!(
+        report.details,
+        Some(super::ReportView::Comparison {
+            selectable: [false, true],
+            ..
+        })
+    ));
+    assert!(files.changed(false, true, &stop).is_err());
+    assert_eq!(files.changed(true, true, &stop).unwrap().len(), 1);
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("diff.json");
+    files.export(&out, true, &stop).unwrap();
+    let data: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+    assert!(data[0]["path"].is_null());
+    assert_eq!(data[0]["path_hex"], "626164ff");
 }

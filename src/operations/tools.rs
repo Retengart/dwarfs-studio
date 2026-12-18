@@ -6,6 +6,8 @@ use std::{path::PathBuf, process::Command};
 pub(crate) struct Tools {
     pub(crate) options: crate::advanced::Options,
     pub(crate) patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_image: Option<super::ImageStamp>,
     #[cfg(feature = "bundled")]
     #[serde(skip)]
     directory: std::sync::Arc<std::sync::OnceLock<Result<tempfile::TempDir>>>,

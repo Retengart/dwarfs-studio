@@ -68,7 +68,7 @@ impl Gui {
     pub(super) fn search_tree(&mut self, query: String, cx: &mut Context<Self>) {
         // Dropping the previous GPUI task cancels its debounce and delivery.
         self.tree_search = None;
-        if query == self.state.browser().query() {
+        if query == self.state.browser().query() && !self.state.browser().search_failed {
             return;
         }
         if query.is_empty() {

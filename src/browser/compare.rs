@@ -13,6 +13,7 @@ impl Browser {
     ) -> impl FnOnce(&AtomicBool) -> Result<(Report, crate::operations::compare::Files), String>
     + Send
     + use<> {
+        let stamps = [self.image_stamp, other.image_stamp];
         let left = self.entries.clone();
         let right = other.entries.clone();
         move |stop| {
@@ -25,6 +26,7 @@ impl Browser {
             };
             cancelled()?;
             let mut files = crate::operations::compare::Files::new()?;
+            files.stamps = stamps;
             for rows in [left, right] {
                 rows.visit(|_, entry| {
                     cancelled()?;
@@ -104,4 +106,22 @@ fn diff_uses_paths_not_inode_numbers_or_view_filters() {
             .ends_with("Changed\tb  [1 B → 2 B]\nOnly in first\t\"gone\\nfile\"  [— → —]\nOnly in second\tnew  [— → —]")
     );
     assert!(a.comparison(&b, String::new(), String::new(), false)(&AtomicBool::new(true)).is_err());
+}
+
+#[test]
+fn folder_sizes_in_source_json_do_not_change_comparisons_after_spilling() {
+    let json = br#"{"root":{"type":"directory","inodes":[
+      {"type":"directory","name":"dir","size":4096,"inodes":[
+        {"type":"file","name":"nested","size":5}
+      ]}
+    ]}}"#;
+    let ram = Browser::parse_with_budget(json.as_slice(), usize::MAX).unwrap();
+    let disk = Browser::parse_with_budget(json.as_slice(), 0).unwrap();
+    assert!(!ram.disk_backed() && disk.disk_backed());
+    assert_eq!(ram.row(0).unwrap().size, Some(5));
+    assert_eq!(disk.row(0).unwrap().size, Some(5));
+    let (report, _) =
+        ram.comparison(&disk, "left".into(), "right".into(), false)(&AtomicBool::new(false))
+            .unwrap();
+    assert!(report.output.contains("Matching\t2\nChanged\t0"));
 }

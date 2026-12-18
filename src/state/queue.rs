@@ -69,6 +69,9 @@ impl Pending {
         if !matches!(self.operation, Operation::Extract { .. }) {
             self.tools.patterns.clear();
         }
+        if self.tools.patterns.is_empty() {
+            self.tools.selected_image = None;
+        }
         match &mut self.operation {
             Operation::Pack { .. } => {
                 keep.recompress = o.recompress;
@@ -145,7 +148,7 @@ impl Pending {
     }
 }
 
-// Preserve the existing queue schema. The deserializer supplies omitted defaults.
+// Store only operation-specific options. The deserializer supplies omitted defaults.
 fn serialize_options<S: serde::Serializer>(
     tools: &operations::Tools,
     serializer: S,
@@ -160,20 +163,58 @@ fn serialize_options<S: serde::Serializer>(
     struct Snapshot<'a> {
         options: serde_json::Value,
         patterns: &'a [String],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        selected_image: Option<operations::ImageStamp>,
     }
     Snapshot {
         options,
         patterns: &tools.patterns,
+        selected_image: tools.selected_image,
     }
     .serialize(serializer)
 }
 
-// A legacy reader must reject an active claim instead of replaying it.
+// Old array-only readers silently ignore options they don't recognize. Use an
+// envelope for *every* queue so they cannot run a pack without verification.
+const VERSION: u8 = 1;
+
 #[derive(serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-enum Stored<J, P> {
-    Idle(J),
-    Active { running: P, jobs: J },
+#[serde(deny_unknown_fields)]
+struct Stored<J, C> {
+    version: u8,
+    jobs: J,
+    active: C,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    id: String,
+    job: Pending,
+}
+impl Claim {
+    fn new(job: Pending) -> Result<Box<Self>, String> {
+        use std::io::Read;
+        let mut bytes = [0; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(Self {
+            id: format!("{:032x}", u128::from_le_bytes(bytes)),
+            job,
+        }))
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum OnDisk {
+    Versioned(Stored<VecDeque<Pending>, Option<Box<Claim>>>),
+    Legacy(VecDeque<Pending>),
+    Interrupted {
+        running: Box<Pending>,
+        jobs: VecDeque<Pending>,
+    },
 }
 struct Reservation(std::fs::File);
 impl Drop for Reservation {
@@ -201,7 +242,7 @@ struct QueueFile {
 
 #[derive(Clone)]
 pub(super) struct Queue {
-    running: Option<Box<Pending>>,
+    running: Option<Box<Claim>>,
     jobs: VecDeque<Pending>,
     file: Result<Option<QueueFile>, String>,
 }
@@ -217,13 +258,71 @@ impl Default for Queue {
 }
 
 impl Queue {
-    fn stored(&self) -> Stored<&VecDeque<Pending>, &Pending> {
-        match self.running.as_deref() {
-            None => Stored::Idle(&self.jobs),
-            Some(running) => Stored::Active {
-                running,
-                jobs: &self.jobs,
-            },
+    fn stored(&self) -> Stored<&VecDeque<Pending>, Option<&Claim>> {
+        Stored {
+            version: VERSION,
+            jobs: &self.jobs,
+            active: self.running.as_deref(),
+        }
+    }
+    // A claim adds a fixed-width identifier. Check the largest active snapshot
+    // for both individual and batch edits, before replacing the waiting queue.
+    fn check_capacity(&self, language: Language) -> Result<(), String> {
+        if self.running.is_none()
+            && let Some(first) = self.jobs.front()
+        {
+            let active = Stored {
+                version: VERSION,
+                jobs: self.jobs.iter().skip(1).collect::<Vec<_>>(),
+                active: Some(Claim {
+                    id: "0".repeat(32),
+                    job: first.clone(),
+                }),
+            };
+            if serde_json::to_vec(&active)
+                .map_err(|e| e.to_string())?
+                .len()
+                > crate::library::LIMIT
+            {
+                return Err(language.text(Key::QueueLimit).into());
+            }
+        }
+        Ok(())
+    }
+    fn execute(
+        mut self,
+        claim: Option<Pending>,
+        language: Language,
+        stop: &AtomicBool,
+        update: &mut dyn FnMut(operations::Update),
+        send: mpsc::SyncSender<Result<Queue, String>>,
+    ) -> Result<Report, String> {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(language.text(Key::Cancelled).into());
+        }
+        let _reservation = self.reserve(language)?;
+        let disconnected = |_| language.text(Key::Disconnected).to_owned();
+        if let Some(job) = claim {
+            self.running = Some(Claim::new(job)?);
+            self.save_until(language, stop)?;
+            send.send(Ok(self.clone())).map_err(disconnected)?;
+            let job = self.running.take().expect("just claimed").job;
+            let result = job.operation.run(&job.tools, stop, update);
+            // Even a cancelled operation has finished and must not be replayed.
+            let acknowledged = self
+                .save_until(language, &AtomicBool::new(false))
+                .map(|()| self);
+            send.send(acknowledged).map_err(disconnected)?;
+            result
+        } else {
+            self.save_until(language, stop)?;
+            send.send(Ok(self)).map_err(disconnected)?;
+            Ok(Report {
+                image: None,
+                details: None,
+                partial: false,
+                output: String::new(),
+            })
         }
     }
     // Held across dispatch and completion. Do not lock the settings directory
@@ -242,6 +341,7 @@ impl Queue {
         self.save_until(language, &AtomicBool::new(false))
     }
     fn save_until(&mut self, language: Language, stop: &AtomicBool) -> Result<(), String> {
+        self.check_capacity(language)?;
         if let Some(file) = self.file.as_ref().map_err(|e| e.clone())? {
             let _lock = crate::library::lock_file(&file.path).map_err(|e| e.to_string())?;
             if crate::library::read_bytes(&file.path).map_err(|e| e.to_string())? != file.snapshot {
@@ -265,6 +365,7 @@ impl Queue {
 }
 
 pub(super) struct QueueRun {
+    pub(super) acknowledgement_error: Option<String>,
     started: std::time::Instant,
     pub(super) elapsed: u64,
     total: usize,
@@ -280,6 +381,7 @@ pub(super) struct QueueRun {
 impl QueueRun {
     fn new(total: usize) -> Self {
         Self {
+            acknowledgement_error: None,
             started: std::time::Instant::now(),
             elapsed: 0,
             total,
@@ -360,14 +462,31 @@ impl State {
         let mut queue = Queue::default();
         if let Some(data) = snapshot {
             match serde_json::from_slice(data).map_err(|e| e.to_string())? {
-                Stored::Idle(jobs) => queue.jobs = jobs,
-                Stored::Active { running, jobs } => {
+                OnDisk::Versioned(stored) => {
+                    if stored.version != VERSION {
+                        return Err(self.language.text(Key::QueueVersion).into());
+                    }
+                    if let Some(claim) = &stored.active
+                        && (claim.id.len() != 32
+                            || !claim.id.bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Err(self.language.text(Key::QueueChanged).into());
+                    }
+                    queue.jobs = stored.jobs;
+                    queue.running = stored.active;
+                }
+                OnDisk::Legacy(jobs) => queue.jobs = jobs,
+                OnDisk::Interrupted { running, jobs } => {
                     queue.jobs = jobs;
-                    queue.running = Some(running);
+                    queue.running = Some(Claim::new(*running)?);
                 }
             }
         }
-        for job in queue.jobs.iter_mut().chain(queue.running.as_deref_mut()) {
+        for job in queue
+            .jobs
+            .iter_mut()
+            .chain(queue.running.as_mut().map(|c| &mut c.job))
+        {
             job.validate(self.language)?;
             #[cfg(feature = "bundled")]
             job.tools.share_directory(&self.tools);
@@ -415,7 +534,11 @@ impl State {
                 if !dir.is_absolute() || dir.to_str().is_none() {
                     return Err(language.text(Key::PickerError).into());
                 }
-                for job in queue.jobs.iter().chain(queue.running.as_deref()) {
+                for job in queue
+                    .jobs
+                    .iter()
+                    .chain(queue.running.as_ref().map(|c| &c.job))
+                {
                     if let Operation::Pack { output, .. } | Operation::Extract { output, .. } =
                         &job.operation
                     {
@@ -476,23 +599,6 @@ impl State {
                 }
                 queue.jobs.push_back(job);
             }
-            // The first claim is the largest active snapshot. Leave room for it.
-            if queue.running.is_none()
-                && let Some(first) = queue.jobs.pop_front()
-            {
-                let active = Stored::Active {
-                    running: &first,
-                    jobs: &queue.jobs,
-                };
-                if serde_json::to_vec(&active)
-                    .map_err(|e| e.to_string())?
-                    .len()
-                    > crate::library::LIMIT
-                {
-                    return Err(language.text(Key::QueueLimit).into());
-                }
-                queue.jobs.push_front(first);
-            }
             queue.save(language)?;
             Ok(queue)
         });
@@ -501,7 +607,7 @@ impl State {
         let language = self.language;
         let (send, receive) = mpsc::sync_channel(1);
         self.start(Key::Queue, false, move |_, _| {
-            send.send(read()?)
+            send.send(Ok(read()?))
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             Ok(Report {
                 image: None,
@@ -515,16 +621,19 @@ impl State {
         }
     }
     pub fn unfinished_job(&self) -> Option<&str> {
-        self.queue.running.as_ref().map(|job| job.title.as_str())
+        self.queue
+            .running
+            .as_ref()
+            .map(|claim| claim.job.title.as_str())
     }
     pub fn resolve_unfinished(&mut self, requeue: bool) {
         if self.busy() {
             return;
         }
         let mut queue = self.queue.clone();
-        if let Some(job) = queue.running.take() {
+        if let Some(claim) = queue.running.take() {
             if requeue {
-                queue.jobs.push_front(*job);
+                queue.jobs.push_front(claim.job);
             }
             self.commit_queue(queue, None);
         }
@@ -638,6 +747,9 @@ impl State {
                 lines.push(format!("{}: {n}", l.text(key)));
             }
         }
+        if run.acknowledgement_error.is_some() {
+            lines.push(l.text(Key::QueueAckFailed).into());
+        }
         Some(lines.join("\n"))
     }
     pub(super) fn queue_outcome(&mut self) {
@@ -709,6 +821,13 @@ impl State {
         ] {
             operations::row(&mut output, l.text(key), &n.to_string());
         }
+        if let Some(error) = &run.acknowledgement_error {
+            operations::row(
+                &mut output,
+                l.text(Key::QueueAckFailed),
+                &error.escape_debug().to_string(),
+            );
+        }
         // Keep one outcome per job even when long diagnostics roll off the log.
         if !run.outcomes.is_empty() {
             output.push('\n');
@@ -749,7 +868,7 @@ impl State {
         }
     }
 
-    fn commit_queue(&mut self, mut queue: Queue, claim: Option<Pending>) {
+    fn commit_queue(&mut self, queue: Queue, claim: Option<Pending>) {
         let language = self.language;
         let (send, receive) = mpsc::sync_channel(2);
         let (label, cancellable, packing) = match &claim {
@@ -763,31 +882,7 @@ impl State {
         self.draining = claim.is_some();
         // Keep the original queue untouched on spawn failure, failed save or stale snapshot.
         self.start(label, cancellable, move |stop, update| {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(language.text(Key::Cancelled).into());
-            }
-            let _reservation = queue.reserve(language)?;
-            let disconnected = |_| language.text(Key::Disconnected).to_owned();
-            if let Some(job) = claim {
-                queue.running = Some(Box::new(job));
-                queue.save_until(language, stop)?;
-                send.send(queue.clone()).map_err(disconnected)?;
-                let job = queue.running.take().expect("just claimed");
-                let result = job.operation.run(&job.tools, stop, update);
-                // Even a cancelled operation has finished and must not be replayed.
-                queue.save_until(language, &AtomicBool::new(false))?;
-                send.send(queue).map_err(disconnected)?;
-                result
-            } else {
-                queue.save_until(language, stop)?;
-                send.send(queue).map_err(disconnected)?;
-                Ok(Report {
-                    image: None,
-                    details: None,
-                    partial: false,
-                    output: String::new(),
-                })
-            }
+            queue.execute(claim, language, stop, update, send)
         });
         if self.busy() {
             if self.draining {
@@ -803,6 +898,198 @@ mod tests {
     use super::super::tests::wait;
     use super::*;
     use std::fs;
+
+    #[test]
+    fn versioned_files_require_a_verification_aware_reader_and_migrate_only_known_formats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let mut state = State::new(None);
+        state.load_queue(path.clone()).unwrap();
+        state.set_field(Field::Source, "/source".into());
+        state.set_field(Field::Archive, "/out.dwarfs".into());
+        state.options.verify_pack = true;
+        state.enqueue(Action::Pack).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        // main reads a bare VecDeque. It must not silently drop verify_pack.
+        assert!(serde_json::from_slice::<VecDeque<Pending>>(&bytes).is_err());
+        let mut disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(disk["version"], VERSION);
+        assert_eq!(disk["jobs"][0]["tools"]["options"]["verify_pack"], true);
+        let mut restored = State::new(None);
+        crate::library::write(&path, &disk["jobs"]).unwrap();
+        restored.load_queue(path.clone()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(
+            restored
+                .queued()
+                .next()
+                .unwrap()
+                .contains("--check-integrity")
+        );
+        let legacy = serde_json::json!({"running": disk["jobs"][0], "jobs":[]});
+        crate::library::write(&path, &legacy).unwrap();
+        restored.load_queue(path.clone()).unwrap();
+        assert!(
+            restored
+                .unfinished_job()
+                .unwrap()
+                .contains("--check-integrity")
+        );
+        let current = fs::read(&path).unwrap();
+        restored.load_queue(path.clone()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), current);
+        disk["version"] = 2.into();
+        let unsupported = crate::library::write(&path, &disk).unwrap();
+        assert!(restored.load_queue(path.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), unsupported);
+        disk["running"] = legacy["running"].clone();
+        assert!(
+            restored
+                .decode_queue(Some(&serde_json::to_vec(&disk).unwrap()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn stale_recovery_cannot_retry_or_remove_a_different_attempt_of_the_same_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let mut current = State::new(Some("/sample.dwarfs".into()));
+        current.load_queue(path.clone()).unwrap();
+        current.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+        let interrupt = |state: &mut State| {
+            let job = state.queue.jobs.pop_front().unwrap();
+            state.queue.running = Some(Claim::new(job).unwrap());
+            state.queue.save(state.language).unwrap();
+        };
+        interrupt(&mut current);
+        let mut stale = State::new(None);
+        stale.load_queue(path.clone()).unwrap();
+        current.resolve_unfinished(true);
+        wait(&mut current);
+        interrupt(&mut current);
+        let second = fs::read(&path).unwrap();
+        assert_eq!(stale.unfinished_job(), current.unfinished_job());
+        for retry in [false, true] {
+            stale.resolve_unfinished(retry);
+            wait(&mut stale);
+            assert_eq!(
+                stale.take_queue_error().unwrap(),
+                stale.language.text(Key::QueueChanged)
+            );
+            assert_eq!(fs::read(&path).unwrap(), second);
+        }
+    }
+
+    #[test]
+    fn individual_additions_must_fit_the_claim_not_just_the_idle_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let mut state = State::new(Some("/x".into()));
+        state.load_queue(path.clone()).unwrap();
+        let action = Action::Inspect(Inspect::Verify);
+        let size = serde_json::to_vec(&state.with_job(action).unwrap().stored())
+            .unwrap()
+            .len();
+        state.set_field(
+            Field::Image,
+            format!("/x{}", "a".repeat(crate::library::LIMIT - size)),
+        );
+        assert_eq!(
+            serde_json::to_vec(&state.with_job(action).unwrap().stored())
+                .unwrap()
+                .len(),
+            crate::library::LIMIT
+        );
+        assert_eq!(
+            state.enqueue(action).unwrap_err(),
+            state.language.text(Key::QueueLimit)
+        );
+        state.enqueue_async(action);
+        wait(&mut state);
+        assert_eq!(
+            state.take_queue_error().unwrap(),
+            state.language.text(Key::QueueLimit)
+        );
+        assert!(!path.exists());
+        assert_eq!(state.queued().len(), 0);
+    }
+
+    #[test]
+    fn failed_acknowledgement_preserves_publication_and_blocks_the_next_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let source = tmp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("test"), b"payload").unwrap();
+        let mut state = State::new(None);
+        state.load_queue(path.clone()).unwrap();
+        state.set_field(Field::Source, source.display().to_string());
+        state.set_field(Field::Level, "0".into());
+        for name in ["first.dwarfs", "second.dwarfs"] {
+            state.set_field(Field::Archive, tmp.path().join(name).display().to_string());
+            state.enqueue(Action::Pack).unwrap();
+        }
+        let mut queue = state.queue.clone();
+        let job = queue.jobs.pop_front().unwrap();
+        let mut run = QueueRun::new(2);
+        run.current = job.title.clone();
+        state.queue_run = Some(run);
+        state.draining = true;
+        let packing = state.prepare_operation(&job.operation);
+        let language = state.language;
+        let (send, receive) = mpsc::sync_channel(2);
+        let config = path.clone();
+        state.start(Key::RunningPack, true, move |stop, update| {
+            let mut writer = None;
+            queue.execute(
+                Some(job),
+                language,
+                stop,
+                &mut |event| {
+                    if event
+                        .pack
+                        .as_ref()
+                        .is_some_and(|metrics| metrics.image_bytes.is_some())
+                        && writer.is_none()
+                    {
+                        writer = Some(crate::library::lock_file(&config).unwrap());
+                    }
+                    update(event);
+                },
+                send,
+            )
+        });
+        state.packing = packing;
+        state.queue_commit = Some(receive);
+        wait(&mut state);
+        assert_eq!(state.status, Status::Done, "{}", state.output);
+        assert!(
+            state
+                .packing
+                .as_ref()
+                .unwrap()
+                .metrics
+                .image_bytes
+                .is_some()
+        );
+        assert!(state.field(Field::Image).ends_with("first.dwarfs"));
+        assert!(state.unfinished_job().is_some());
+        assert!(
+            state
+                .queue_summary()
+                .unwrap()
+                .contains(language.text(Key::QueueAckFailed))
+        );
+        assert!(state.output.contains(language.text(Key::QueueAckFailed)));
+        assert!(state.output.contains("first.dwarfs"));
+        assert!(tmp.path().join("first.dwarfs").is_file());
+        assert!(!tmp.path().join("second.dwarfs").exists());
+        let mut restored = State::new(None);
+        restored.load_queue(path).unwrap();
+        assert_eq!(restored.queued().len(), 1);
+        assert!(restored.unfinished_job().unwrap().contains("first.dwarfs"));
+    }
 
     #[test]
     fn folder_batch_is_atomic_and_never_uses_an_existing_or_duplicate_target() {
@@ -915,7 +1202,10 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), current);
         stop.store(false, std::sync::atomic::Ordering::SeqCst);
         claim.save_until(state.language, &stop).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            serde_json::to_vec(&claim.stored()).unwrap()
+        );
     }
     #[test]
     fn interrupted_claim_requires_explicit_recovery_and_never_steals_a_live_job() {
@@ -932,7 +1222,7 @@ mod tests {
         // Simulate exit after recording the claim, before recording the result.
         let mut queue = first.queue.clone();
         let lease = queue.reserve(first.language).unwrap();
-        queue.running = queue.jobs.pop_front().map(Box::new);
+        queue.running = Some(Claim::new(queue.jobs.pop_front().unwrap()).unwrap());
         queue
             .save_until(first.language, &AtomicBool::new(false))
             .unwrap();
@@ -961,4 +1251,72 @@ mod tests {
         assert!(first.queued().eq(second.queued()));
         assert!(first.unfinished_job().is_none());
     }
+}
+
+#[test]
+fn restored_and_immediate_selections_refuse_replaced_images()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use super::tests::wait;
+    use std::fs;
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("input");
+    let image = temp.path().join("source.dwarfs");
+    let replacement = temp.path().join("second.dwarfs");
+    let queue = temp.path().join("queue.json");
+    let output = temp.path().join("out");
+    fs::create_dir(&source)?;
+    for (path, data) in [(&image, b"before"), (&replacement, b"second")] {
+        fs::write(source.join("same-name"), data)?;
+        Operation::Pack {
+            source: source.clone(),
+            output: path.clone(),
+            level: 0,
+        }
+        .run(
+            &operations::Tools::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )?;
+    }
+    let mut state = State::new(Some(image.to_str().unwrap().into()));
+    state.load_tree();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    state.update_browser(crate::browser::Action::Select(0));
+    state.set_field(Field::Destination, output.to_str().unwrap().into());
+    state.load_queue(queue.clone())?;
+    state.enqueue(Action::Extract)?;
+    let mut disk: serde_json::Value = serde_json::from_slice(&fs::read(&queue)?)?;
+    assert_eq!(disk["version"], VERSION);
+    let mut restored = State::new(None);
+    restored.load_queue(queue)?;
+    let stamp = state.browser.image_stamp.unwrap();
+    assert_eq!(restored.queue.jobs[0].tools.selected_image, Some(stamp));
+    disk["jobs"][0]["tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selected_image");
+    let legacy = restored.decode_queue(Some(&serde_json::to_vec(&disk)?))?;
+    assert!(legacy.jobs[0].tools.selected_image.is_none());
+    assert_eq!(legacy.jobs[0].tools.patterns, [":same-name"]);
+    fs::rename(replacement, image)?;
+    state.run(Action::Extract);
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed, "{}", state.output);
+    assert!(
+        state
+            .output
+            .contains(state.language.text(Key::ComparisonChanged))
+            && !output.exists()
+    );
+    restored.next();
+    wait(&mut restored);
+    assert_eq!(restored.status, Status::Failed, "{}", restored.output);
+    assert!(
+        restored
+            .output
+            .contains(restored.language.text(Key::ComparisonChanged))
+            && !output.exists()
+    );
+    Ok(())
 }

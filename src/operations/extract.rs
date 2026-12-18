@@ -1,6 +1,7 @@
 use super::paths::{destination, publish, staging};
 use super::{
-    DWARFSEXTRACT, Key, PathKey, Result, Tools, Update, checked, message, sandbox, with_path,
+    DWARFSEXTRACT, Key, PathKey, Result, Tools, Update, checked, message, sandbox_with_identity,
+    with_path,
 };
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool};
 
@@ -22,7 +23,14 @@ pub(super) fn run(
         super::paths::private_file(&data)?;
         stage.path()
     };
-    let mut cmd = sandbox(tools, DWARFSEXTRACT, image, Some(writable))?;
+    let (mut cmd, stamp) =
+        sandbox_with_identity(tools, DWARFSEXTRACT, image, Some(writable), false)?;
+    if tools
+        .selected_image
+        .is_some_and(|expected| expected != stamp)
+    {
+        return Err(message(Key::ComparisonChanged).into());
+    }
     let target = if tools.options.archive.is_empty() {
         "/output"
     } else {
@@ -43,6 +51,9 @@ pub(super) fn run(
         metadata.is_file() && metadata.len() > 0
     }) {
         return Err(message(Key::InvalidOutput).into());
+    }
+    if let Some(expected) = tools.selected_image {
+        expected.verify(image)?;
     }
     publish(&data, &output, stop)?;
     Ok(format!(

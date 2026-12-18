@@ -123,9 +123,10 @@ pub struct State {
     tree: Option<Receiver<crate::browser::Browser>>,
     comparison: Option<images::Snapshot>,
     pending_comparison: Option<Receiver<images::Snapshot>>,
+    pending_selection: Option<(bool, Receiver<crate::browser::Browser>)>,
     options: Options,
     queue: Queue,
-    queue_commit: Option<Receiver<Queue>>,
+    queue_commit: Option<Receiver<Result<Queue, String>>>,
     queue_error: Option<String>,
     draining: bool,
     queue_log: String,
@@ -186,6 +187,7 @@ impl State {
             tree: None,
             comparison: None,
             pending_comparison: None,
+            pending_selection: None,
             tools: operations::Tools::default(),
         }
     }
@@ -317,6 +319,9 @@ impl State {
         let mut tools = self.configured();
         if matches!(op, Operation::Extract { .. }) {
             tools.patterns = self.browser.patterns()?;
+            if !tools.patterns.is_empty() {
+                tools.selected_image = self.browser.image_stamp;
+            }
         }
         Ok(tools)
     }

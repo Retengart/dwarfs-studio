@@ -3,6 +3,7 @@ use crate::locale::{Key, message};
 mod compare;
 mod parser;
 mod query;
+pub use query::toolbar_query;
 mod storage;
 use std::{collections::BTreeSet, sync::Arc};
 use storage::{Outline, Rows};
@@ -80,6 +81,7 @@ fn selected_entries<'a>(
 
 #[derive(Debug, Default, Clone)]
 pub struct Browser {
+    pub(crate) image_stamp: Option<crate::operations::ImageStamp>,
     loaded: bool,
     pub over_limit: bool,
     entries: Arc<Rows>,
@@ -87,6 +89,7 @@ pub struct Browser {
     selected: BTreeSet<usize>,
     totals: SelectionTotals,
     pub selection_limit: bool,
+    pub search_failed: bool,
     query: String,
     visible: Vec<usize>,
     matches: Vec<usize>,
@@ -128,13 +131,16 @@ impl Browser {
             let mut inodes = std::collections::HashSet::new();
             let mut bytes = Some(0u64);
             for i in selected_entries(&entries.outline, &selected) {
-                let entry = entries.get(i)?;
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(message(Key::Cancelled).into());
                 }
+                let entry = entries.get(i)?;
                 if entry.regular && entry.inode.is_none_or(|inode| inodes.insert(inode)) {
                     bytes = bytes.and_then(|total| total.checked_add(entry.size?));
                 }
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(message(Key::Cancelled).into());
             }
             Ok(bytes)
         }
@@ -222,11 +228,13 @@ impl Browser {
             Action::Search(query) => self.update(self.search_job(query)()),
             Action::IndexError(result) => {
                 if Arc::ptr_eq(&self.entries, &result.entries) {
-                    self.over_limit = true;
+                    // A temporary sort index can fail even while the listing is intact.
+                    self.search_failed = true;
                 }
             }
             Action::ApplySearch(result) => {
                 if Arc::ptr_eq(&self.entries, &result.entries) {
+                    self.search_failed = false;
                     self.query = result.query;
                     self.matches = result.matches;
                 }
@@ -254,15 +262,19 @@ impl Browser {
             }
             Action::All | Action::Invert => {
                 let mut selected = self.selected.clone();
+                // New hits cannot be removed later in this pass. Old hits may be
+                // toggled off at the very end, so do not cap the transient union.
+                let mut additions = 0;
                 for &i in self.rows() {
                     if self.entries.outline[i].selectable
                         && !(matches!(action, Action::Invert) && selected.remove(&i))
+                        && selected.insert(i)
                     {
-                        selected.insert(i);
-                    }
-                    if selected.len() > 32768 {
-                        self.selection_limit = true;
-                        return;
+                        additions += 1;
+                        if additions > 32768 {
+                            self.selection_limit = true;
+                            return;
+                        }
                     }
                 }
                 if !self.fits(&selected) {
@@ -278,6 +290,18 @@ impl Browser {
                 self.totals = SelectionTotals::default();
             }
         }
+    }
+
+    pub(crate) fn apply_selection(&mut self, change: Self) -> Result<(), String> {
+        if !Arc::ptr_eq(&self.entries, &change.entries) {
+            return Err(message(Key::ComparisonChanged).into());
+        }
+        // The worker computes only selection. Leave the live tab's search,
+        // scroll/expansion and any in-flight search results intact.
+        self.selected = change.selected;
+        self.totals = change.totals;
+        self.selection_limit = false;
+        Ok(())
     }
 
     pub(crate) fn change_selection(
@@ -314,6 +338,9 @@ impl Browser {
             }
             tree.refresh();
             tree.recount();
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(message(Key::Cancelled).into());
+            }
             Ok(tree)
         }
     }

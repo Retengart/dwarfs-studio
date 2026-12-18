@@ -13,7 +13,7 @@ pub struct PackMetrics {
     pub ram: String,
     pub speed: String,
     pub image_bytes: Option<u64>,
-    pub(super) published: Option<std::sync::Arc<(std::path::PathBuf, std::fs::Metadata)>>,
+    pub(super) published: Option<std::sync::Arc<(std::path::PathBuf, super::ImageStamp)>>,
     pub verify: bool,
     pub pack_time: std::time::Duration,
 }

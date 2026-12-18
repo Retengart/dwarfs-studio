@@ -9,6 +9,7 @@ pub(super) struct Snapshot {
     from: String,
     to: String,
     scope: Key,
+    stamps: [Option<crate::operations::ImageStamp>; 2],
     offsets: [Option<String>; 2],
 }
 
@@ -132,7 +133,13 @@ impl State {
             true,
             move |stop, _| {
                 let (report, files) = job(stop)?;
+                for (stamp, path) in files.stamps.iter().zip([&from, &to]) {
+                    if let Some(stamp) = stamp {
+                        stamp.verify(path.as_ref())?;
+                    }
+                }
                 let _ = tx.send(Snapshot {
+                    stamps: files.stamps,
                     files: Arc::new(Mutex::new(files)),
                     from,
                     to,
@@ -161,8 +168,7 @@ impl State {
             }) if export.is_some() => current,
             _ => filter,
         };
-        let keep = snapshot.clone();
-        self.start(Key::CompareImages, true, move |stop, _| {
+        self.comparison_action(move |stop| {
             let files = snapshot.files.lock().map_err(|e| e.to_string())?;
             let mut report = files.filtered(
                 snapshot.from.as_ref(),
@@ -182,8 +188,28 @@ impl State {
             }
             Ok(report)
         });
+    }
+
+    // A follow-up reads the retained database. Keep the report and its controls
+    // usable for retries even if the worker fails or the user cancels it.
+    fn comparison_action(
+        &mut self,
+        run: impl FnOnce(&AtomicBool) -> Result<Report, String> + Send + 'static,
+    ) {
+        let snapshot = self.comparison.take();
+        let details = self.details;
+        let output = std::mem::take(&mut self.output);
+        self.start(Key::CompareImages, true, move |stop, _| run(stop));
+        self.comparison = snapshot;
+        self.details = details;
         if self.busy() {
-            self.comparison = Some(keep);
+            self.output = output;
+        } else {
+            self.output = format!(
+                "{}\t{:?}\n{output}",
+                self.language.text(Key::StatusFailed),
+                self.output
+            );
         }
     }
 
@@ -204,7 +230,12 @@ impl State {
         } else {
             (&self.images[i].browser, &self.images[i].offset)
         };
-        (current == offset && tree.is_loaded() && !tree.over_limit).then_some(i)
+        let stamp = snapshot.stamps[usize::from(right)]?;
+        (tree.image_stamp == Some(stamp)
+            && current == offset
+            && tree.is_loaded()
+            && !tree.over_limit)
+            .then_some(i)
     }
 
     pub fn can_select_changes(&self, right: bool) -> bool {
@@ -221,11 +252,18 @@ impl State {
         let Some(snapshot) = self.comparison.clone() else {
             return;
         };
-        self.switch_image(i);
-        let select = self.browser.change_selection();
+        let tree = if i == self.active {
+            &self.browser
+        } else {
+            &self.images[i].browser
+        };
+        let select = tree.change_selection();
         let (tx, rx) = mpsc::sync_channel(1);
-        self.tree = Some(rx);
-        self.start(Key::CompareImages, true, move |stop, _| {
+        self.comparison_action(move |stop| {
+            let path = if right { &snapshot.to } else { &snapshot.from };
+            let stamp = snapshot.stamps[usize::from(right)]
+                .ok_or_else(|| crate::locale::message(Key::ComparisonChanged).to_owned())?;
+            stamp.verify(path.as_ref())?;
             let paths = snapshot.files.lock().map_err(|e| e.to_string())?.changed(
                 right,
                 snapshot.scope == Key::ContentScope,
@@ -237,7 +275,8 @@ impl State {
                 crate::locale::message(Key::BrowserSelected),
                 tree.selected_count()
             );
-            let _ = tx.send(tree);
+            stamp.verify(path.as_ref())?;
+            tx.send(tree).map_err(|e| e.to_string())?;
             Ok(Report {
                 image: None,
                 details: None,
@@ -245,6 +284,28 @@ impl State {
                 output,
             })
         });
+        if self.busy() {
+            self.pending_selection = Some((right, rx));
+        }
+    }
+
+    pub(super) fn commit_selection(&mut self, right: bool, change: Browser) -> Result<(), String> {
+        let changed = || self.language.text(Key::ComparisonChanged).to_owned();
+        let i = self.comparison_index(right).ok_or_else(changed)?;
+        let snapshot = self.comparison.as_ref().ok_or_else(changed)?;
+        let path = if right { &snapshot.to } else { &snapshot.from };
+        snapshot.stamps[usize::from(right)]
+            .ok_or_else(changed)?
+            .verify(path.as_ref())?;
+        let tree = if i == self.active {
+            &mut self.browser
+        } else {
+            &mut self.images[i].browser
+        };
+        tree.apply_selection(change)?;
+        self.switch_image(i);
+        self.comparison = None;
+        Ok(())
     }
 
     fn swap_image(&mut self, index: usize) {
@@ -369,18 +430,28 @@ fn pending_listing_cannot_switch_to_another_image_or_offset() {
     assert!(s.options.offset.is_empty());
 }
 
+#[cfg(test)]
+fn stamp_tree(state: &mut State) {
+    let metadata = std::fs::metadata(state.field(Field::Image)).unwrap();
+    state.browser.image_stamp = Some(crate::operations::ImageStamp::from_metadata(&metadata));
+}
+
 #[test]
 fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
-    let mut state = State::new(Some("/old".into()));
+    let first = tempfile::NamedTempFile::new().unwrap();
+    let second = tempfile::NamedTempFile::new().unwrap();
+    let mut state = State::new(Some(first.path().to_str().unwrap().into()));
     state.browser =
         Browser::parse(br#"{"root":{"type":"directory","inodes":[{"name":"old","type":"file"}]}}"#)
             .unwrap();
     state.browser.update(crate::browser::Action::Select(0));
-    state.open_image("/new".into());
+    stamp_tree(&mut state);
+    state.open_image(second.path().to_str().unwrap().into());
     assert!(!state.can_compare(0));
     state.browser = Browser::limited();
     assert!(!state.can_compare(0));
     state.browser = Browser::parse(br#"{"root":{"type":"directory","inodes":[]}}"#).unwrap();
+    stamp_tree(&mut state);
     state.switch_image(0);
     assert!(!state.can_compare(0));
     assert!(state.can_compare(1));
@@ -389,13 +460,15 @@ fn comparing_snapshots_keeps_the_active_selection_and_rejects_missing_trees() {
     assert!(state.output.contains("Only in first\told"));
     assert!(state.can_select_changes(false));
     assert!(!state.can_select_changes(true));
-    assert_eq!(state.field(Field::Image), "/old");
+    assert_eq!(state.field(Field::Image), first.path().to_str().unwrap());
     assert_eq!(state.browser.patterns().unwrap(), [":old"]);
 }
 
 #[test]
 fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
-    let mut state = State::new(Some("/old".into()));
+    let first = tempfile::NamedTempFile::new().unwrap();
+    let second = tempfile::NamedTempFile::new().unwrap();
+    let mut state = State::new(Some(first.path().to_str().unwrap().into()));
     state.browser = Browser::parse(
         br#"{"root":{"type":"directory","inodes":[
     {"name":"same","type":"file","size":12},
@@ -403,7 +476,8 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
     {"name":"link","type":"link","target":"file"}]}}"#,
     )
     .unwrap();
-    state.open_image("/new".into());
+    stamp_tree(&mut state);
+    state.open_image(second.path().to_str().unwrap().into());
     state.browser = Browser::parse(
         br#"{"root":{"type":"directory","inodes":[
     {"name":"same","type":"file","size":12},
@@ -412,6 +486,10 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
     {"name":"added","type":"file","size":0}]}}"#,
     )
     .unwrap();
+    stamp_tree(&mut state);
+    state
+        .browser
+        .update(crate::browser::Action::Search("added".into()));
     state.switch_image(0);
     state.compare_metadata(1, true);
     super::tests::wait(&mut state);
@@ -426,7 +504,9 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
     assert!(state.output.contains("Only in second\tadded"));
     state.select_changes(true);
     super::tests::wait(&mut state);
-    assert_eq!(state.field(Field::Image), "/new");
+    assert_eq!(state.field(Field::Image), second.path().to_str().unwrap());
+    assert_eq!(state.browser.query(), "added");
+    assert_eq!(state.browser.visible_count(), 1);
     assert!(
         !state.has_comparison(),
         "selection must release the temporary comparison database"
@@ -435,4 +515,101 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
         state.browser.patterns().unwrap(),
         [":file", ":link", ":added"]
     );
+}
+
+#[cfg(test)]
+fn compared_images() -> (tempfile::TempDir, State) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    for name in ["first", "second"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        state.open_image(path.to_str().unwrap().to_owned());
+        let json = serde_json::json!({"root":{"type":"directory","inodes":[{"name":name,"type":"file"},{"name":"same","type":"file"}]}});
+        state.browser = Browser::parse(json.to_string().as_bytes()).unwrap();
+        stamp_tree(&mut state);
+        state
+            .browser
+            .update(crate::browser::Action::Search("same".into()));
+        state.browser.update(crate::browser::Action::Select(1));
+    }
+    state.switch_image(0);
+    state.compare_image(1);
+    super::tests::wait(&mut state);
+    assert!(state.can_select_changes(true));
+    (dir, state)
+}
+
+#[test]
+fn replacing_image_after_comparison_cannot_change_selection_or_switch_tabs() {
+    let (dir, mut state) = compared_images();
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, "second").unwrap();
+    std::fs::rename(replacement, dir.path().join("second")).unwrap();
+    state.select_changes(true);
+    super::tests::wait(&mut state);
+    assert_eq!(state.status, super::Status::Failed);
+    assert_eq!(state.active, 0);
+    assert_eq!(state.browser.query(), "same");
+    assert_eq!(state.images[1].browser.patterns().unwrap(), [":same"]);
+    assert!(
+        state
+            .output
+            .contains(state.language.text(Key::ComparisonChanged))
+    );
+    assert!(state.has_comparison());
+    state.images[1].browser.image_stamp = state.browser.image_stamp;
+    assert!(!state.can_select_changes(true));
+    assert!(state.can_select_changes(false));
+}
+
+#[test]
+fn cancellation_after_selection_worker_finishes_does_not_replace_view() {
+    let (_dir, mut state) = compared_images();
+    state.select_changes(true);
+    let (right, rx) = state.pending_selection.take().unwrap();
+    let change = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.send(change).unwrap();
+    state.pending_selection = Some((right, rx));
+    state.cancel();
+    super::tests::wait(&mut state);
+    assert_eq!(state.status, super::Status::Cancelled);
+    assert_eq!(state.active, 0);
+    assert_eq!(state.images[1].browser.patterns().unwrap(), [":same"]);
+    assert!(state.can_select_changes(true));
+}
+
+#[test]
+fn failed_and_cancelled_exports_preserve_report_controls_for_retry() {
+    let (dir, mut state) = compared_images();
+    state.filter_comparison(Some(1), None);
+    super::tests::wait(&mut state);
+    let view = state.details;
+    let original = state.output.clone();
+    let path = dir.path().join("report.json");
+    std::fs::write(&path, b"existing").unwrap();
+    state.filter_comparison(None, Some((path.to_str().unwrap().into(), true)));
+    super::tests::wait(&mut state);
+    assert_eq!(state.status, super::Status::Failed);
+    assert_eq!(std::fs::read(path).unwrap(), b"existing");
+    assert!(state.output.ends_with(&original));
+    assert_eq!(state.details, view);
+    assert!(state.can_select_changes(true));
+    let out = dir.path().join("new.json");
+    let snapshot = state.comparison.clone().unwrap();
+    let gate = snapshot.files.lock().unwrap();
+    state.filter_comparison(None, Some((out.to_str().unwrap().into(), true)));
+    state.cancel();
+    drop(gate);
+    super::tests::wait(&mut state);
+    assert_eq!(state.status, super::Status::Cancelled);
+    assert_eq!(state.details, view);
+    assert!(state.output.ends_with(&original));
+    assert!(!out.exists());
+    state.filter_comparison(None, Some((out.to_str().unwrap().into(), true)));
+    super::tests::wait(&mut state);
+    assert_eq!(state.status, super::Status::Done);
+    assert_eq!(state.details, view);
+    assert!(out.exists());
 }

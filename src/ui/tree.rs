@@ -254,14 +254,10 @@ impl Gui {
                 Action::Select(_) | Action::Clear | Action::All | Action::Invert
             );
             self.state.update_browser(action);
-            // The command panel outside this entity also displays selected paths.
-            if selection
-                && self.state.page == crate::state::Page::Extract
-                && self.panel == Some(super::Panel::Preview)
-            {
+            // The cached tree and the extraction form/preview have separate owners.
+            self.notify_browser(cx);
+            if selection && self.state.page == crate::state::Page::Extract {
                 cx.notify();
-            } else {
-                self.notify_browser(cx);
             }
         }
     }

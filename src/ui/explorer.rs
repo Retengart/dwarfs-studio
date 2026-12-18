@@ -100,19 +100,10 @@ impl Gui {
                             .label(l.text(key))
                             .tooltip(l.text(Key::TreeQuery))
                             .on_click(cx.listener(move |g, _, w, cx| {
-                                let query = g
-                                    .search
-                                    .read(cx)
-                                    .value()
-                                    .split_whitespace()
-                                    .filter(|s| {
-                                        !s.starts_with("sort:")
-                                            && (!instruction.starts_with("type:")
-                                                || !s.starts_with("type:"))
-                                    })
-                                    .chain([instruction])
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
+                                let query = browser::toolbar_query(
+                                    g.search.read(cx).value().as_str(),
+                                    instruction,
+                                );
                                 g.search
                                     .update(cx, |field, cx| field.set_value(query.clone(), w, cx));
                                 g.search_tree(query, cx);
@@ -134,7 +125,18 @@ impl Gui {
                             ),
                     );
                 }
-                area = area.child(tools).child(self.tree(cx));
+                area = area
+                    .child(tools)
+                    .when(self.state.browser().search_failed, |area| {
+                        area.child(
+                            div()
+                                .px_3()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(l.text(Key::TreeSearchFailed)),
+                        )
+                    })
+                    .child(self.tree(cx));
             }
         } else {
             area = area

@@ -1,13 +1,7 @@
 //! Export only the completed job's counters and digest. Logs may contain private paths.
 use super::{Key, PackMetrics, Report, Result, checked, inspect, message, tool};
 use rustix::fs::{Mode, OFlags, open};
-use std::{
-    fs::{File, Metadata},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::Path,
-    sync::atomic::AtomicBool,
-    time::Duration,
-};
+use std::{fs::File, os::fd::AsRawFd, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 impl PackMetrics {
     pub(crate) fn export_report(
@@ -19,13 +13,8 @@ impl PackMetrics {
         inspect::save_report(path, stop, |report| {
             let changed = || message(Key::PackChanged).to_owned();
             let (image, saved) = self.published.as_deref().ok_or_else(changed)?;
-            let matches = |m: &Metadata| {
-                m.is_file()
-                    && m.dev() == saved.dev()
-                    && m.ino() == saved.ino()
-                    && m.len() == saved.len()
-                    && m.mtime() == saved.mtime()
-                    && m.mtime_nsec() == saved.mtime_nsec()
+            let matches = |m: &std::fs::Metadata| {
+                m.is_file() && super::ImageStamp::from_metadata(m) == *saved
             };
             // Pin before opening for reading to reject replacements including devices and FIFOs.
             let pinned = File::from(
@@ -51,10 +40,7 @@ impl PackMetrics {
                 .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
                 .ok_or_else(|| message(Key::InvalidOutput).to_owned())?;
             let after = image.symlink_metadata().map_err(|_| changed())?;
-            if !matches(&after)
-                || after.ctime() != before.ctime()
-                || after.ctime_nsec() != before.ctime_nsec()
-            {
+            if !matches(&after) {
                 return Err(changed());
             }
             let estimates = self.estimates().map(|(saved, ratio, speed)| {

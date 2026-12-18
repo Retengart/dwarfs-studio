@@ -386,6 +386,13 @@ fn packing_report_hashes_only_the_original_publication_and_omits_paths()
     assert!(data["integrity_check_passed"].is_null());
     assert_eq!(report.metadata()?.permissions().mode() & 0o777, 0o600);
     fs::remove_file(&report)?;
+    // A same-size edit with restored mtime must not inherit the original integrity result.
+    let modified = image.metadata()?.modified()?;
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    fs::write(&image, b"456")?;
+    fs::File::open(&image)?.set_modified(modified)?;
+    assert!(export(&stop).is_err());
+    assert!(!report.exists());
     fs::rename(&image, &staged)?;
     fs::write(&image, b"456")?;
     assert!(export(&stop).is_err());
