@@ -101,18 +101,18 @@ Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.c
 
 The active image is the first source. The other image or local folder is the second source.
 
-- Open two images and wait for both trees. Use **⇄** on the other tab to compare loaded paths, types, sizes, permissions and available link targets, UID, GID and timestamps. Use the link comparison control to restrict the report to symlinks. Reopen images after replacing them on disk.
+- Open two images and wait for both trees. Use **⇄** on the other tab to compare loaded paths, types, sizes, permissions and available link targets, UID, GID and timestamps. Use the link comparison control to restrict the report to symlinks. After replacing an image on disk, refresh its tree and repeat the comparison. Opening the same path again only selects the existing tab.
 - Use **SHA-256** on another tab or **Compare with folder** to compare regular files by relative path and content, including each hard link path. This streams file data without unpacking a directory. It excludes directories, symlinks and metadata. Keep both sources stable. A read error stops the operation. Scanning a folder cannot provide an atomic snapshot.
 
 Status filters cover the entire index. The screen shows complete totals and up to 20 KiB of matching path rows with available before and after sizes. Text search and copy operate on the displayed report. CSV and JSON include all statuses. The `path_hex` field preserves exact path bytes. CSV protects formula prefixes with an apostrophe.
 
-The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, independently of the display filter. Review the selection before extracting. Local folders cannot be selected as an extraction source.
+The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, independently of the display filter. Review the selection before extracting. Local folders cannot be selected as an extraction source. If a changed path cannot be represented in the tree, use the full export to inspect its exact path bytes. A failed export keeps the comparison available for retry. If the image changes after selection, reload its tree and repeat the comparison before extracting. Older queued selections without an image identity cannot detect a replacement. Recreate those selections if the image may have changed.
 
 ## Extract and mount
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, Studio extracts everything except devices and special files. Empty directories cannot be selected individually.
 
-Check free space first. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
+Check free space first. A dash means Studio could not measure the destination directory. Choose an output path in an accessible parent and try again. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
 
 Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify a new TAR file. Choose disk writers for directory output or an archive filter and compression level where supported. Reading, extraction and mounting support an explicit byte offset. Leave it empty for automatic detection.
 
@@ -128,7 +128,7 @@ Preview arguments in **Command**. Add the current operation to the queue, then c
 
 The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
 
-Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Retrying starts from the beginning.
+Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. Studio upgrades older queues on load. Older releases that expect a list of jobs cannot read the versioned format. They cannot silently remove verification settings from pending jobs. Do not edit the file to downgrade it. If migration exceeds the size limit, the original is preserved. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. If saving completion fails after publication, check the operation result and destination before retrying. The completion warning concerns the queue record and the output may already exist. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Each attempt has its own identifier. Refresh the queue before recovery if another window has changed it. Retrying starts from the beginning.
 
 ## Local attributes and diagnostics
 
