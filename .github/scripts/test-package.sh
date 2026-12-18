@@ -8,6 +8,7 @@ target=$(jq -er '.target_directory' <<<"$meta")
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 commit=$(git rev-parse --verify HEAD)
+upx_dir=$(dirname "$(mise which upx)")
 scripts/dwarfs.sh tool "$stage/tools"
 cd "dist/release/$commit"
 grep -Fxq "# commit $commit" SHA256SUMS
@@ -71,20 +72,23 @@ for suffix in '' -bundled; do
     cmp "$root/LICENSE" "$doc/LICENSE"
     cmp "$root/REVISION" "$doc/REVISION"
     test -s "$doc/DEPENDENCY_LICENSES.txt"
-    test -s "$doc/UPX-LICENSE"
-    test -s "$doc/UPX-COPYING"
-    test -s "$doc/THIRD_PARTY_NOTICES.md"
+    cmp "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
+    cmp "$upx_dir/COPYING" "$doc/UPX-COPYING"
+    cmp "$root/THIRD_PARTY_NOTICES.md" "$doc/THIRD_PARTY_NOTICES.md"
     grep -Fq 'Zed Industries' "$doc/GPUI-FAST-LICENSE"
     grep -Fq 'Lucide Icons' "$doc/LICENSE-LUCIDE"
     grep -Fq 'Cole Bemis' "$doc/LICENSE-LUCIDE"
     grep -Fq 'gpui-fast ' "$doc/DEPENDENCY_LICENSES.txt"
     if [[ $suffix == -bundled ]]; then
-        test -s "$doc/GPL-3.0.txt"
-        test -s "$doc/DWARFS-LICENSE"
+        cmp "$vendor/dwarfs.lock" "$doc/dwarfs.lock"
+        tar -xJOf "$vendor"/dwarfs-*.tar.xz --wildcards --no-wildcards-match-slash '*/LICENSE' |
+            cmp - "$doc/DWARFS-LICENSE"
+        tar -xJOf "$vendor"/dwarfs-*.tar.xz --wildcards '*/LICENSES/GPL-3.0-or-later.txt' |
+            cmp - "$doc/GPL-3.0.txt"
         "$root/scripts/dwarfs-notices.sh" "$vendor" | cmp - "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
         grep -Fq "GNU LESSER GENERAL PUBLIC LICENSE" "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
         grep -Fq "Tim Kientzle" "$doc/DWARFS-DEPENDENCY-LICENSES.txt"
-        grep -Fq "$vendor.tar.gz" "$doc/SOURCE_CODE.txt"
+        grep -Fxq "https://github.com/Retengart/dwarfs-studio/releases/download/v$version/$vendor.tar.gz" "$doc/SOURCE_CODE.txt"
     else
         test ! -e "$doc/DWARFS-LICENSE"
     fi
@@ -94,6 +98,13 @@ for suffix in '' -bundled; do
     edition=system
     if [[ -n $suffix ]]; then edition=bundled; fi
     cmp "$binary/bin/dwarfs-studio" "$release/dwarfs-studio-$edition-$version-linux-x86_64.bin"
+    # Check the final image separately so a missing runtime notice cannot pass
+    # simply because it was absent in both the AppDir and the packaged image.
+    mkdir "$stage/appimage-$edition"
+    (cd "$stage/appimage-$edition" && "$release/dwarfs-studio-$edition-$version-linux-x86_64.AppImage" --appimage-extract >/dev/null)
+    image_doc="$stage/appimage-$edition/squashfs-root/usr/share/doc/dwarfs-studio"
+    cmp "$root/packaging/appimage-runtime.LICENSE" "$image_doc/appimage-runtime.LICENSE"
+    diff -qr --exclude=appimage-runtime.LICENSE "$doc" "$image_doc"
     xvfb-run -a bash -euc '
     export XDG_CONFIG_HOME="$2"
     config="$XDG_CONFIG_HOME/dwarfs-studio"
