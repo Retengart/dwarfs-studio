@@ -3,6 +3,10 @@
 pub struct PackMetrics {
     pub original: String,
     pub written: String,
+    pub scanned: String,
+    pub duplicate_files: Option<u64>,
+    pub dedup_saved: String,
+    pub segment_saved: String,
     pub blocks: u64,
     pub total_blocks: u64,
     pub files: Option<u64>,
@@ -66,6 +70,21 @@ impl PackProgress {
             .and_then(|s| s.split_once(','))
         {
             m.original = size.to_owned();
+        } else if let Some((size, _)) = line
+            .strip_prefix("scanned: ")
+            .and_then(|s| s.split_once(" ("))
+        {
+            m.scanned = size.to_owned();
+        } else if let Some((dedup, segments)) = line
+            .strip_prefix("saved by deduplication: ")
+            .and_then(|s| s.split_once(", saved by segmenting: "))
+            && let Some((size, count)) = dedup.split_once(" (")
+            && let Some((n, _)) = count.split_once(" file")
+            && let Ok(n) = n.parse()
+        {
+            m.duplicate_files = Some(n);
+            m.dedup_saved = size.to_owned();
+            m.segment_saved = segments.to_owned();
         } else if let Some((size, rest)) = line
             .strip_prefix("filesystem: ")
             .and_then(|s| s.split_once(" in "))

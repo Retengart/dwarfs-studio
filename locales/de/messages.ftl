@@ -274,3 +274,7 @@ pack-files = Dateien
 pack-ready = Abbild erstellt
 pack-again = Zurück zu den Einstellungen
 pack-finalizing = Schreibvorgang wird abgeschlossen…
+pack-duplicates = Dateiduplikate
+pack-dedup-saved = Durch Deduplizierung gespart
+pack-segment-saved = Durch Segmentierung gespart
+pack-scanned = Gescannt

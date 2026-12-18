@@ -276,3 +276,7 @@ pack-files = Файлы
 pack-ready = Образ создан
 pack-again = К настройкам
 pack-finalizing = Завершение записи…
+pack-duplicates = Дубликаты файлов
+pack-dedup-saved = Экономия на дубликатах
+pack-segment-saved = Экономия на сегментах
+pack-scanned = Просканировано

@@ -151,6 +151,8 @@ fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
         "\r--------\nwriting: name with 99%\x1b[K\n",
         "2 dirs, 0/0 soft/hard links, 3/5 files, 0 other\x1b[K\n",
         "original size: 12 MiB, hashed: 0 B (0 files, 0 B/s)\x1b[K\n",
+        "scanned: 8 MiB (2 files, 201 MiB/s)\x1b[K\n",
+        "saved by deduplication: 4 MiB (1 files), saved by segmenting: 2.5 MiB\x1b[K\n",
         "filesystem: 10 MiB in 8 blocks (8 chunks, 2 inodes)\x1b[K\n",
         "compressed filesystem: 4 blocks/3 MiB written, using 50 MiB of RAM\x1b[K\n",
         "====  = 64% -\n[compressing] compressed 850 B to 355 B (ratio 41.76%)   17 MiB/s\x1b[K\n",
@@ -167,6 +169,10 @@ fn ascii_frames_are_not_diagnostics_even_when_fragmented() {
     assert_eq!((m.files, m.blocks, m.total_blocks), (Some(3), 4, 8));
     assert_eq!(m.written, "3 MiB");
     assert_eq!(m.original, "12 MiB");
+    assert_eq!(m.scanned, "8 MiB");
+    assert_eq!(m.duplicate_files, Some(1));
+    assert_eq!(m.dedup_saved, "4 MiB");
+    assert_eq!(m.segment_saved, "2.5 MiB");
     assert_eq!(m.ram, "50 MiB");
     assert_eq!(m.speed, "17 MiB/s");
 }
@@ -194,6 +200,8 @@ fn fast_recompression_delivers_final_metrics_and_actual_file_size() -> Result<()
     let metrics = last.pack.unwrap();
     assert_eq!((metrics.blocks, metrics.total_blocks), (4, 4));
     assert_eq!(metrics.original, "16 MiB");
+    assert_eq!(metrics.duplicate_files, None);
+    assert!(metrics.segment_saved.is_empty());
     assert_eq!(metrics.image_bytes, Some(3));
     Ok(())
 }

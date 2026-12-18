@@ -275,3 +275,7 @@ pack-files = Files
 pack-ready = Image created
 pack-again = Back to settings
 pack-finalizing = Finishing write…
+pack-duplicates = Duplicate files
+pack-dedup-saved = Saved by deduplication
+pack-segment-saved = Saved by segmentation
+pack-scanned = Scanned

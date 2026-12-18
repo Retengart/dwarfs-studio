@@ -6,6 +6,7 @@ impl Gui {
     pub(super) fn pack_view(
         &self,
         run: &PackRun,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + 'static {
         let s = &self.state;
@@ -36,11 +37,16 @@ impl Gui {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(div().text_sm().text_color(dim).child(l.text(key)))
+                .child(
+                    div()
+                        .map(|d| if compact { d.text_xs() } else { d.text_sm() })
+                        .text_color(dim)
+                        .child(l.text(key)),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(18.))
+                        .text_size(px(if compact { 16. } else { 18. }))
                         .child(if value.is_empty() {
                             "—".into()
                         } else {
@@ -53,11 +59,12 @@ impl Gui {
         } else {
             m.blocks.to_string()
         };
+        let gap = px(if compact { 6. } else { 16. });
         let mut body = v_flex()
             .w_full()
             .max_w(px(760.))
-            .p_6()
-            .gap_4()
+            .p(px(if compact { 12. } else { 24. }))
+            .gap(gap)
             .child(
                 v_flex()
                     .gap_1()
@@ -68,14 +75,14 @@ impl Gui {
                                 div()
                                     .flex_1()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(23.))
+                                    .text_size(px(if compact { 19. } else { 23. }))
                                     .child(heading),
                             )
                             .child(
                                 div()
                                     .text_color(color)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(28.))
+                                    .text_size(px(if compact { 22. } else { 28. }))
                                     .child(percent.map(|n| format!("{n}%")).unwrap_or_default()),
                             ),
                     )
@@ -105,7 +112,7 @@ impl Gui {
             .child(
                 h_flex()
                     .gap_3()
-                    .py_4()
+                    .pt(gap)
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(metric(Key::PackBlocks, blocks))
@@ -115,6 +122,18 @@ impl Gui {
                     ))
                     .child(metric(Key::PackMemory, m.ram.clone())),
             );
+        if let Some(count) = m.duplicate_files {
+            body = body.child(
+                h_flex()
+                    .gap_3()
+                    .pt(gap)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(metric(Key::PackDuplicates, count.to_string()))
+                    .child(metric(Key::PackDedupSaved, m.dedup_saved.clone()))
+                    .child(metric(Key::PackSegmentSaved, m.segment_saved.clone())),
+            );
+        }
         if done {
             body = body.child(
                 h_flex()
@@ -137,6 +156,7 @@ impl Gui {
             body = body.child(
                 h_flex()
                     .gap_3()
+                    .flex_wrap()
                     .child(
                         Button::new("cancel-pack")
                             .outline()
@@ -147,6 +167,13 @@ impl Gui {
                                 cx.notify();
                             })),
                     )
+                    .when(!m.scanned.is_empty(), |r| {
+                        r.child(div().text_color(dim).child(format!(
+                            "{}  {}",
+                            l.text(Key::PackScanned),
+                            m.scanned
+                        )))
+                    })
                     .when(!m.speed.is_empty(), |r| {
                         r.child(div().text_color(dim).child(format!(
                             "{}  {}",

@@ -521,12 +521,13 @@ impl Render for Gui {
                 .min_h_0()
                 .min_w_0()
                 .child(self.toolbar(cx));
+            let compact = window.viewport_size().height < px(645.);
             if let Some(pack) = &self.state.packing {
-                work = work.child(self.pack_view(pack, cx));
+                work = work.child(self.pack_view(pack, compact, cx));
             } else if self.state.page == Page::Inspect || self.in_tree() {
                 work = work.child(self.explorer(cx));
             } else {
-                work = work.child(self.form(window.viewport_size().height < px(645.), cx));
+                work = work.child(self.form(compact, cx));
             }
             let mut split = h_flex()
                 .flex_1()

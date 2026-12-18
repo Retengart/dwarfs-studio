@@ -240,6 +240,9 @@ fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_see
     assert_eq!(metrics.image_bytes, Some(dest.metadata().unwrap().len()));
     assert_eq!(metrics.files, Some(1));
     assert_eq!(metrics.original, "5 B");
+    assert_eq!(metrics.duplicate_files, Some(0));
+    assert_eq!(metrics.dedup_saved, "0 B");
+    assert_eq!(metrics.segment_saved, "0 B");
     assert!(!s.output.contains("compressed filesystem:"));
     s.run(Action::Pack);
     wait(&mut s);
