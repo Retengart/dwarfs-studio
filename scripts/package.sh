@@ -19,7 +19,8 @@ git diff --quiet "$commit" -- || { echo 'Commit tracked changes before packaging
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 root="dwarfs-studio-$version"
-git archive --format=tar --prefix="$root/" "$commit" | tar -xf - -C "$stage"
+# Refresh input mtimes so a shared Cargo target cannot reuse generated code from another checkout.
+git archive --format=tar --prefix="$root/" "$commit" | tar -xmf - -C "$stage"
 src="$stage/$root"
 archive() {
     tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \

@@ -17,7 +17,7 @@ shipped=("$root-source.tar.gz" "$root-linux-x86_64.tar.gz" "$root-linux-x86_64-b
 # Every Studio-controlled byte is scanned, including the embedded executable.
 betterleaks fs "${shipped[@]}" SHA256SUMS --redact --no-banner --jobs 3
 for file in "${shipped[@]}" "$root-dwarfs-sources.tar.gz"; do
-    tar -xzf "$file" -C "$stage"
+    tar -xmzf "$file" -C "$stage"
 done
 cd "$stage"
 [[ $(cat "$root/REVISION") == "$commit" ]]
