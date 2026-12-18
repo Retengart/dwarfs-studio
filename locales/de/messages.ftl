@@ -466,3 +466,4 @@ cleanup-failed = Verlauf, Vorspann und Erstellungszeit konnten nicht als entfern
 adv-preload = Kategorie vorladen
 adv-preload-error = Eine bekannte Kategorie angeben, z. B. hotness.
 filter-total = Größe vor dem Filtern
+audit-offset = Beim Umschreiben wird der Offset automatisch erkannt. Offset löschen und erneut prüfen.

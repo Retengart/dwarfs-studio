@@ -467,3 +467,4 @@ cleanup-failed = The rewritten image still has history, a prefix or creation tim
 adv-preload = Preload one category
 adv-preload-error = Choose a single known category, for example hotness.
 filter-total = Total before filtering
+audit-offset = Rewriting uses automatic offset detection. Clear the offset and repeat the audit.

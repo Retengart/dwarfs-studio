@@ -64,7 +64,9 @@ Privacy defaults to on. It omits history, image creation time and metadata versi
 
 ### Prepare a clean copy
 
-In **Inspect → Details → Privacy audit**, review recorded arguments, likely absolute paths, build details, prefix size, UID/GID table counts and timestamp mode. A count of zero does not establish anonymity.
+In **Inspect → Details → Privacy audit**, review the counts of recorded arguments and likely absolute paths, indicators for system and build information, prefix size, UID/GID table counts and timestamp mode. To see the recorded values, open **History** or **JSON**. Those sections may contain sensitive data. A count of zero does not establish anonymity.
+
+The rewrite tool detects the image offset automatically. If you specified a manual offset, clear it and repeat the audit with automatic detection before preparing a clean copy. Verify that the detected image is the intended one.
 
 **Prepare clean copy** sets the current image as the source, clears the destination and enables metadata rewriting, privacy, header removal and integrity verification. Choose a new file and select **Save new copy**. Before publishing, Studio checks that history, the prefix and image creation time are absent. File names, contents, link targets, owners and modification times can remain. Separate access and change times may be lost. Keep the original until you verify the result.
 

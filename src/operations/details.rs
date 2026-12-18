@@ -101,7 +101,17 @@ impl DetailSection {
                 text_rows(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
             }
             Self::Json => json_text(bytes)?,
-            Self::Privacy => super::audit::audit(&bytes)?,
+            Self::Privacy => {
+                let mut output = super::audit::audit(&bytes)?;
+                if tools.options.offset()?.is_some() {
+                    row(
+                        &mut output,
+                        message(Key::PrivacyCopy),
+                        message(Key::AuditOffset),
+                    );
+                }
+                output
+            }
             Self::History => history(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
         };
         Ok(Report {

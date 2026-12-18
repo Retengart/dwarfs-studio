@@ -571,10 +571,10 @@ impl Render for OutputPanel {
                             .small()
                             .outline()
                             .label(l.text(Key::PrivacyCopy))
-                            .tooltip(l.text(Key::PrivacyHint))
-                            .disabled(gui.locked() || !gui.image_ready(cx))
+                            .tooltip(l.text(if gui.state.options().offset.is_empty() { Key::PrivacyHint } else { Key::AuditOffset }))
+                            .disabled(gui.locked() || !gui.image_ready(cx) || !gui.state.options().offset.is_empty())
                             .on_click(window.listener_for(&owner, |g, _, w, cx| {
-                                if g.locked() || !g.image_ready(cx) {
+                                if g.locked() || !g.image_ready(cx) || !g.state.options().offset.is_empty() {
                                     return;
                                 }
                                 let path = g.state.field(Field::Image).to_owned();

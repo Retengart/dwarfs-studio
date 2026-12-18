@@ -117,6 +117,19 @@ fn listed_files_survive_prefixed_image_and_compressed_export() -> Result<()> {
     assert!(fs::read(&image)?.starts_with(b"test"));
     assert_eq!(image.metadata()?.mode() & 0o777, 0o600);
     tools.options.offset = "4".into();
+    let audit = crate::operations::DetailSection::Privacy.load(&tools, &image, &stop)?;
+    assert!(
+        audit
+            .output
+            .contains(crate::locale::message(crate::locale::Key::AuditOffset))
+    );
+    let automatic =
+        crate::operations::DetailSection::Privacy.load(&Tools::default(), &image, &stop)?;
+    assert!(
+        !automatic
+            .output
+            .contains(crate::locale::message(crate::locale::Key::AuditOffset))
+    );
     tools.options.disk_writers = "2".into();
     let extract = |name: &str| Operation::Extract {
         image: image.clone(),
