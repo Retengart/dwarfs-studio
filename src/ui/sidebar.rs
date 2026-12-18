@@ -399,6 +399,19 @@ impl Gui {
                             )
                         },
                     )
+                    .when(self.state.page == Page::Inspect && !active, |row| {
+                        row.child(
+                            Button::new(("compare-content", i))
+                                .xsmall()
+                                .ghost()
+                                .label("SHA-256")
+                                .tooltip(self.state.language.text(Key::ContentImages))
+                                .disabled(self.locked() || !self.image_ready(cx))
+                                .on_click(cx.listener(move |gui, _, w, cx| {
+                                    gui.start(w, cx, |state| state.compare_image_content(i));
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(("close-image", i))
                             .xsmall()

@@ -53,6 +53,35 @@ impl State {
         });
     }
 
+    pub fn compare_image_content(&mut self, index: usize) {
+        if index != self.active
+            && let Some(other) = self.images.get(index)
+        {
+            self.compare_content(other.path.clone(), Some(other.offset.clone()));
+        }
+    }
+
+    pub fn compare_folder(&mut self, path: String) {
+        self.compare_content(path, None);
+    }
+
+    fn compare_content(&mut self, target: String, offset: Option<String>) {
+        if self.busy() || !self.has_image() || target.is_empty() {
+            return;
+        }
+        let source = self.field(Field::Image).to_owned();
+        let tools = self.configured();
+        self.start(crate::locale::Key::ContentRunning, true, move |stop, _| {
+            crate::operations::compare_content(
+                tools,
+                source.as_ref(),
+                target.as_ref(),
+                offset,
+                stop,
+            )
+        });
+    }
+
     fn swap_image(&mut self, index: usize) {
         self.clear_image_details();
         use std::mem::swap;

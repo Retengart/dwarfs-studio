@@ -5,6 +5,7 @@ use gpui_kit::PathPromptOptions;
 #[derive(Clone)]
 pub(super) enum Target {
     OpenImage,
+    CompareFolder,
     Field(Field),
     Report(Export),
     PackReport,
@@ -36,7 +37,9 @@ impl Gui {
         let field = match &target {
             Target::OpenImage => Some(Field::Image),
             Target::Field(f) => Some(*f),
-            Target::Report(_) | Target::PackReport | Target::Setting(_) => None,
+            Target::Report(_) | Target::PackReport | Target::Setting(_) | Target::CompareFolder => {
+                None
+            }
         };
         let suggested = match &target {
             Target::PackReport => "packing.json",
@@ -46,7 +49,7 @@ impl Gui {
             Target::Report(Export::Sha256) => "checksums.txt",
             Target::OpenImage => self.state.field(Field::Image),
             Target::Field(f) => self.state.field(*f),
-            Target::Setting(_) => "",
+            Target::Setting(_) | Target::CompareFolder => "",
         };
         let initial = PathBuf::from(suggested);
         let save = matches!(
@@ -55,7 +58,8 @@ impl Gui {
                 | Target::Report(_)
                 | Target::Field(Field::Archive | Field::Destination)
         );
-        let folder = matches!(field, Some(Field::Mountpoint))
+        let folder = matches!(target, Target::CompareFolder)
+            || matches!(field, Some(Field::Mountpoint))
             || (field == Some(Field::Source) && !self.state.options().recompress);
         self.picking = true;
         cx.notify();
@@ -94,6 +98,7 @@ impl Gui {
                     }
                     Ok(Some(path)) => match target {
                         Target::PackReport => gui.start(window, cx, |s| s.export_pack(path)),
+                        Target::CompareFolder => gui.start(window, cx, |s| s.compare_folder(path)),
                         Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),
                         Target::OpenImage => gui.open_image(path, window, cx),
                         Target::Field(Field::Image) => gui.commit_image(path, window, cx),

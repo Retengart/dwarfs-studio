@@ -114,6 +114,16 @@ impl Gui {
             }
             bottom = bottom
                 .child(
+                    Button::new("compare-folder")
+                        .outline()
+                        .label(l.text(Key::ContentFolder))
+                        .tooltip(l.text(Key::ContentScope))
+                        .disabled(self.locked() || !self.image_ready(cx))
+                        .on_click(
+                            cx.listener(|g, _, w, cx| g.pick(picker::Target::CompareFolder, w, cx)),
+                        ),
+                )
+                .child(
                     Button::new("export")
                         .outline()
                         .label(l.text(Key::Report))

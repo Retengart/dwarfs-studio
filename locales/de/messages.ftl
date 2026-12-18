@@ -317,6 +317,7 @@ scan-warning = Prüfen Sie die Wiederherstellung vor dem Löschen der Originale.
 compare-images = Aktives Abbild mit diesem Tab vergleichen
 comparison-scope = Nur Pfade, Typen, Größen und Rechte. Inhalte ungeprüft. Neu (+), entfernt (-), geändert (~), gleich (=).
 pack-growth = Größenzunahme
+comparison-changed = Der Ordner oder die Datei wurde während des Vergleichs geändert oder die Dateigröße ist unzuverlässig.
 auto-level = Automatisch
 auto-running = Kompressionsstufen werden getestet
 auto-hint = Testet 1, 4 und 7 mit bis zu 8 MiB aus 32 Dateien. Wählt die schnellste Stufe bis 3% über der kleinsten Abbildgröße. Das Gesamtergebnis kann abweichen.
@@ -324,3 +325,8 @@ auto-sample = Stichprobe, ein Worker
 auto-empty = Keine lesbaren, nicht leeren regulären Dateien in den ersten 4096 Einträgen.
 auto-unsupported = Ordner mit automatischer Kompression ohne Filter, Dateiliste, Kategorien oder Header wählen.
 auto-selected = Angewendete Stufe
+content-folder = Mit Ordner vergleichen
+content-images = Reguläre Dateien nach Pfad und SHA-256 mit diesem Abbild vergleichen
+content-running = Dateiinhalte werden verglichen (SHA-256)…
+content-invalid = Ungültiger oder unvollständiger Datenstrom. Vergleich abgebrochen.
+content-scope = Nur reguläre Dateien nach Pfad und SHA-256. Hinzugefügt (+), entfernt (-), geändert (~), gleich (=). Ohne Metadaten, Ordner und symbolische Links.

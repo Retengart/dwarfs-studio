@@ -64,6 +64,27 @@ fn verify_private(metadata: fs::Metadata, mode: u32) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
+    // /tmp is often tmpfs. Prefer the user's cache filesystem for spill data.
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|p| p.join(".cache")))
+        .ok_or_else(|| "XDG_CACHE_HOME".to_owned())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    trusted_directory(&cache, false)?;
+    let dir = staging(&cache.join("index"))?;
+    let path = dir.path().join("index.sqlite");
+    private_file(&path)?;
+    let db = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+    // Private scratch data, never recovered or reused after an error.
+    db.execute_batch("PRAGMA page_size=4096; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
+                      PRAGMA max_page_count=1048576; PRAGMA cache_size=-4096; PRAGMA temp_store=MEMORY;")
+        .map_err(|e| e.to_string())?;
+    dir.close().map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
 pub(super) fn staging(output: &Path) -> Result<tempfile::TempDir> {
     let parent = output
         .parent()

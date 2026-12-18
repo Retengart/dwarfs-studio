@@ -2,6 +2,9 @@
 mod attributes;
 mod auto;
 pub(crate) use auto::choose_level;
+pub(crate) mod compare;
+mod local_compare;
+pub(crate) use compare::compare_content;
 mod extract;
 mod inspect;
 mod mount;
@@ -19,6 +22,7 @@ mod pack_progress;
 mod pack_report;
 pub use pack_progress::PackMetrics;
 mod paths;
+pub(crate) use paths::temporary_index;
 mod preview;
 pub use preview::FilePreview;
 pub(crate) use preview::read_file;
