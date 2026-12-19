@@ -538,11 +538,15 @@ pub(crate) fn space(directory: &Path) -> Option<u64> {
 pub(crate) fn destination_space(target: &Path) -> Option<u64> {
     target.file_name()?;
     let parent = target.parent()?;
-    space(if parent.as_os_str().is_empty() {
+    let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
-    })
+    };
+    if !parent.is_dir() {
+        return None;
+    }
+    space(parent)
 }
 
 #[test]
@@ -550,6 +554,9 @@ fn inaccessible_destination_never_reports_space_from_an_ancestor() {
     let root = tempfile::tempdir().unwrap();
     assert!(destination_space(&root.path().join("new.dwarfs")).is_some());
     assert!(destination_space(&root.path().join("missing/new.dwarfs")).is_none());
+    let file = root.path().join("not-a-directory");
+    std::fs::write(&file, b"").unwrap();
+    assert!(destination_space(&file.join("new.dwarfs")).is_none());
     assert!(destination_space(Path::new("")).is_none());
     assert!(destination_space(Path::new("relative.dwarfs")).is_some());
 }

@@ -43,6 +43,8 @@ fn cancel_does_not_replace_the_original_job_or_leave_stale_progress() {
 fn only_successful_publication_replaces_the_selected_image() {
     let mut state = State::new(Some("original.dwarfs".into()));
     assert_eq!(state.page, Page::Inspect);
+    state.set_field(Field::Source, "input".into());
+    state.set_field(Field::Archive, "output.dwarfs".into());
     *state.field_mut(Field::Level) = "10".into();
     state.run(Action::Pack);
     assert_eq!(state.status, Status::Failed);
@@ -199,6 +201,31 @@ fn image_suffix_is_applied_once_only_to_new_image_names() {
         panic!("expected extract")
     };
     assert_eq!(output, std::path::Path::new("output"));
+}
+
+#[test]
+fn source_selection_suggests_a_sibling_without_replacing_the_output() {
+    let mut state = State::new(None);
+    assert!(!state.can_run(Action::Pack));
+    state.set_field(Field::Source, "/tmp/Архив.1/".into());
+    assert!(!state.can_run(Action::Pack));
+    assert_eq!(
+        state.suggested_archive().as_deref(),
+        Some("/tmp/Архив.1.dwarfs")
+    );
+    state.set_field(Field::Archive, "/mnt/custom.dwfs".into());
+    state.set_field(Field::Source, "/tmp/another".into());
+    assert!(state.suggested_archive().is_none());
+    assert!(state.can_run(Action::Pack));
+    state.set_field(Field::Source, String::new());
+    assert!(!state.can_run(Action::Pack));
+
+    state.set_field(Field::Archive, String::new());
+    state.set_field(Field::Source, "/".into());
+    assert!(state.suggested_archive().is_none());
+    state.edit_options(|o| o.recompress = true);
+    state.set_field(Field::Source, "/tmp/original.dwarfs".into());
+    assert!(state.suggested_archive().is_none());
 }
 
 #[test]
@@ -435,6 +462,42 @@ fn asynchronous_queue_edits_leave_copyable_reports_intact_even_on_failure() {
 }
 
 #[test]
+fn packing_space_check_needs_a_destination_and_never_uses_an_unrelated_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = State::new(None);
+    state.set_field(Field::Source, root.path().display().to_string());
+    state.check_space();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.output, state.language.text(Key::SpaceChooseArchive));
+
+    let missing = root.path().join("missing");
+    state.set_field(
+        Field::Archive,
+        missing.join("new.dwarfs").display().to_string(),
+    );
+    state.check_space();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.output, state.language.text(Key::SpaceUnavailable));
+    assert!(!missing.exists());
+
+    std::fs::create_dir(&missing).unwrap();
+    state.check_space();
+    wait(&mut state);
+    assert!(
+        state
+            .output
+            .starts_with(state.language.text(Key::SpaceFree))
+    );
+    assert!(
+        state.output.ends_with(" B)") || state.output.ends_with(" B"),
+        "{}",
+        state.output
+    );
+}
+
+#[test]
 fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_copies() {
     use crate::browser::{Action::Select, Browser, SelectionTotals};
     let mut state = State::new(None);
@@ -466,11 +529,11 @@ fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_co
     assert!(state.output.contains("(6000 B)"), "{}", state.output);
     assert!(state.output.contains("(9000 B)"));
     // There is no destination yet. Selection totals should be independent of host storage.
-    assert!(
-        state
-            .output
-            .contains(&format!("{}\t—", state.language.text(Key::SpaceFree)))
-    );
+    assert!(state.output.contains(&format!(
+        "{}\t{}",
+        state.language.text(Key::SpaceFree),
+        state.language.text(Key::DestinationRequired)
+    )));
     assert!(
         !state
             .output

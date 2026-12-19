@@ -79,7 +79,8 @@ impl Inventory {
             row(&mut output, message(key), &value);
         }
         if !target.as_os_str().is_empty() {
-            let free = crate::advanced::destination_space(target).map_or_else(|| "—".into(), exact);
+            let free = crate::advanced::destination_space(target)
+                .map_or_else(|| message(Key::SpaceUnavailable).to_owned(), exact);
             row(&mut output, message(Key::SpaceFree), &free);
         }
         if self.attributes > 0 || self.special > 0 || self.sparse > 0 {

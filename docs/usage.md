@@ -112,7 +112,7 @@ The selection buttons replace the selection in the chosen image with changed fil
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, Studio extracts everything except devices and special files. Empty directories cannot be selected individually.
 
-Check free space first. A dash means Studio could not measure the destination directory. Choose an output path in an accessible parent and try again. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
+Check free space first. Choose an output path in an existing, accessible folder. If Studio cannot measure free space, it explains why and still shows the selection totals. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
 
 Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify a new TAR file. Choose disk writers for directory output or an archive filter and compression level where supported. Reading, extraction and mounting support an explicit byte offset. Leave it empty for automatic detection.
 
