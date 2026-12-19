@@ -60,6 +60,7 @@ def measure(binary, image):
                             ],
                             stdout=subprocess.DEVNULL,
                             check=False,
+                            timeout=3,
                         )
                         if window.returncode == 0:
                             break
@@ -122,6 +123,21 @@ def main(work):
         report[edition] = samples
         report["failures"].extend(compare(edition, samples))
     Path("performance.json").write_text(json.dumps(report, indent=2) + "\n")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a") as out:
+            print("### Opening an image with 4,096 files", file=out)
+            print(f"Median of {ROUNDS} measured runs after warmup.", file=out)
+            print("| Edition | Metric | v0.1.0 | Candidate | Change |", file=out)
+            print("|---|---|---:|---:|---:|", file=out)
+            for edition in ("system", "bundled"):
+                for key in LIMITS:
+                    baseline = report[edition]["baseline"]["median"][key]
+                    candidate = report[edition]["candidate"]["median"][key]
+                    delta = (candidate / baseline - 1) * 100
+                    print(
+                        f"| {edition} | {key} | {baseline:.2f} | {candidate:.2f} | {delta:+.1f}% |",
+                        file=out,
+                    )
     if report["failures"]:
         raise SystemExit("Performance regression: " + ", ".join(report["failures"]))
 
