@@ -1,13 +1,13 @@
 # Verify a release
 
-Use Cosign 3.x from a trusted source. Determine the repository owner, repository name and tag independently of the download. The example uses v0.1.0 to illustrate the naming convention. It does not imply a release exists.
+Use Cosign 3.x from a trusted source. Determine the repository owner, repository name and tag independently of the download. This example verifies the System archive for v0.1.1. For a different download, set the tag and file name to match it.
 
 Download the desired file and the adjacent file ending in `.sigstore.json`. Run the following in Bash from the download directory.
 
 ```bash
 set -euo pipefail
 REPO=Retengart/dwarfs-studio
-tag=v0.1.0
+tag=v0.1.1
 file="dwarfs-studio-${tag#v}-linux-x86_64.tar.gz"
 cosign verify-blob "$file" \
   --bundle "$file.sigstore.json" \
