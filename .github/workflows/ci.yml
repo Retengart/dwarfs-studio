@@ -24,6 +24,50 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.copy.outcome == 'success' && 'linux-reused' || steps.previous.outputs.name || 'linux-tests' }}
+      previous: ${{ steps.copy.outcome == 'success' && steps.previous.outputs.run || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/test-reuse.sh
+      - name: Find a matching build for this PR
+        id: previous
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !inputs.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/reusable-build.sh
+      # Keep the original build reachable if a prior artifact expires during lookup.
+      - name: Fetch prior packages before skipping any builds
+        id: fetch
+        if: steps.previous.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.previous.outputs.name }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run }}
+          path: ${{ runner.temp }}/prior-packages
+      - name: Share verified packages inside this run
+        id: copy
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-reused
+          path: ${{ runner.temp }}/prior-packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -49,6 +93,8 @@ jobs:
       - run: mise run audit
 
   test:
+    needs: plan
+    if: needs.plan.outputs.previous == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -63,9 +109,9 @@ jobs:
       - name: Test the application library without the desktop toolkit
         run: cargo test --release --locked --no-default-features
       - run: mise run lint:rust
-      - run: mise run test
+      - run: .github/scripts/test-recovery.sh mise run test
       - name: Test the embedded toolchain
-        run: mise run test:bundled
+        run: .github/scripts/test-recovery.sh mise run test:bundled
         env:
           NEXTEST_PROFILE: bundled
       - name: Collect coverage
@@ -91,6 +137,8 @@ jobs:
           retention-days: 7
 
   package:
+    needs: plan
+    if: needs.plan.outputs.previous == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -133,7 +181,7 @@ jobs:
       - name: Share packaged files with installation and Wayland tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-tests
+          name: ${{ needs.plan.outputs.name }}
           path: |
             ${{ steps.archives.outputs.path }}/*.bin
             ${{ steps.archives.outputs.path }}/*.deb
@@ -141,10 +189,13 @@ jobs:
             ${{ steps.archives.outputs.path }}/*.pkg.tar.zst
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   wayland:
-    needs: package
+    needs: [plan, package]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -153,7 +204,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-tests
+          name: ${{ needs.plan.outputs.name }}
           path: release
       - name: Launch native Wayland clients on Weston with a virtual input seat
         run: |
@@ -163,7 +214,10 @@ jobs:
           xvfb-run -a -s '-screen 0 1600x1000x24' .github/scripts/test-wayland.sh release
 
   install:
-    needs: package
+    needs: [plan, package]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -182,7 +236,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-tests
+          name: ${{ needs.plan.outputs.name }}
           path: release
       - name: Install, check desktop integration and remove both editions
         env:
@@ -193,13 +247,47 @@ jobs:
             -v "$PWD/.github/scripts/test-install.sh:/test-install.sh:ro" \
             "$IMAGE" bash /test-install.sh "$FORMAT"
 
+  performance:
+    needs: [plan, package]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.name }}
+          path: release
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - run: bash .github/scripts/test-performance.sh release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('performance.json') != ''
+        with:
+          name: performance
+          path: performance.json
+          retention-days: 30
+
   check:
     if: always()
-    needs: [lint, audit, test, package, install, wayland]
+    needs: [plan, lint, audit, test, package, install, wayland, performance]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require every job to succeed
+      - name: Require successful checks or an explicitly reused build
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<<"$RESULTS"
+        run: |
+          jq -e '
+            (.plan.outputs.previous // "") as $prior |
+            all(to_entries[];
+              if $prior != "" and (.key == "test" or .key == "package")
+              then .value.result == "skipped"
+              else .value.result == "success"
+              end)
+          ' <<<"$RESULTS"

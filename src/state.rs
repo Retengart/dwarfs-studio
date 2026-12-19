@@ -243,6 +243,10 @@ impl State {
 
     pub fn can_run(&self, action: Action) -> bool {
         match action {
+            Action::Pack => {
+                !self.field(Field::Source).trim().is_empty()
+                    && !self.field(Field::Archive).trim().is_empty()
+            }
             Action::Inspect(_) | Action::Mount => self.has_image(),
             Action::Extract => self.has_image() && !self.browser.selection_limit,
             Action::Unmount => !self.field(Field::Mountpoint).trim().is_empty(),
@@ -487,10 +491,22 @@ impl State {
         self.start(Key::RunningInspect, true, move |stop, _| {
             let display = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), operations::exact);
             let free = crate::advanced::destination_space(&path);
+            let unavailable = if path.as_os_str().is_empty() {
+                if extract {
+                    Key::DestinationRequired
+                } else {
+                    Key::SpaceChooseArchive
+                }
+            } else {
+                Key::SpaceUnavailable
+            };
             let mut output = String::new();
             let mut add = |key, value: &str| operations::row(&mut output, l.text(key), value);
             if extract {
-                add(Key::SpaceFree, &display(free));
+                add(
+                    Key::SpaceFree,
+                    &free.map_or_else(|| l.text(unavailable).to_owned(), operations::exact),
+                );
             }
             if let Some((totals, unique_size)) = selection {
                 let unique = unique_size(stop)?;
@@ -512,7 +528,8 @@ impl State {
                 let size = operations::original_size(&tools, &image, stop)?;
                 add(Key::SpaceOriginal, &operations::exact(size));
             } else {
-                output = format!("{}: {}", l.text(Key::SpaceFree), display(free));
+                let bytes = free.ok_or_else(|| l.text(unavailable).to_owned())?;
+                output = format!("{}: {}", l.text(Key::SpaceFree), operations::exact(bytes));
             }
             Ok(Report {
                 details: extract.then_some(operations::ReportView::Space),
@@ -553,6 +570,17 @@ impl State {
             })
         });
     }
+
+    pub fn suggested_archive(&self) -> Option<String> {
+        if self.options.recompress || !self.field(Field::Archive).is_empty() {
+            return None;
+        }
+        let source = std::path::Path::new(self.field(Field::Source));
+        let folder = source.file_name()?.to_str()?;
+        let image = source.with_file_name(format!("{folder}.dwarfs"));
+        Some(image.to_str()?.to_owned())
+    }
+
     pub fn archive_name(value: &str) -> String {
         let path = std::path::Path::new(value);
         if path.file_name().is_some()

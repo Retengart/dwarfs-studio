@@ -1,18 +1,27 @@
 # DwarFS Studio
 
-Create, inspect and extract [DwarFS](https://github.com/mhx/dwarfs) images on Linux. Check an image before opening it, extract a few files by pattern, or mount a trusted image read-only to browse it in your file manager.
+[![Linux CI](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Retengart/dwarfs-studio)](https://github.com/Retengart/dwarfs-studio/releases/latest)
 
-[Getting started](#getting-started) | [Requirements](#requirements) | [Verify a release](docs/verification.md) | [Contributing](CONTRIBUTING.md) | [User guide](docs/usage.md)
+Create compressed [DwarFS](https://github.com/mhx/dwarfs) images, compare them with local folders and restore selected files. Browse large directory trees, search for duplicates or mount a trusted image read-only. The Linux desktop interface supports English, German and Russian on X11 and Wayland.
+
+**[Download for Linux x86-64](https://github.com/Retengart/dwarfs-studio/releases/latest)** | [Verify a download](docs/verification.md) | [User guide](docs/usage.md) | [Security](SECURITY.md) | [Contributing](CONTRIBUTING.md)
 
 ![DwarFS Studio showing the source folder, output image and compression controls](docs/screenshots/create-en.png)
 
-DwarFS Studio uses [GPUI Kit](https://github.com/longbridge/gpui-kit) with the [GPUI Fast](https://github.com/longbridge/gpui-fast) renderer. The default `desktop` feature builds the graphical application. The Rust library owns image operations, validation, the job queue and the file tree. Run `cargo test --locked --release --no-default-features` to test it without GPUI. It runs on Wayland and X11, supports light and dark themes, and includes English, German and Russian translations.
-
 ## Getting started
 
-Choose the **system** edition if you already have DwarFS installed. The **bundled** edition embeds DwarFS Universal 0.15.10 and needs no separate DwarFS installation. Both variants run as a regular user and use the same [desktop and sandbox components](#requirements).
+Choose **Bundled** for the included DwarFS Universal 0.15.10 engine. Choose **System** if you already have compatible DwarFS tools in `/usr/bin`. Both editions require glibc 2.35 or newer and the [desktop and sandbox components](#requirements).
 
-[Verify your download](docs/verification.md) before installation. Linux x86-64 releases target glibc 2.35 or newer. Choose one edition. Install the DEB, RPM or pacman package with your package manager, or make the standalone `.bin` or `.AppImage` executable and launch it directly. Both require the desktop libraries below. The native packages conflict because they install the same paths.
+[Verify your download](docs/verification.md) before installing. The native packages install the same paths, so install only one edition.
+
+| System or use case | File | How to start |
+| --- | --- | --- |
+| Debian or Ubuntu | `.deb` | Install with APT and open DwarFS Studio from the desktop menu |
+| Fedora | `.rpm` | Install with DNF and open the desktop entry |
+| Arch Linux or CachyOS | `.pkg.tar.zst` | Install with `pacman -U` and the local package path |
+| Run without installing | `.AppImage` or `.bin` | Make the verified download executable and launch it as a regular user |
+| Keep the manual and licenses alongside the executable | Linux binary `.tar.gz` | Extract to a new directory |
 
 For the binary tarball, extract it into a new directory and run `./bin/dwarfs-studio` from that directory. Use Ctrl+O to open an image or pass its path as the first argument. Open additional images with Ctrl+O. The image tabs below the operation tabs retain independent trees, searches, selections, offsets, extraction paths and mount points. The right panel contains options, profiles and the queue. The bottom panel shows command output.
 
@@ -23,6 +32,8 @@ For the binary tarball, extract it into a new directory and run `./bin/dwarfs-st
 To register file associations, install the archive's `bin` and `share` directories under the same prefix on your PATH, such as `~/.local`. Run `update-mime-database ~/.local/share/mime` and `update-desktop-database ~/.local/share/applications` for that prefix. Choose DwarFS Studio from your file manager for `.dwarfs` and `.dwfs` files.
 
 ### Build from source
+
+Studio uses Rust, [GPUI Kit](https://github.com/longbridge/gpui-kit) and [GPUI Fast](https://github.com/longbridge/gpui-fast). See the [development guide](CONTRIBUTING.md) and [performance checks](docs/performance.md).
 
 Install Rust 1.100.1 or later, Cargo, mise, a C toolchain, pkg-config and the development packages for Wayland, X11, xkbcommon, Fontconfig and Vulkan. The [CI workflow](https://github.com/Retengart/dwarfs-studio/blob/main/.github/workflows/ci.yml) lists the Ubuntu build packages. Follow the [setup instructions](CONTRIBUTING.md) to review and install the pinned tools.
 
@@ -69,7 +80,7 @@ System tools are resolved in `/usr/bin`. The table lists system-build requiremen
 
 **Desktop integration.** No specific desktop environment is required. File dialogs use your session's XDG portal backend. You can also type paths directly into the form fields. Saving a full report requires the file chooser.
 
-**Sandboxing.** Inspection, recompression and extraction require unprivileged user namespaces. If Bubblewrap cannot start, the operation stops. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
+**Sandboxing.** Both editions require Bubblewrap for image browsing, verification, recompression and extraction. Native packages declare this dependency. For standalone binaries, AppImages and tarballs, install the distribution's `bubblewrap` package if `/usr/bin/bwrap` is missing. In **About → Diagnostics**, check **Sandbox test**. If it fails, check whether unprivileged user namespaces are permitted and whether System uses a static `dwarfsck`. Studio stops the affected operation if isolation fails. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
 
 ## Development
 

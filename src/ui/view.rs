@@ -259,7 +259,7 @@ impl Gui {
             Page::Pack | Page::Extract => {
                 row = row.child(
                     Button::new("space")
-                        .ghost()
+                        .outline()
                         .label(l.text(Key::SpaceCheck))
                         .disabled(self.locked() || (page == Page::Extract && !self.image_ready(cx)))
                         .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::check_space))),
@@ -570,7 +570,12 @@ impl Render for Gui {
                 .min_h_0()
                 .min_w_0()
                 .child(self.toolbar(cx));
-            let compact = window.viewport_size().height < px(645.);
+            let log_height = if self.log {
+                log::height(window, false)
+            } else {
+                px(0.)
+            };
+            let compact = window.viewport_size().height - log_height < px(645.);
             // The work area has definite bounds. Dynamic content can be laid out
             // inside it without changing the enclosing navigation layout.
             let slot = StyleRefinement::default().flex_1().min_h_0().w_full();

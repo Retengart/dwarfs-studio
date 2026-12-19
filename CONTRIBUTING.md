@@ -59,3 +59,11 @@ Keep only original, unedited screenshots of the English UI in the repository. Ve
 Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool, system fonts and Mesa lavapipe, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and all three languages at 780 × 520 and 1120 × 744. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
 The required `check` job accepts only successful lint, audit, test and package jobs. JUnit excludes captured output and diagnostic files pass a secret scan before upload. CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
+
+## Release checks in pull requests
+
+On a same-repository PR, CI looks for a seven-day test artifact from the same PR with successful Rust and packaging jobs. The key covers the tracked files and their modes except the [downstream test drivers](.github/scripts/reusable-build.sh). Changing only the installation, Wayland or performance driver reuses those binaries. The downstream jobs, lint and audit still run. A missing match, a fork, a push to main, a scheduled run, a manual dispatch or a release tag triggers a full build. Reused files never enter signing.
+
+CI runs the recovery tests on a disposable 8 MiB tmpfs. They cancel creation at the verification boundary, exhaust the restore filesystem, check the original and retry after freeing space. Do not fill the host filesystem to reproduce this test. The tests do not simulate power loss.
+
+See [performance checks](docs/performance.md) for the measurement protocol and thresholds.

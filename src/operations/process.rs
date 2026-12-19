@@ -38,9 +38,33 @@ fn spawn(cmd: &mut Command, stop: &AtomicBool) -> Result<Child> {
                 thread::sleep(Duration::from_millis(delay));
                 delay *= 2;
             }
-            Err(e) => return Err(format!("{}: {e}", cmd.get_program().to_string_lossy())),
+            Err(e) => return Err(spawn_error(cmd.get_program(), e)),
         }
     }
+}
+
+fn spawn_error(program: &OsStr, error: io::Error) -> String {
+    if program == super::BWRAP && error.kind() == io::ErrorKind::NotFound {
+        return message(Key::SandboxMissing).to_owned();
+    }
+    format!("{}: {error}", program.to_string_lossy())
+}
+
+#[test]
+fn missing_bubblewrap_guidance_is_specific_to_the_sandbox() {
+    let missing = || io::Error::from(io::ErrorKind::NotFound);
+    assert_eq!(
+        spawn_error(OsStr::new(super::BWRAP), missing()),
+        message(Key::SandboxMissing)
+    );
+    assert!(spawn_error(OsStr::new(super::DWARFSCK), missing()).contains(super::DWARFSCK));
+    assert!(
+        spawn_error(
+            OsStr::new(super::BWRAP),
+            io::ErrorKind::PermissionDenied.into()
+        )
+        .contains(super::BWRAP)
+    );
 }
 
 pub(crate) fn checked(
