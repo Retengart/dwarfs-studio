@@ -8,7 +8,7 @@ See [capabilities and limitations](capabilities.md) for the scope of each check.
 
 ## Create and verify an image
 
-1. In **Create**, choose a source folder and a new file outside it. Studio adds `.dwarfs` if you omit the extension. It preserves an explicit extension. Avoid symlinks and directories another user could replace in the source path.
+1. In **Create**, choose a source folder. When the output field is empty, selecting or dropping a folder suggests a sibling image such as `Photos.dwarfs` for `Photos`. Check the proposed name or enter another unused path outside the source. **Check free space** measures the folder containing the new image. It cannot predict the final compressed size. Studio adds `.dwarfs` if you omit the extension. It preserves an explicit extension. Avoid symlinks and directories another user could replace in the source path.
 2. Select **Analyze folder** to check the entire source before filters or input lists. Search by label or value. Copy transfers the filtered rows as tab-separated text. Look for read errors, links, special files, extended attributes and POSIX ACLs. Files using fewer disk blocks than their logical size suggests may be sparse or compressed. Test restoration before deleting originals.
 3. Choose a compression level. The default is 7. Lower levels favor speed. Levels 8 and 9 may use LZMA and slow down reads.
 4. Enable **Verify integrity before saving** to check blocks before publishing a new or recompressed image. This option starts off. A failed check or cancellation before publication leaves the requested destination unused.
