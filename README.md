@@ -80,7 +80,7 @@ System tools are resolved in `/usr/bin`. The table lists system-build requiremen
 
 **Desktop integration.** No specific desktop environment is required. File dialogs use your session's XDG portal backend. You can also type paths directly into the form fields. Saving a full report requires the file chooser.
 
-**Sandboxing.** Inspection, recompression and extraction require unprivileged user namespaces. If Bubblewrap cannot start, the operation stops. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
+**Sandboxing.** Both editions require Bubblewrap for image browsing, verification, recompression and extraction. Native packages declare this dependency. For standalone binaries, AppImages and tarballs, install the distribution's `bubblewrap` package if `/usr/bin/bwrap` is missing. In **About → Diagnostics**, check **Sandbox test**. If it fails, check whether unprivileged user namespaces are permitted and whether System uses a static `dwarfsck`. Studio stops the affected operation if isolation fails. Mount only trusted images. See the [security model](SECURITY.md) for limitations.
 
 ## Development
 

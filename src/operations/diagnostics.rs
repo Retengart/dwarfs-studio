@@ -96,6 +96,14 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
         return Err(message(Key::Cancelled).into());
     }
     add(message(Key::DiagSandbox), sandbox.then(ok));
+    if !sandbox {
+        let hint = if matches!(Path::new(BWRAP).try_exists(), Ok(false)) {
+            Key::SandboxMissing
+        } else {
+            Key::SandboxCheck
+        };
+        add("Bubblewrap", Some(message(hint).to_owned()));
+    }
     add(
         message(Key::DiagFuse),
         std::fs::OpenOptions::new()
