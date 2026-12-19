@@ -12,6 +12,9 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      actions: read
     if: github.repository == 'Retengart/dwarfs-studio'
     uses: ./.github/workflows/ci.yml
     with:
