@@ -570,8 +570,8 @@ impl State {
             })
         });
     }
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn suggested_archive(&self) -> Option<String> {
+
+    pub fn suggested_archive(&self) -> Option<String> {
         if self.options.recompress || !self.field(Field::Archive).is_empty() {
             return None;
         }
