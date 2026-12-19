@@ -31,8 +31,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      name: ${{ steps.previous.outputs.name || 'linux-tests' }}
-      previous: ${{ steps.previous.outputs.run }}
+      name: ${{ steps.copy.outcome == 'success' && 'linux-reused' || steps.previous.outputs.name || 'linux-tests' }}
+      previous: ${{ steps.copy.outcome == 'success' && steps.previous.outputs.run || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +45,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: .github/scripts/reusable-build.sh
+      # Keep the original build reachable if a prior artifact expires during lookup.
+      - name: Fetch prior packages before skipping any builds
+        id: fetch
+        if: steps.previous.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.previous.outputs.name }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run }}
+          path: ${{ runner.temp }}/prior-packages
+      - name: Share verified packages inside this run
+        id: copy
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-reused
+          path: ${{ runner.temp }}/prior-packages
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   lint:
     runs-on: ubuntu-24.04
@@ -174,9 +196,6 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.package.result == 'success' || needs.plan.outputs.previous != '')
-    permissions:
-      contents: read
-      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -186,8 +205,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.plan.outputs.name }}
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.previous || github.run_id }}
           path: release
       - name: Launch native Wayland clients on Weston with a virtual input seat
         run: |
@@ -201,9 +218,6 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.package.result == 'success' || needs.plan.outputs.previous != '')
-    permissions:
-      contents: read
-      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -223,8 +237,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.plan.outputs.name }}
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.previous || github.run_id }}
           path: release
       - name: Install, check desktop integration and remove both editions
         env:
@@ -240,9 +252,6 @@ jobs:
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.package.result == 'success' || needs.plan.outputs.previous != '')
-    permissions:
-      contents: read
-      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -252,8 +261,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.plan.outputs.name }}
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.plan.outputs.previous || github.run_id }}
           path: release
       - uses: ./.github/actions/setup
         with:
