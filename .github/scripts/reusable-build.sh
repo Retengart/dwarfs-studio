@@ -23,7 +23,7 @@ for run in $runs; do
     ' <<<"$info" >/dev/null || continue
     jobs=$(gh api "$api/runs/$run/jobs?per_page=100") || continue
     jq -e '[.jobs[] | select(.conclusion=="success") | .name] |
-        contains(["test","package"])' <<<"$jobs" >/dev/null || continue
+        index("test") != null and index("package") != null' <<<"$jobs" >/dev/null || continue
     echo "Reusing verified test binaries from run $run"
     echo "run=$run" >>"$GITHUB_OUTPUT"
     exit 0
