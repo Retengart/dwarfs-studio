@@ -63,9 +63,9 @@ jobs:
       - name: Test the application library without the desktop toolkit
         run: cargo test --release --locked --no-default-features
       - run: mise run lint:rust
-      - run: mise run test
+      - run: .github/scripts/test-recovery.sh mise run test
       - name: Test the embedded toolchain
-        run: mise run test:bundled
+        run: .github/scripts/test-recovery.sh mise run test:bundled
         env:
           NEXTEST_PROFILE: bundled
       - name: Collect coverage

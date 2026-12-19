@@ -124,6 +124,76 @@ fn restoring_without_the_source_preserves_links_mode_and_modification_time()
     Ok(())
 }
 
+#[test]
+fn cancelled_pack_and_failed_restore_leave_clean_destinations_for_retry()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::sync::atomic::Ordering;
+
+    let mut tools = Tools::default();
+    tools.options.verify_pack = true;
+    let stop = AtomicBool::new(false);
+    let source = tempfile::tempdir()?;
+    let images = tempfile::tempdir()?;
+    let image = images.path().join("backup.dwarfs");
+    let payload = vec![b'x'; 2 * 1024 * 1024];
+    fs::write(source.path().join("payload"), &payload)?;
+    let pack = Operation::Pack {
+        source: source.path().to_owned(),
+        output: image.clone(),
+        level: 0,
+    };
+    // Cancel after mkdwarfs produced a staged image but before verification and publication.
+    let error = pack
+        .clone()
+        .run(&tools, &stop, &mut |update| {
+            if update.pack.is_some_and(|metrics| metrics.verify) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap_err();
+    assert_eq!(error, message(Key::Cancelled));
+    assert!(images.path().read_dir()?.next().is_none());
+    assert!(fs::read(source.path().join("payload"))? == payload);
+    stop.store(false, Ordering::Relaxed);
+    pack.run(&tools, &stop, &mut |_| {})?;
+    source.close()?;
+
+    let scratch = std::env::var_os("DWARFS_RECOVERY_TMPFS").map(PathBuf::from);
+    let destination = match &scratch {
+        Some(dir) => tempfile::tempdir_in(dir)?,
+        None => tempfile::tempdir()?,
+    };
+    let output = destination.path().join("restored");
+    let extract = Operation::Extract {
+        image: image.clone(),
+        output: output.clone(),
+        pattern: String::new(),
+    };
+    if let Some(dir) = &scratch {
+        // Prove the filesystem actually hit ENOSPC, then leave room for a partial write.
+        let original = fs::read(&image)?;
+        assert_eq!(crate::advanced::space(dir), Some(8 * 1024 * 1024));
+        let mut file = tempfile::tempfile_in(dir)?;
+        let mut bytes = std::io::Read::take(std::io::repeat(1), 9 * 1024 * 1024);
+        let error = std::io::copy(&mut bytes, &mut file).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+        file.set_len(7 * 1024 * 1024)?;
+        assert!(
+            crate::advanced::space(dir).is_some_and(|free| free > 0 && free < payload.len() as u64)
+        );
+        extract.clone().run(&tools, &stop, &mut |_| {}).unwrap_err();
+        assert!(destination.path().read_dir()?.next().is_none());
+        assert!(fs::read(&image)? == original);
+        drop(file);
+    }
+    extract.run(&tools, &stop, &mut |_| {})?;
+    assert!(fs::read(output.join("payload"))? == payload);
+    if let Some(dir) = scratch {
+        fs::File::create_new(dir.join("recovered"))?;
+    }
+    Ok(())
+}
+
 fn report_fixture(root: &Path) -> std::result::Result<PathBuf, Box<dyn std::error::Error>> {
     let tools = Tools::default();
     let source = root.join("input");
