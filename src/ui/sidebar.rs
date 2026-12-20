@@ -378,11 +378,7 @@ fn language_search_uses_native_names_and_codes() {
 impl Gui {
     pub(super) fn image_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let mut row = h_flex()
-            .flex_row_dir(cx)
-            .id("images")
             .h(px(IMAGE_TAB_HEIGHT))
-            .overflow_x_scroll()
-            .flex_none()
             .gap_1()
             .px_2()
             .py_1()
@@ -463,6 +459,6 @@ impl Gui {
                     ),
             );
         }
-        row
+        scrolling_row("images", row, cx)
     }
 }

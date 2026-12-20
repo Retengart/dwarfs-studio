@@ -73,14 +73,7 @@ impl Gui {
             if self.state.browser().over_limit {
                 area = area.child(div().flex_1().p_3().child(l.text(Key::TreeLimit)));
             } else {
-                let mut tools = h_flex()
-                    .flex_row_dir(cx)
-                    .id("tree-tools")
-                    .overflow_x_scroll()
-                    .px_3()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .h(px(32.));
+                let mut tools = h_flex().px_3().gap_1().h(px(32.));
                 for (id, key, instruction) in [
                     ("by-name", Key::TreeByName, "sort:name"),
                     ("by-size", Key::TreeBySize, "sort:size"),
@@ -128,7 +121,7 @@ impl Gui {
                     );
                 }
                 area = area
-                    .child(tools)
+                    .child(scrolling_row("tree-tools", tools, cx))
                     .when(self.state.browser().search_failed, |area| {
                         area.child(
                             div()

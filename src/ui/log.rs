@@ -359,7 +359,7 @@ impl Render for OutputPanel {
                             Button::new("report-prev")
                                 .xsmall()
                                 .ghost()
-                                .label("‹")
+                                .label(if LayoutDirection::global(cx).is_rtl() { "›" } else { "‹" })
                                 .tooltip(l.text(Key::DetailPrevious))
                                 .disabled(self.report_page == 0)
                                 .on_click(cx.listener(|g, _, w, cx| {
@@ -376,7 +376,7 @@ impl Render for OutputPanel {
                             Button::new("report-next")
                                 .xsmall()
                                 .ghost()
-                                .label("›")
+                                .label(if LayoutDirection::global(cx).is_rtl() { "‹" } else { "›" })
                                 .tooltip(l.text(Key::DetailNext))
                                 .disabled(self.report_page + 1 >= self.report_ranges.len())
                                 .on_click(cx.listener(|g, _, w, cx| {
@@ -467,10 +467,7 @@ impl Render for OutputPanel {
                     ),
             )
             .when(comparison, |panel| {
-                let mut actions = h_flex().flex_row_dir(cx)
-                    .id("comparison-actions")
-                    .overflow_x_scroll()
-                    .flex_none()
+                let mut actions = h_flex()
                     .h(px(38.))
                     .gap_1();
                 for (id, key, filter) in [
@@ -523,13 +520,10 @@ impl Render for OutputPanel {
                         );
                     }
                 }
-                panel.child(actions)
+                panel.child(scrolling_row("comparison-actions", actions, cx))
             })
             .when_some(section, |panel, active| {
-                let mut tabs = h_flex().flex_row_dir(cx)
-                    .id("detail-tabs")
-                    .overflow_x_scroll()
-                    .flex_none()
+                let mut tabs = h_flex()
                     .h(px(38.))
                     .gap_1();
                 for (section, title) in [
@@ -586,7 +580,7 @@ impl Render for OutputPanel {
                             })),
                     );
                 }
-                panel.child(tabs)
+                panel.child(scrolling_row("detail-tabs", tabs, cx))
             })
             .child(body)
             .into_any_element()

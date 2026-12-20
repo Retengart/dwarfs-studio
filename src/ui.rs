@@ -56,6 +56,15 @@ enum Edit {
 const TAB_HEIGHT: f32 = 42.;
 const IMAGE_TAB_HEIGHT: f32 = 33.;
 const STATUS_HEIGHT: f32 = 33.;
+// GPUI scrolls from the physical left edge. Reverse only the content so
+// overflowing RTL controls stay inside the scrollable range.
+fn scrolling_row(id: &'static str, row: gpui_kit::Div, cx: &App) -> impl IntoElement + 'static {
+    h_flex()
+        .id(id)
+        .overflow_x_scroll()
+        .flex_none()
+        .child(row.flex_row_dir(cx).min_w_full().flex_none())
+}
 type Save = Box<dyn FnOnce() -> std::io::Result<library::Library> + Send>;
 
 struct Gui {
