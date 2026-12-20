@@ -951,6 +951,61 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn upgrade_preserves_profiles_and_starts_saved_jobs_only_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let library = root.join("library.json");
+        let queue = root.join("queue.json");
+        // Use the previous writer's files instead of reserializing with current defaults.
+        let profile = include_bytes!("../../tests/fixtures/upgrade/library.json");
+        fs::write(&library, profile).unwrap();
+        let saved: crate::library::Library = crate::library::read(&library).unwrap();
+        assert_eq!(saved.language(), Some(Language::German));
+        assert!(saved.light && !saved.remember);
+        let (level, options) = &saved.profiles["Verified archive"];
+        assert_eq!(level, "1");
+        assert!(options.verify_pack && options.privacy);
+
+        let jobs = include_str!("../../tests/fixtures/upgrade/queue.json")
+            .replace("/studio-test/", &format!("{}/", root.display()));
+        fs::write(&queue, &jobs).unwrap();
+        let mut state = State::new(None);
+        state.load_queue(queue.clone()).unwrap();
+        assert!(!state.busy());
+        assert_eq!(state.queued().len(), 2);
+        let inputs = [("Photos", 1), ("Notes", 4)];
+        for (job, (name, expected)) in state.queue.jobs.iter().zip(inputs) {
+            let Operation::Pack {
+                source,
+                output,
+                level,
+            } = &job.operation
+            else {
+                panic!("expected a saved creation job");
+            };
+            assert_eq!(source, &root.join(name));
+            assert_eq!(output, &root.join(name).with_extension("dwarfs"));
+            assert_eq!(*level, expected);
+            assert!(job.tools.options.verify_pack);
+            assert!(!output.exists());
+            fs::create_dir(source).unwrap();
+            fs::write(source.join("sample.txt"), name).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&queue).unwrap(), jobs);
+        state.next();
+        wait(&mut state);
+        assert_eq!(state.status, Status::Done, "{}", state.output);
+        for (name, _) in inputs {
+            assert!(root.join(name).with_extension("dwarfs").is_file());
+        }
+        let mut reopened = State::new(None);
+        reopened.load_queue(queue).unwrap();
+        assert!(reopened.unfinished_job().is_none());
+        assert_eq!(reopened.queued().len(), 0);
+        assert_eq!(fs::read(library).unwrap(), profile);
+    }
+
+    #[test]
     fn versioned_files_require_a_verification_aware_reader_and_migrate_only_known_formats() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("queue.json");
