@@ -485,6 +485,7 @@ impl Browser {
                     .get(index + 1)
                     .is_some_and(|e| e.depth > entry.depth),
             selectable: entry.selectable,
+            previewable: entry.regular && entry.size.is_some(),
             selected: entry.selectable && self.checked(index),
             size: self.entries.outline[index].size(),
             files: self.entries.outline[index].files,
@@ -511,6 +512,7 @@ pub struct Row {
     pub expanded: bool,
     pub foldable: bool,
     pub selectable: bool,
+    pub previewable: bool,
     pub selected: bool,
     pub size: Option<u64>,
     pub mode: Option<String>,
@@ -676,6 +678,27 @@ mod tests {
         let mut first = first;
         first.update(result);
         assert_eq!(first.row(0).unwrap().name, "ΟΣ");
+    }
+
+    #[test]
+    fn preview_requires_a_regular_file_with_known_size_in_both_indexes() {
+        let listing = br#"{"root":{"type":"directory","inodes":[
+            {"type":"directory","name":"dir","inodes":[
+                {"type":"file","name":"empty","size":0},
+                {"type":"file","name":"unknown"},
+                {"type":"link","name":"alias","size":4}
+            ]}
+        ]}}"#;
+        for budget in [usize::MAX, 0] {
+            let mut tree = Browser::parse_with_budget(&listing[..], budget).unwrap();
+            assert_eq!(tree.disk_backed(), budget == 0);
+            tree.update(Action::Expand(0));
+            for (pos, expected) in [false, true, false, false].into_iter().enumerate() {
+                assert_eq!(tree.row(pos).unwrap().previewable, expected);
+            }
+            tree.update(Action::Search("empty".into()));
+            assert!(tree.row(0).unwrap().previewable);
+        }
     }
 
     #[test]

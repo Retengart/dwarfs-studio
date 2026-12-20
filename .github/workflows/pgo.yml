@@ -1,0 +1,89 @@
+name: Desktop PGO
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/pgo.yml
+      - .github/scripts/pgo.py
+      - scripts/portable-build.sh
+      - scripts/build.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-pgo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, system, bundled]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - name: Build portable executables from the same commit
+        env:
+          VARIANT: ${{ matrix.variant }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+          STUDIO_PORTABLE: '1'
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-xlib
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
+          mkdir binaries
+          if [[ $VARIANT == baseline ]]; then
+            mise run build
+            mise run build:bundled
+            mv dist/bin/dwarfs-studio binaries/system-baseline
+            mv dist/bin/dwarfs-studio-bundled binaries/bundled-baseline
+          else
+            mise exec -- scripts/build.sh "$VARIANT" --pgo
+            mv dist/bin/dwarfs-studio* "binaries/$VARIANT-candidate"
+          fi
+          sha256sum binaries/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.variant }}
+          path: binaries/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: binaries
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - name: Compare both UPX editions with and without PGO
+        run: |
+          chmod +x binaries/*
+          stat -c '%n %s' binaries/*
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP"
+          timeout 720 xvfb-run -a -s '-screen 0 1280x900x24' python3 .github/scripts/pgo.py compare binaries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('pgo-*.json') != ''
+        with:
+          name: pgo-measurements
+          path: pgo-*.json
+          retention-days: 30

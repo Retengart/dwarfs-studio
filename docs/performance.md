@@ -22,3 +22,21 @@ Use an isolated Linux x86-64 runner with the [desktop test environment](../.gith
 .github/scripts/fetch-baseline.sh previous
 bash .github/scripts/test-performance.sh /path/to/candidate-downloads previous
 ```
+
+## Desktop profile-guided optimization
+
+Run [Desktop PGO](../.github/workflows/pgo.yml) on a branch to compare portable System and Bundled binaries from the same commit. The workflow also runs on pull requests that change the PGO build or training scripts. Release packaging keeps its regular ThinLTO settings.
+
+The optional build uses the same Jammy builder as packaging. With the [desktop prerequisites](../.github/actions/setup/action.yml), Python Xlib for the system interpreter and the matching Rust llvm-tools-preview installed, run the following in a fresh checkout on a Linux x86-64 runner.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target" STUDIO_PORTABLE=1
+cargo fetch --locked --target x86_64-unknown-linux-gnu
+docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
+mise exec -- scripts/build.sh system --pgo
+mise exec -- scripts/build.sh bundled --pgo
+```
+
+Each edition trains its own instrumented executable on 8,192 generated files under Xvfb. Use a trusted checkout on an isolated runner because training executes the program on the host. PGO builds sharing a Cargo target directory use `flock` to serialize training and publication. The driver opens the tree, scrolls, sends a search and closes the window normally so LLVM can write the profile. The second build uses that profile before the usual ABI and UPX checks. Profiles stay on the build runner.
+
+The comparison uses the 4,096-file fixture and a separate image with 65,536 paths longer than 2 KiB to exercise the SQLite index. The `pgo-measurements` artifact contains timings, memory, byte counts and hashes for each pair. The existing regression limits apply to these comparisons. Passing them alone does not establish a speedup.

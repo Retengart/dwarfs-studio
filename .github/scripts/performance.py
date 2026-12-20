@@ -27,6 +27,10 @@ def fixture(work):
         folder.mkdir()
         for j in range(64):
             (folder / f"document-{j:02}.txt").write_text(f"Document {i}/{j}\n" * 64)
+    return pack(work, source)
+
+
+def pack(work, source):
     image = work / "sample.dwarfs"
     subprocess.run(
         ["/usr/bin/mkdwarfs", "-i", source, "-o", image, "-l", "1", "--no-history"],
@@ -35,7 +39,7 @@ def fixture(work):
     return image
 
 
-def measure(binary, image):
+def measure(binary, image, train=None):
     with tempfile.TemporaryDirectory(dir=image.parent) as config:
         library = Path(config) / "dwarfs-studio/library.json"
         library.parent.mkdir()
@@ -58,7 +62,7 @@ def measure(binary, image):
                                 "--pid",
                                 str(app.pid),
                             ],
-                            stdout=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE,
                             check=False,
                             timeout=3,
                         )
@@ -69,6 +73,9 @@ def measure(binary, image):
                     raise RuntimeError(f"{binary.name} did not open the test image")
                 elapsed = time.monotonic() - start
                 time.sleep(0.75)
+                if train:
+                    train(app, int(window.stdout.splitlines()[0]))
+                    return
                 status = Path(f"/proc/{app.pid}/status").read_text()
                 memory = {
                     line.split(":")[0]: int(line.split()[1]) / 1024
@@ -99,15 +106,15 @@ def compare(edition, samples, tag):
     return failures
 
 
-def main(work, tag):
-    image = fixture(work)
-    report = {"baseline": tag, "files": 4096, "limits": LIMITS, "failures": []}
+def benchmark(work, tag, image, files, output):
+    report = {"baseline": tag, "files": files, "limits": LIMITS, "failures": []}
     for edition in ("system", "bundled"):
         samples = {}
         for variant in ("baseline", "candidate"):
             binary = work / f"{edition}-{variant}"
             samples[variant] = {
                 "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "bytes": binary.stat().st_size,
                 "warmup": measure(binary, image),
                 "runs": [],
             }
@@ -122,10 +129,10 @@ def main(work, tag):
             }
         report[edition] = samples
         report["failures"].extend(compare(edition, samples, tag))
-    Path("performance.json").write_text(json.dumps(report, indent=2) + "\n")
+    Path(output).write_text(json.dumps(report, indent=2) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a") as out:
-            print("### Opening an image with 4,096 files", file=out)
+            print(f"### Opening an image with {files:,} files", file=out)
             print(f"Median of {ROUNDS} measured runs after warmup.", file=out)
             print(f"| Edition | Metric | {tag} | Candidate | Change |", file=out)
             print("|---|---|---:|---:|---:|", file=out)
@@ -138,9 +145,15 @@ def main(work, tag):
                         f"| {edition} | {key} | {baseline:.2f} | {candidate:.2f} | {delta:+.1f}% |",
                         file=out,
                     )
-    if report["failures"]:
-        raise SystemExit("Performance regression: " + ", ".join(report["failures"]))
+    return [f"{files:,} files, {failure}" for failure in report["failures"]]
+
+
+def check_regressions(failures):
+    if failures:
+        raise SystemExit("Performance regression: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2])
+    work = Path(sys.argv[1])
+    failures = benchmark(work, sys.argv[2], fixture(work), 4096, "performance.json")
+    check_regressions(failures)
