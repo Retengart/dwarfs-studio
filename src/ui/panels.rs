@@ -39,7 +39,7 @@ impl Gui {
                                         || !s.can_run(action)
                                         || (s.page != Page::Pack && self.image_draft(cx)),
                                 )
-                                .label(action.label_in(l))
+                                .label(labels::operation_label(s, action))
                                 .on_click(cx.listener(move |g, _, w, cx| {
                                     g.edit_queue(w, cx, |s| s.enqueue_async(action));
                                 })),
@@ -188,7 +188,7 @@ impl Gui {
                         .child(
                             div()
                                 .text_color(cx.theme().primary)
-                                .child(action.label_in(l)),
+                                .child(labels::operation_label(s, action)),
                         )
                         .child(div().font_family("monospace").text_xs().child(preview));
                 }

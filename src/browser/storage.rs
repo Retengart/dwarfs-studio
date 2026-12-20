@@ -44,6 +44,17 @@ fn store(db: &Connection, i: usize, entry: &Entry) -> rusqlite::Result<()> {
 }
 
 impl Rows {
+    pub fn subtree_end(&self, i: usize) -> usize {
+        let row = &self.outline[i];
+        let mut end = i + 1;
+        if row.directory {
+            while end < self.outline.len() && self.outline[end].depth > row.depth {
+                end += 1;
+            }
+        }
+        end
+    }
+
     pub fn spill(&mut self, stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
         if self.disk.is_some() {
             return Ok(());

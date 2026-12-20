@@ -586,6 +586,15 @@ fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_co
             .contains(state.language.text(Key::SpaceOriginal))
     );
     state.update_browser(Select(0));
+    // Clearing the folder also clears the earlier mark on a. Only copy remains.
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 1,
+            bytes: Some(3000)
+        }
+    );
+    state.update_browser(Select(1));
     assert_eq!(
         state.browser.selection_totals(),
         SelectionTotals {

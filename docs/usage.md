@@ -85,7 +85,7 @@ Privacy and explicit metadata overrides require **All** or **Metadata**. During 
 
 ## Browse and compare
 
-**Inspect** opens the tree automatically. In **Extract**, select **Browse files**. Queries include collapsed folders. Try `ext:png min:1MiB max:10MiB`, `type:file sort:size`, `type:dir sort:size` or `sort:name`. Folder sizes sum logical file sizes. **Select all** and **Invert** operate on displayed rows. Selecting a folder includes its descendants. Narrow the selection if the command budget is exceeded. Allow around 1 MiB overall and 128 KiB per escaped pattern.
+**Inspect** opens the tree automatically. In **Extract**, select **Browse files**. Queries include collapsed folders. Try `ext:png min:1MiB max:10MiB`, `type:file sort:size`, `type:dir sort:size` or `sort:name`. Folder sizes sum logical file sizes. **Select all** and **Invert** operate on displayed rows. Selecting a folder checks its descendants, including hidden ones. Uncheck a file or subfolder to exclude it. A folder and its visible children are inverted only once. If a change would exceed the command budget, Studio keeps the previous selection and blocks extraction. Clear the selection and choose smaller groups. Allow around 1 MiB overall and 128 KiB per escaped pattern.
 
 Right-click a row to inspect properties, copy a path, change selection or preview a file. Preview supports UTF-8 text up to 256 KiB and PNG, JPEG, GIF and WebP up to 8 MiB and 4,096 pixels on either axis. Animated files show the first frame. Press **Esc** to return.
 
@@ -106,11 +106,11 @@ The active image is the first source. The other image or local folder is the sec
 
 Status filters cover the entire index. The screen shows complete totals and up to 20 KiB of matching path rows with available before and after sizes. Text search and copy operate on the displayed report. CSV and JSON include all statuses. The `path_hex` field preserves exact path bytes. CSV protects formula prefixes with an apostrophe.
 
-The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, independently of the display filter. Review the selection before extracting. Local folders cannot be selected as an extraction source. If a changed path cannot be represented in the tree, use the full export to inspect its exact path bytes. A failed export keeps the comparison available for retry. If the image changes after selection, reload its tree and repeat the comparison before extracting. Older queued selections without an image identity cannot detect a replacement. Recreate those selections if the image may have changed.
+The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, regardless of report filters and text search. If there are too many changes for one command, select smaller groups in the image tree. Review the selection before extracting. Local folders cannot be selected as an extraction source. If a changed path cannot be represented in the tree, use the full export to inspect its exact path bytes. A failed export keeps the comparison available for retry. If the image changes after selection, reload its tree and repeat the comparison before extracting. Older queued selections without an image identity cannot detect a replacement. Recreate those selections if the image may have changed.
 
 ## Extract and mount
 
-Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, Studio extracts everything except devices and special files. Empty directories cannot be selected individually.
+Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files. Empty directories cannot be selected individually.
 
 Check free space first. Choose an output path in an existing, accessible folder. If Studio cannot measure free space, it explains why and still shows the selection totals. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
 

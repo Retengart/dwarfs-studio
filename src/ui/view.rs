@@ -192,16 +192,8 @@ impl Gui {
         primary: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + 'static {
-        let l = self.state.language;
-        let label = match a {
-            Action::Pack if self.state.options().recompress => l.text(Key::SaveCopy).to_owned(),
-            Action::Extract if self.state.browser().selected_count() > 0 => {
-                l.text(Key::TreeExtract).to_owned()
-            }
-            _ => a.label_in(l).to_owned(),
-        };
         Button::new(format!("run-{a:?}"))
-            .label(label)
+            .label(labels::operation_label(&self.state, a))
             .map(|b| {
                 if primary {
                     b.primary().icon(sidebar::symbol(self.state.page))
