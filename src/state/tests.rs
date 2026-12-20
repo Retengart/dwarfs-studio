@@ -64,6 +64,26 @@ fn only_successful_publication_replaces_the_selected_image() {
 }
 
 #[test]
+fn command_preview_uses_the_current_language_without_changing_the_callers_locale() {
+    let mut state = State::new(None);
+    state.set_field(Field::Source, "/source".into());
+    state.set_field(Field::Archive, "/out.dwarfs".into());
+    state.edit_options(|o| o.resolution = "0s".into());
+    let original = locale::worker_language();
+    for language in Language::ALL {
+        state.language = language;
+        let error = state.preview(Action::Pack).unwrap_err();
+        assert_eq!(state.enqueue(Action::Pack).unwrap_err(), error);
+        assert_eq!(
+            error,
+            language.text(Key::AdvResolutionError),
+            "{}",
+            language.code()
+        );
+        assert_eq!(locale::worker_language(), original);
+    }
+}
+#[test]
 fn worker_uses_the_language_at_launch_even_after_the_user_switches_language() {
     let mut state = State::new(None);
     state.language = Language::German;

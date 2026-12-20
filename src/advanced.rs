@@ -407,7 +407,7 @@ impl Options {
             ) || !digits.bytes().all(|b| b.is_ascii_digit())
                 || digits.parse::<u32>().unwrap_or(0) == 0
             {
-                return Err(message(Key::AdvResolution).into());
+                return Err(message(Key::AdvResolutionError).into());
             }
             cmd.arg("--time-resolution").arg(&self.resolution);
         }

@@ -230,6 +230,7 @@ adv-categories = Sınıflandırıcılar (uygulama sırasıyla)
 adv-file-hash = Tekilleştirme için özet algoritması (none = kapalı)
 adv-order = Veri sırası
 adv-resolution = Zaman damgası çözünürlüğü
+adv-resolution-error = Sıfırdan büyük bir zaman aralığı girin, örneğin 1s.
 adv-offset = Kalıp başlangıç konumu (bayt)
 adv-disk-writers = Ek disk yazma iş parçacıkları
 adv-archive-filter = Arşiv sıkıştırma süzgeci
@@ -318,6 +319,7 @@ scan-acl = Bunlardan POSIX ACL içerenler
 scan-errors = Okuma veya üst veri hataları
 scan-allocated = Dosya verilerine ayrılan alan (sabit bağlantılı dosyalar bir kez sayılır)
 scan-warning = Asıl dosyaları silmeden önce geri yüklemeyi deneyin. Genişletilmiş öznitelikler, ACL’ler, özel dosyalar ve seyrek dosya düzeni kaybolabilir.
+metadata-warning = ACL’ler, genişletilmiş öznitelikler ve bazı zaman damgaları kaybolabilir. Özgün dosyaları silmeden önce geri yüklemeyi sınayın.
 compare-images = Etkin kalıpla bu sekmedeki kalıbı karşılaştır
 comparison-scope = Yollar, türler, boyutlar, izinler ve varsa UID, GID, mtime ile bağlantı hedefleri karşılaştırıldı. Dosya içerikleri denetlenmedi.
 pack-growth = Boyut artışı

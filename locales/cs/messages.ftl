@@ -232,6 +232,7 @@ adv-categories = Pořadí klasifikátorů
 adv-file-hash = Algoritmus hashování pro deduplikaci (none = vypnuto)
 adv-order = Pořadí dat
 adv-resolution = Rozlišení časových značek
+adv-resolution-error = Zadejte kladný časový interval, například 1s.
 adv-offset = Posun obrazu (bajty)
 adv-disk-writers = Další vlákna pro zápis na disk
 adv-archive-filter = Filtr komprese archivu
@@ -320,6 +321,7 @@ scan-acl = Z toho s POSIX ACL
 scan-errors = Chyby čtení nebo metadat
 scan-allocated = Místo na disku bez opakovaného započítání pevných odkazů
 scan-warning = Před smazáním originálů ověřte, že je lze správně obnovit. Rozšířené atributy, ACL, speciální soubory a řídké rozložení dat se nemusí zachovat.
+metadata-warning = Seznamy ACL, rozšířené atributy a některá časová razítka se mohou ztratit. Před smazáním originálů vyzkoušejte obnovu.
 compare-images = Porovnat aktivní obraz s obrazem na této kartě
 comparison-scope = Cesty, typy, velikosti, oprávnění a dostupné údaje UID, GID, mtime a cíle odkazů. Obsah souborů nebyl ověřen.
 pack-growth = Nárůst velikosti

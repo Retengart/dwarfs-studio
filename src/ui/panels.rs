@@ -55,6 +55,7 @@ impl Gui {
                             .outline()
                             .disabled(self.locked() || (pack && s.options().recompress))
                             .label(l.text(label))
+                            .tooltip(l.text(label))
                             .on_click(cx.listener(move |g, _, w, cx| g.pick_batch(pack, w, cx))),
                     );
                 }

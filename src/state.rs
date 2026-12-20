@@ -355,8 +355,10 @@ impl State {
         })
     }
     pub fn preview(&self, action: Action) -> Result<String, String> {
-        let op = self.operation(action)?;
-        op.preview(&self.for_operation(&op)?)
+        locale::with_language(self.language, || {
+            let op = self.operation(action)?;
+            op.preview(&self.for_operation(&op)?)
+        })
     }
     pub fn clear_report(&mut self) {
         self.comparison = None;

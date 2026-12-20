@@ -127,6 +127,7 @@ fn translated_help_preserves_user_input_syntax() {
                 "ext:png min:1MiB max:10MiB type:dir sort:size type:file sort:name",
             ),
             (Key::AdvFileHash, "none"),
+            (Key::AdvResolutionError, "1s"),
             (Key::AdvPreloadError, "hotness"),
             (Key::HintAttributes, "user.*"),
             (Key::UserOnly, "user.*"),

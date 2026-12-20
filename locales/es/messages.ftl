@@ -200,6 +200,7 @@ adv-categories = Clasificadores en orden de aplicación
 adv-file-hash = Algoritmo hash de deduplicación (none = desactivado)
 adv-order = Orden de los datos
 adv-resolution = Resolución de las marcas de tiempo
+adv-resolution-error = Introduce un intervalo de tiempo positivo, por ejemplo 1s.
 adv-offset = Desplazamiento de la imagen (bytes)
 adv-disk-writers = Hilos adicionales de escritura en disco
 adv-archive-filter = Filtro de compresión del archivo de salida
@@ -288,6 +289,7 @@ scan-acl = De los anteriores, con ACL de POSIX
 scan-errors = Errores de lectura o de metadatos
 scan-allocated = Espacio asignado, contando una sola vez cada archivo con enlaces físicos
 scan-warning = Comprueba la restauración antes de eliminar los originales. Pueden perderse los atributos extendidos, las ACL, los archivos especiales y la estructura de los archivos dispersos.
+metadata-warning = Pueden perderse las ACL, los atributos extendidos y algunas marcas de tiempo. Comprueba la restauración antes de eliminar los originales.
 compare-images = Comparar la imagen activa con la de esta pestaña
 comparison-scope = Rutas, tipos, tamaños, permisos y, si están disponibles, UID, GID, mtime y destinos de enlaces. No se comprobó el contenido de los archivos.
 pack-growth = Aumento de tamaño

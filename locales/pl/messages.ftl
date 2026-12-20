@@ -232,6 +232,7 @@ adv-categories = Kolejność klasyfikatorów
 adv-file-hash = Algorytm skrótu do deduplikacji (none = wył.)
 adv-order = Kolejność danych
 adv-resolution = Rozdzielczość znaczników czasu
+adv-resolution-error = Podaj dodatni przedział czasu, na przykład 1s.
 adv-offset = Przesunięcie obrazu (bajty)
 adv-disk-writers = Dodatkowe wątki zapisu na dysk
 adv-archive-filter = Filtr kompresji archiwum
@@ -320,6 +321,7 @@ scan-acl = W tym z listami ACL POSIX
 scan-errors = Błędy odczytu lub metadanych
 scan-allocated = Miejsce zajęte na dysku bez wielokrotnego liczenia dowiązań twardych
 scan-warning = Przed usunięciem oryginałów sprawdź, czy da się je poprawnie przywrócić. Mogą zostać utracone atrybuty rozszerzone, listy ACL, pliki specjalne i rzadki układ danych.
+metadata-warning = Listy ACL, atrybuty rozszerzone i niektóre znaczniki czasu mogą zostać utracone. Przed usunięciem oryginałów sprawdź odtwarzanie.
 compare-images = Porównaj aktywny obraz z obrazem na tej karcie
 comparison-scope = Ścieżki, typy, rozmiary, uprawnienia oraz dostępne UID, GID, mtime i cele dowiązań. Nie sprawdzono zawartości plików.
 pack-growth = Wzrost rozmiaru

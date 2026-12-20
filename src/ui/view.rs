@@ -362,6 +362,9 @@ impl Gui {
                     } else {
                         labels::hint(p, l)
                     }))
+                    .when(matches!(p, Page::Pack | Page::Extract), |v| {
+                        v.child(div().text_xs().child(l.text(Key::MetadataWarning)))
+                    })
                     .when(rewrite, |v| {
                         v.child(div().text_color(cx.theme().primary).child(format!(
                             "{}: {}",
