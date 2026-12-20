@@ -375,11 +375,7 @@ impl Gui {
             move |gui: &Gui| gui.tree_revision == revision && gui.in_tree() && !gui.locked();
         let l = self.state.language;
         let busy = self.locked();
-        let preview = self
-            .state
-            .browser()
-            .properties(index)
-            .is_some_and(|e| e.regular && e.size.is_some());
+        let preview = row.previewable;
         let selectable = row.selectable;
         Some(
             h_flex()
