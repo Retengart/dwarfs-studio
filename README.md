@@ -42,7 +42,7 @@ mise run build
 ./dist/bin/dwarfs-studio
 ```
 
-For the self-contained DwarFS toolchain use `mise run build:bundled` and start `./dist/bin/dwarfs-studio-bundled`. Both release commands require UPX 5.3.0 and compress with `-9 --no-lzma`. Cargo's intermediate files under target/ are for development only.
+For the self-contained DwarFS toolchain use `mise run build:bundled` and start `./dist/bin/dwarfs-studio-bundled`. Both release commands require UPX 5.3.1 and compress with `-9 --no-lzma`. Cargo's intermediate files under target/ are for development only.
 
 ## Working with images
 

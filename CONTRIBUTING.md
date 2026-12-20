@@ -4,7 +4,7 @@ DwarFS Studio is a Rust library and a Linux desktop executable in one package. T
 
 ## Local setup
 
-Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.9, a C compiler and the system packages in the [CI setup](.github/actions/setup/action.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
+Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.14, a C compiler and the system packages in the [CI setup](.github/actions/setup/action.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
 
 ```sh
 rustup component add clippy rustfmt llvm-tools-preview
@@ -59,6 +59,8 @@ Keep only original, unedited screenshots of the English UI in the repository. Ch
 Include a test that would fail without the change. On Linux with Xvfb, xauth, xdotool, system fonts and Mesa lavapipe, run `mise exec -- .github/scripts/test-package.sh` after packaging to check both archives. Run `mise run check` and `mise run test:bundled` and report any unavailable tools or skipped tests. For UI changes, verify both themes and the [supported languages](docs/translations.md#available-languages) at 780 × 520 and 1120 × 744. Exercise scrolling, keyboard search, cancellation, error recovery and long filenames. Use disposable files for attribute writes and a trusted test image for manual mount tests. Confirm that the mount disappears after unmounting.
 
 The required `check` job accepts only successful lint, audit, test and package jobs. JUnit excludes captured output and diagnostic files pass a secret scan before upload. CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
+
+The audit job lists unmaintained crates in the GitHub Actions summary, including transitive dependencies. Review their dependency paths with `cargo tree -i <crate>`. The existing cargo-deny policy still rejects unmaintained direct dependencies and known vulnerabilities.
 
 ## Release checks in pull requests
 

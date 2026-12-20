@@ -102,12 +102,12 @@ url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellche
 url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569156"
 
 [[tools.upx]]
-version = "5.3.0"
+version = "5.3.1"
 backend = "aqua:upx/upx"
-specifiers = ["5.3.0"]
+specifiers = ["5.3.1"]
 
 [tools.upx."platforms.linux-x64"]
-checksum = "sha256:79cea8a50b6fa102d10c7b79a419cd77dead3cc2d78661de2dc5e5815dc505c1"
+checksum = "sha256:a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad"
 checksum_source = "mise-versions"
-url = "https://github.com/upx/upx/releases/download/v5.3.0/upx-5.3.0-amd64_linux.tar.xz"
-url_api = "https://api.github.com/repos/upx/upx/releases/assets/685389635"
+url = "https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz"
+url_api = "https://api.github.com/repos/upx/upx/releases/assets/796083665"
