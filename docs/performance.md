@@ -37,6 +37,6 @@ mise exec -- scripts/build.sh system --pgo
 mise exec -- scripts/build.sh bundled --pgo
 ```
 
-Each edition trains its own instrumented executable on 8,192 generated files under Xvfb. The driver opens the tree, scrolls, sends a search and closes the window normally so LLVM can write the profile. The second build uses that profile before the usual ABI and UPX checks. Profiles stay on the build runner.
+Each edition trains its own instrumented executable on 8,192 generated files under Xvfb. Use a trusted checkout on an isolated runner because training executes the program on the host. PGO builds sharing a Cargo target directory use `flock` to serialize training and publication. The driver opens the tree, scrolls, sends a search and closes the window normally so LLVM can write the profile. The second build uses that profile before the usual ABI and UPX checks. Profiles stay on the build runner.
 
 The comparison uses the 4,096-file fixture and a separate image with 65,536 paths longer than 2 KiB to exercise the SQLite index. The `pgo-measurements` artifact contains timings, memory, byte counts and hashes for each pair. The existing regression limits apply to these comparisons. Passing them alone does not establish a speedup.

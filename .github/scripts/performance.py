@@ -145,10 +145,15 @@ def benchmark(work, tag, image, files, output):
                         f"| {edition} | {key} | {baseline:.2f} | {candidate:.2f} | {delta:+.1f}% |",
                         file=out,
                     )
-    if report["failures"]:
-        raise SystemExit("Performance regression: " + ", ".join(report["failures"]))
+    return [f"{files:,} files, {failure}" for failure in report["failures"]]
+
+
+def check_regressions(failures):
+    if failures:
+        raise SystemExit("Performance regression: " + ", ".join(failures))
 
 
 if __name__ == "__main__":
     work = Path(sys.argv[1])
-    benchmark(work, sys.argv[2], fixture(work), 4096, "performance.json")
+    failures = benchmark(work, sys.argv[2], fixture(work), 4096, "performance.json")
+    check_regressions(failures)

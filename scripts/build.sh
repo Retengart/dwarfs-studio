@@ -12,6 +12,10 @@ name=dwarfs-studio
 if (( $# > 1 )); then
     [[ $# == 2 && $2 == --pgo && $1 != test-bundled && ${STUDIO_PORTABLE:-} == 1 ]] ||
         { echo 'Expected a portable system or bundled build with --pgo' >&2; exit 2; }
+    # Cargo releases its lock between builds. Keep the shared executable
+    # paired with its edition through training, recompilation and installation.
+    exec {pgo_lock}>"$target/.studio-pgo.lock"
+    flock "$pgo_lock"
 fi
 case ${1:-system} in
     system) ;;

@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from performance import benchmark, fixture, measure, pack
+from performance import benchmark, check_regressions, fixture, measure, pack
 
 
 def train(app, window_id):
@@ -63,9 +63,16 @@ if __name__ == "__main__":
             measure(Path(sys.argv[2]), pack(work, source), train=train)
         elif sys.argv[1] == "compare":
             binaries = Path(sys.argv[2])
-            benchmark(binaries, "ThinLTO", fixture(work), 4096, "pgo-small.json")
+            failures = benchmark(
+                binaries, "ThinLTO", fixture(work), 4096, "pgo-small.json"
+            )
             large = work / "holdout"
             large.mkdir()
-            benchmark(binaries, "ThinLTO", large_image(large), 65536, "pgo-large.json")
+            failures.extend(
+                benchmark(
+                    binaries, "ThinLTO", large_image(large), 65536, "pgo-large.json"
+                )
+            )
+            check_regressions(failures)
         else:
             raise SystemExit("Expected train or compare")
