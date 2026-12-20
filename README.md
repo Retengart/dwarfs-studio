@@ -3,17 +3,19 @@
 [![Linux CI](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Retengart/dwarfs-studio)](https://github.com/Retengart/dwarfs-studio/releases/latest)
 
-Create compressed [DwarFS](https://github.com/mhx/dwarfs) images, compare them with local folders and restore selected files. Browse large directory trees, search for duplicates or mount a trusted image read-only. The Linux desktop interface runs on X11 and Wayland. The development branch supports [15 languages](docs/translations.md#available-languages). [Release 0.1.1](https://github.com/Retengart/dwarfs-studio/releases/tag/v0.1.1) includes English, German and Russian.
+Create compressed [DwarFS](https://github.com/mhx/dwarfs) images, compare them with local folders and restore selected files. Browse large directory trees, search for duplicates or mount a trusted image read-only. The Linux desktop interface runs on X11 and Wayland. Version 0.1.2 supports [15 languages](docs/translations.md#available-languages), including a right-to-left layout for Arabic.
 
 **[Download for Linux x86-64](https://github.com/Retengart/dwarfs-studio/releases/latest)** | [Verify a download](docs/verification.md) | [User guide](docs/usage.md) | [Security](SECURITY.md) | [Contributing](CONTRIBUTING.md)
 
-![DwarFS Studio showing the source folder, output image and compression controls](docs/screenshots/create-en.png)
+![Create an image with a suggested output name and integrity verification enabled](docs/screenshots/create-en.png)
 
 ## Getting started
 
 Choose **Bundled** for the included DwarFS Universal 0.15.10 engine. Choose **System** if you already have compatible DwarFS tools in `/usr/bin`. Both editions require glibc 2.35 or newer and the [desktop and sandbox components](#requirements).
 
 [Verify your download](docs/verification.md) before installing. The native packages install the same paths, so install only one edition.
+
+Upgrading from 0.1.1? Close Studio, update the same edition and review your [saved jobs](docs/usage.md#profiles-and-queue) before starting the queue. See the [0.1.2 release notes](docs/release-notes.md) for changes to file selection and verification.
 
 | System or use case | File | How to start |
 | --- | --- | --- |

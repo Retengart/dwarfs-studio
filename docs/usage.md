@@ -15,6 +15,8 @@ See [capabilities and limitations](capabilities.md) for the scope of each check.
 5. Start creation. The progress panel reports elapsed time, scanned data, blocks, memory and available tool counters. Whole-file duplicates and savings from segmentation are separate measurements. The final ratio, savings or growth and average packing speed use rounded input counters. Speed excludes verification.
 6. **Save JSON with SHA-256** reads the published image again and computes its digest in Studio. If the file changes or is replaced, export fails without publishing the report. The report contains the whole-image digest and counters. It omits paths and command logs.
 
+![A completed image with a successful integrity check and compression statistics](screenshots/verify-en.png)
+
 ### Choose a level automatically
 
 **Auto** runs levels 1, 4 and 7 with one worker on the same sample. Studio applies the fastest level within 3% of the smallest result. The table shows sample size, elapsed time and image size per trial. Failure or cancellation preserves the previous level. Levels 8 and 9 remain available manually.
@@ -87,6 +89,10 @@ Privacy and explicit metadata overrides require **All** or **Metadata**. During 
 
 **Inspect** opens the tree automatically. In **Extract**, select **Browse files**. Queries include collapsed folders. Try `ext:png min:1MiB max:10MiB`, `type:file sort:size`, `type:dir sort:size` or `sort:name`. Folder sizes sum logical file sizes. **Select all** and **Invert** operate on displayed rows. Selecting a folder checks its descendants, including hidden ones. Uncheck a file or subfolder to exclude it. Inverting a collapsed, unchecked folder selects the whole folder and keeps any hidden files you already checked. When the folder is expanded, each visible child is inverted once. If a change would exceed the command budget, Studio keeps the previous selection and blocks extraction. Clear the selection and choose smaller groups. Allow around 1 MiB overall and 128 KiB per escaped pattern.
 
+For example, select the `docs` folder, then uncheck `translations.md`. **Extract selection** restores only the two remaining checked files.
+
+![The expanded docs folder with capabilities.md and usage.md selected and translations.md unchecked](screenshots/selection-en.png)
+
 Right-click a row to inspect properties, copy a path, change selection or preview a file. Preview supports UTF-8 text up to 256 KiB and PNG, JPEG, GIF and WebP up to 8 MiB and 4,096 pixels on either axis. Animated files show the first frame. Press **Esc** to return.
 
 **Duplicates** groups regular files by SHA-256. Additional hard links count separately. The logical size of duplicate files is not a measure of physical savings inside a deduplicated image.
@@ -121,6 +127,8 @@ Mount only trusted images. Choose an empty directory or a new path in a protecte
 Mount options include UID/GID overrides, I/O block size in KiB, embedded image size in bytes, case-insensitive lookup, category preloading, kernel caching and metadata locking. Cache cleanup supports `none`, `time` and `swap` with intervals in seconds. Requiring locked memory can prevent mounting.
 
 ## Profiles and queue
+
+**After an upgrade**, open **Queue** before starting any jobs. Saved jobs retain their original options. Check the destination, file selection and byte offset for each job. If these need to change, remove the job and add it again. Opening Studio does not start the queue.
 
 Save a named profile to reuse settings, including filters. Saving under an existing name replaces it. Recent images are opt-in and limited to ten paths. Disabling recent images clears that list. Language, theme and profiles persist in `library.json` under `$XDG_CONFIG_HOME/dwarfs-studio` or `~/.config/dwarfs-studio`.
 
