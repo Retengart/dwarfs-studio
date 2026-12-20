@@ -31,7 +31,12 @@ archive() {
 # Archive the exact build inputs before Cargo or any build script can write to them.
 printf '%s\n' "$commit" >"$src/REVISION"
 archive "$root" "$root-source"
-upx_dir=$(dirname "$(mise which upx)")
+# mise may expose a symlink under .mise-bins. The notices sit beside the real executable.
+upx_path=$(realpath -e "$(mise which upx)")
+upx_dir=${upx_path%/*}
+doc="$stage/common/share/doc/dwarfs-studio"
+install -Dm644 "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
+install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 # The exported configuration must match the one already trusted by the caller.
 cmp "$repo/mise.toml" "$src/mise.toml"
 export MISE_TRUSTED_CONFIG_PATHS="$src"
@@ -43,15 +48,12 @@ export STUDIO_PORTABLE=1
 scripts/build.sh bundled
 scripts/build.sh system
 app=io.github.Retengart.DwarfsStudio
-doc="$stage/common/share/doc/dwarfs-studio"
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
 install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xml"
 install -Dm644 "$src/assets/dwarfs.svg" "$stage/common/share/icons/hicolor/scalable/apps/$app.svg"
 install -Dm644 "$src"/{README,SECURITY,CONTRIBUTING,THIRD_PARTY_NOTICES}.md "$src/LICENSE" -t "$doc"
 cp -R "$src/docs" "$doc/"
 install -m644 "$src/REVISION" "$doc/REVISION"
-install -m644 "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
-install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 
 # Preserve the exact renderer and icon notices from Cargo's locked sources.
 metadata=$(cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-unknown-linux-gnu)

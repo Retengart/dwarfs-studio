@@ -8,7 +8,8 @@ target=$(jq -er '.target_directory' <<<"$meta")
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 commit=$(git rev-parse --verify HEAD)
-upx_dir=$(dirname "$(mise which upx)")
+upx_path=$(realpath -e "$(mise which upx)")
+upx_dir=${upx_path%/*}
 scripts/dwarfs.sh tool "$stage/tools"
 cd "dist/release/$commit"
 grep -Fxq "# commit $commit" SHA256SUMS
