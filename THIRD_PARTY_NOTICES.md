@@ -18,7 +18,7 @@ To obtain the corresponding source of the Rust dependencies, extract the matchin
 
 ## UPX
 
-Both executables are packed with the official unmodified [UPX 5.3.0](https://github.com/upx/upx/releases/tag/v5.3.0) using its [special exception for compressed executables](https://github.com/upx/upx/blob/v5.3.0/LICENSE). See UPX-LICENSE and UPX-COPYING next to the installed notices. The decompressor stub is unmodified.
+Both executables are packed with the official unmodified [UPX 5.3.1](https://github.com/upx/upx/releases/tag/v5.3.1) using its [special exception for compressed executables](https://github.com/upx/upx/blob/v5.3.1/LICENSE). See UPX-LICENSE and UPX-COPYING next to the installed notices. The decompressor stub is unmodified.
 
 ## DwarFS Universal
 
