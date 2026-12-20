@@ -124,7 +124,7 @@ Mount options include UID/GID overrides, I/O block size in KiB, embedded image s
 
 Save a named profile to reuse settings, including filters. Saving under an existing name replaces it. Recent images are opt-in and limited to ten paths. Disabling recent images clears that list. Language, theme and profiles persist in `library.json` under `$XDG_CONFIG_HOME/dwarfs-studio` or `~/.config/dwarfs-studio`.
 
-Preview arguments in **Command**. Add the current operation to the queue, then change fields for the next job. For a batch, select several folders and one destination, or several images to verify. Each folder name receives a `.dwarfs` suffix. A target conflict rejects the batch. Start the queue explicitly.
+Preview arguments in **Command**. Add the current operation to the queue, then change fields for the next job. For a batch, select several folders and one destination, or several images to verify. Each folder name receives a `.dwarfs` suffix. Studio rejects a destination already reserved by a waiting or running job. A conflict rejects the entire batch. Batch verification detects each image offset automatically. To use a manual offset, add the verification job from its image tab instead. Start the queue explicitly.
 
 The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
 

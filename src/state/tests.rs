@@ -104,10 +104,11 @@ fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
     let mut state = State::new(None);
     *state.field_mut(Field::Source) = source.display().to_string();
     *state.field_mut(Field::Level) = "0".into();
-    for file in ["first", "first", "last"] {
+    for file in ["first", "conflict", "last"] {
         *state.field_mut(Field::Archive) = root.path().join(file).display().to_string();
         state.enqueue(Action::Pack).unwrap();
     }
+    std::fs::write(root.path().join("conflict.dwarfs"), b"keep").unwrap();
     state.options.recompress = true;
     state.next();
     assert_eq!(
@@ -118,6 +119,10 @@ fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
     assert_eq!(state.status, Status::Failed);
     assert_eq!(state.queued().count(), 1);
     assert!(root.path().join("first.dwarfs").is_file());
+    assert_eq!(
+        std::fs::read(root.path().join("conflict.dwarfs")).unwrap(),
+        b"keep"
+    );
     assert!(!root.path().join("last.dwarfs").exists());
     state.next();
     wait(&mut state);
@@ -683,6 +688,7 @@ fn restored_rewrite_preserves_only_the_active_metadata_controls() {
     });
     state.enqueue(Action::Pack).unwrap();
     state.edit_options(|o| o.rebuild_metadata = true);
+    state.set_field(Field::Archive, "/out-2.dwarfs".into());
     state.enqueue(Action::Pack).unwrap();
     let mut restored = State::new(None);
     restored.load_queue(path.clone()).unwrap();
