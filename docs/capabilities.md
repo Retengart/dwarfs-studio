@@ -22,7 +22,9 @@ This matrix covers Linux x86-64 with DwarFS 0.15.10. See the [user guide](usage.
 | Diagnostics | Probes tool versions, engine codecs and sandbox startup. Checks FUSE device access without mounting an image |
 
 ## Runtime compatibility
-Release packaging links Studio in Ubuntu 22.04. Before compression, the ABI check rejects GLIBC versions newer than 2.35. CI checks the packaged standalone executables and AppImages in four X11 containers. This does not cover desktop integration, Wayland or FUSE mounting.
+Release packaging links Studio in Ubuntu 22.04. Before compression, the ABI check rejects GLIBC versions newer than 2.35. CI checks the packaged standalone executables and AppImages in four X11 containers. A separate job opens both standalone editions on a headless Wayland compositor.
+
+Native package checks cover clean installation, upgrades, desktop registration and removal on Ubuntu 22.04 and 24.04, Debian 12 and 13, Fedora and Arch Linux. Each upgrade starts from a verified older package and checks that settings and the queue retain their contents and private permissions. A separate Rust test loads a profile and two creation jobs saved by 0.1.1, starts them explicitly and checks that completed jobs stay out of the queue after reopening.
 
 System and Bundled were tested with Cargo. Desktop smoke tests used Xvfb with software rendering. File selection and notification tests used isolated D-Bus services.
 

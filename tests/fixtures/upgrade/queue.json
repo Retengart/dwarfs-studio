@@ -1,0 +1,1 @@
+{"version":1,"jobs":[{"operation":{"Pack":{"source":"/studio-test/Photos","output":"/studio-test/Photos.dwarfs","level":1}},"tools":{"options":{"verify_pack":true},"patterns":[]}},{"operation":{"Pack":{"source":"/studio-test/Notes","output":"/studio-test/Notes.dwarfs","level":4}},"tools":{"options":{"verify_pack":true},"patterns":[]}}],"active":null}

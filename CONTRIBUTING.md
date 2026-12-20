@@ -64,6 +64,10 @@ The audit job lists unmaintained crates in the GitHub Actions summary, including
 
 ## Release checks in pull requests
 
+CI selects the highest published stable version below the candidate in Cargo.toml. The [baseline script](.github/scripts/fetch-baseline.sh) verifies the signed checksums before sharing packages with the installation and performance jobs. No version list needs updating at release time.
+
+The [saved settings](tests/fixtures/upgrade) exercise the on-disk format independently of the release selected by CI. They were saved by 0.1.1 in an isolated profile with synthetic paths, a German interface and two queued jobs with integrity checks enabled. Preserve these files when changing the writer. The normal Rust test suite checks that the reader preserves the profile and that the jobs run only after an explicit start.
+
 On a same-repository PR, CI looks for a seven-day test artifact from the same PR with successful Rust and packaging jobs. The key covers the tracked files and their modes except the [downstream test drivers](.github/scripts/reusable-build.sh). Changing only the installation, Wayland or performance driver reuses those binaries. The downstream jobs, lint and audit still run. A missing match, a fork, a push to main, a scheduled run, a manual dispatch or a release tag triggers a full build. Reused files never enter signing.
 
 CI runs the recovery tests on a disposable 8 MiB tmpfs. They cancel creation at the verification boundary, exhaust the restore filesystem, check the original and retry after freeing space. Do not fill the host filesystem to reproduce this test. The tests do not simulate power loss.

@@ -88,20 +88,20 @@ def measure(binary, image):
                     app.kill()
 
 
-def compare(edition, samples):
+def compare(edition, samples, tag):
     failures = []
     for metric, (ratio, delta) in LIMITS.items():
         before = samples["baseline"]["median"][metric]
         after = samples["candidate"]["median"][metric]
-        print(f"{edition} {metric}: v0.1.0 {before:.2f}, candidate {after:.2f}")
+        print(f"{edition} {metric}: {tag} {before:.2f}, candidate {after:.2f}")
         if after > max(before * ratio, before + delta):
             failures.append(f"{edition} {metric}")
     return failures
 
 
-def main(work):
+def main(work, tag):
     image = fixture(work)
-    report = {"baseline": "v0.1.0", "files": 4096, "limits": LIMITS, "failures": []}
+    report = {"baseline": tag, "files": 4096, "limits": LIMITS, "failures": []}
     for edition in ("system", "bundled"):
         samples = {}
         for variant in ("baseline", "candidate"):
@@ -121,13 +121,13 @@ def main(work):
                 for key in LIMITS
             }
         report[edition] = samples
-        report["failures"].extend(compare(edition, samples))
+        report["failures"].extend(compare(edition, samples, tag))
     Path("performance.json").write_text(json.dumps(report, indent=2) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a") as out:
             print("### Opening an image with 4,096 files", file=out)
             print(f"Median of {ROUNDS} measured runs after warmup.", file=out)
-            print("| Edition | Metric | v0.1.0 | Candidate | Change |", file=out)
+            print(f"| Edition | Metric | {tag} | Candidate | Change |", file=out)
             print("|---|---|---:|---:|---:|", file=out)
             for edition in ("system", "bundled"):
                 for key in LIMITS:
@@ -143,4 +143,4 @@ def main(work):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), sys.argv[2])
