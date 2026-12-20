@@ -3,7 +3,7 @@
 [![Linux CI](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Retengart/dwarfs-studio)](https://github.com/Retengart/dwarfs-studio/releases/latest)
 
-Create compressed [DwarFS](https://github.com/mhx/dwarfs) images, compare them with local folders and restore selected files. Browse large directory trees, search for duplicates or mount a trusted image read-only. The Linux desktop interface supports English, German and Russian on X11 and Wayland.
+Create compressed [DwarFS](https://github.com/mhx/dwarfs) images, compare them with local folders and restore selected files. Browse large directory trees, search for duplicates or mount a trusted image read-only. The Linux desktop interface runs on X11 and Wayland and supports [15 languages](docs/translations.md#available-languages).
 
 **[Download for Linux x86-64](https://github.com/Retengart/dwarfs-studio/releases/latest)** | [Verify a download](docs/verification.md) | [User guide](docs/usage.md) | [Security](SECURITY.md) | [Contributing](CONTRIBUTING.md)
 

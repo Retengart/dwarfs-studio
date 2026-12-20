@@ -2,6 +2,30 @@
 
 DwarFS Studio uses one Weblate component for its window, controls and operation messages. The English Fluent catalog is the source. Translations are embedded at build time. The running application never connects to Weblate.
 
+## Available languages
+
+The language selector is at the bottom of the sidebar. Search by native name or code, for example `pt_BR` or `pt-BR`. An explicit choice is saved on this computer and overrides the system locale.
+
+| Language | Native name | Code |
+| --- | --- | --- |
+| Arabic | العربية | `ar` |
+| Chinese (Simplified) | 简体中文 | `zh-CN` |
+| Czech | Čeština | `cs` |
+| English | English | `en` |
+| French | Français | `fr` |
+| German | Deutsch | `de` |
+| Hindi | हिन्दी | `hi` |
+| Italian | Italiano | `it` |
+| Japanese | 日本語 | `ja` |
+| Polish | Polski | `pl` |
+| Portuguese (Brazil) | Português (Brasil) | `pt-BR` |
+| Russian | Русский | `ru` |
+| Spanish | Español | `es` |
+| Turkish | Türkçe | `tr` |
+| Ukrainian | Українська | `uk` |
+
+Install fonts that cover your script, such as Noto Sans Arabic, Noto Sans Devanagari or Noto Sans CJK. Arabic uses the same panel positions as the other languages. File paths and command arguments keep their original spelling. External tools can still print diagnostics in English.
+
 ## Weblate configuration
 
 | Setting | Value |
@@ -18,7 +42,7 @@ Use the Git repository containing Cargo.toml as the component repository. For a 
 
 Keep identifiers stable. Use a single line of plain text for each label. For messages with a path, preserve `{ $path }` and move it as needed. Do not translate CLI names, extensions, attribute namespaces or glob patterns. Preserve the native name of each language in `language-name`.
 
-Add a complete UTF-8 catalog at `locales/<language-tag>/messages.ftl`, for example `locales/pt_BR/messages.ftl`. Rebuild to include it automatically. Use a unique language tag and set `language-name` to the native name. The selector lists native names and enables search by name or code above six languages. System locale matching tries the full tag first, then its parents, then English.
+Add a complete UTF-8 catalog at `locales/<language-tag>/messages.ftl`, for example `locales/pt_BR/messages.ftl`. Rebuild to include it automatically. Use a unique language tag and set `language-name` to the native name. The selector lists native names and enables search by name or code above six languages. System locale matching tries the full tag first, then its parents, then English. Portuguese falls back to Brazilian Portuguese. Bare `zh`, `zh-Hans` and `zh-SG` can use `zh-CN`. Explicit Traditional Chinese locales do not select Simplified Chinese automatically.
 
 ## Messages and checks
 
