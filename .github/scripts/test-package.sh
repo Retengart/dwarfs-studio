@@ -69,6 +69,9 @@ fi
 for suffix in '' -bundled; do
     binary="$stage/$root-linux-x86_64$suffix"
     doc="$binary/share/doc/dwarfs-studio"
+    grep -Fxq "## DwarFS Studio $version" "$doc/docs/release-notes.md"
+    cmp "$root/docs/appimage-notices.md" "$doc/docs/appimage-notices.md"
+    grep -Fq 'Microsoft Corporation, Daan Leijen' "$doc/docs/appimage-notices.md"
     cmp "$root/LICENSE" "$doc/LICENSE"
     cmp "$root/REVISION" "$doc/REVISION"
     test -s "$doc/DEPENDENCY_LICENSES.txt"

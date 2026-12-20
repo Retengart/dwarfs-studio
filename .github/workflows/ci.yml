@@ -238,12 +238,27 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.name }}
           path: release
-      - name: Install, check desktop integration and remove both editions
+      - name: Fetch verified v0.1.0 upgrade inputs
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: |
+          ext=$FORMAT
+          if [[ $FORMAT == arch ]]; then ext=pkg.tar.zst; fi
+          mkdir previous
+          cd previous
+          for edition in system bundled; do
+            file="dwarfs-studio-$edition-0.1.0-linux-x86_64.$ext"
+            curl -fsSL --retry 3 --proto '=https' --max-time 120 \
+              "https://github.com/Retengart/dwarfs-studio/releases/download/v0.1.0/$file" -o "$file"
+            awk -v file="$file" '$2 == file' ../.github/scripts/v0.1.0.sha256 | sha256sum --check -
+          done
+      - name: Install, upgrade, check desktop integration and remove both editions
         env:
           IMAGE: ${{ matrix.image }}
           FORMAT: ${{ matrix.format }}
         run: |
           docker run --rm -v "$PWD/release:/release:ro" \
+            -v "$PWD/previous:/previous:ro" \
             -v "$PWD/.github/scripts/test-install.sh:/test-install.sh:ro" \
             "$IMAGE" bash /test-install.sh "$FORMAT"
 

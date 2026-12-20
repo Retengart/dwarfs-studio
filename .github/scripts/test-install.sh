@@ -4,6 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 trap 'echo "Installation check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 format=${1:?expected deb, rpm or arch}
+[[ -f /.dockerenv && -d /previous && -d /release ]] || { echo "Use a disposable CI container" >&2; exit 1; }
 tools=(diffutils desktop-file-utils shared-mime-info hicolor-icon-theme gtk-update-icon-cache)
 case "$format" in
     deb)
@@ -31,6 +32,31 @@ icon=$theme/scalable/apps/$app.svg
 mime=/usr/share/mime/packages/$app.xml
 binary=/usr/bin/dwarfs-studio
 doc=/usr/share/doc/dwarfs-studio
+install_package() {
+    case "$format" in
+        deb) apt-get install -y --no-install-recommends "$1" ;;
+        rpm) dnf install -y --setopt=tsflags= --setopt=install_weak_deps=False "$1" ;;
+        arch) pacman --noconfirm -U "$1" ;;
+    esac
+}
+
+remove_package() {
+    case "$format" in
+        deb) apt-get purge -y "$1" ;;
+        rpm) rpm -e "$1" ;;
+        arch) pacman --noconfirm -R "$1" ;;
+    esac
+}
+
+installed_version() {
+    case "$format" in
+        deb) dpkg-query -W -f='${Version}' "$1" ;;
+        rpm) rpm -q --qf '%{VERSION}-%{RELEASE}' "$1" ;;
+        arch) pacman -Q "$1" | cut -d' ' -f2 ;;
+    esac
+}
+
+config="$HOME/.config/dwarfs-studio"
 for edition in system bundled; do
     other=bundled
     if [[ $edition == bundled ]]; then other=system; fi
@@ -38,20 +64,36 @@ for edition in system bundled; do
     package=(/release/"$name"-*-linux-x86_64."$ext")
     rival=(/release/dwarfs-studio-"$other"-*-linux-x86_64."$ext")
     [[ ${#package[@]} == 1 && -s ${package[0]} && ${#rival[@]} == 1 && -s ${rival[0]} ]]
-    # Cache triggers can compare mtimes at whole-second resolution. Keep each
-    # transaction in a later second without refreshing the caches ourselves.
+    version=${package[0]#"/release/$name-"}
+    version=${version%-linux-x86_64.*}
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version != 0.1.0 ]]
+    # Keep clean installation coverage separate from an in-place upgrade.
     sleep 1
-    echo "Installing $name and testing conflict with $other"
+    install_package "${package[0]}"
+    [[ $(installed_version "$name") == "$version-1" ]]
+    sleep 1
+    remove_package "$name"
+    test ! -e "$binary"
+    sleep 1
+    install_package "/previous/$name-0.1.0-linux-x86_64.$ext"
+    [[ $(installed_version "$name") == 0.1.0-1 ]]
+    mkdir -p "$config"
+    printf '%s\n' '{"locale":"de","light":true,"remember":false}' >"$config/library.json"
+    printf '%s\n' '{"version":1,"jobs":[],"active":null}' >"$config/queue.json"
+    chmod 600 "$config"/{library,queue}.json
+    sha256sum "$config"/{library,queue}.json >/tmp/settings.sha256
+    sleep 1
+    install_package "${package[0]}"
+    [[ $(installed_version "$name") == "$version-1" ]]
+    sha256sum --check /tmp/settings.sha256
+    for file in "$config"/{library,queue}.json; do
+        [[ $(stat -c %a "$file") == 600 ]]
+    done
+    echo "Verified $name upgrade from 0.1.0 to $version with settings intact"
     case "$format" in
-        deb)
-            apt-get install -y --no-install-recommends "${package[0]}"
-            conflict=(apt-get --simulate --no-remove install "${rival[0]}") ;;
-        rpm)
-            dnf install -y --setopt=tsflags= --setopt=install_weak_deps=False "${package[0]}"
-            conflict=(rpm --test -i "${rival[0]}") ;;
-        arch)
-            pacman --noconfirm -U "${package[0]}"
-            conflict=(pacman --noconfirm -U "${rival[0]}") ;;
+        deb) conflict=(apt-get --simulate --no-remove install "${rival[0]}") ;;
+        rpm) conflict=(rpm --test -i "${rival[0]}") ;;
+        arch) conflict=(pacman --noconfirm -U "${rival[0]}") ;;
     esac
     # An unrelated package-manager failure must not count as a conflict.
     if "${conflict[@]}" >/tmp/conflict.log 2>&1; then
@@ -66,6 +108,7 @@ for edition in system bundled; do
     test -x "$binary"
     cmp "$binary" "/release/$name"-*-linux-x86_64.bin
     test -s "$doc/LICENSE"
+    grep -Fq "Microsoft Corporation, Daan Leijen" "$doc/docs/appimage-notices.md"
     test -s "$icon"
     test -s "$mime"
     desktop-file-validate "$desktop"
@@ -80,11 +123,7 @@ for edition in system bundled; do
 
     sleep 1
     echo "Removing $name"
-    case "$format" in
-        deb) apt-get purge -y "$name" ;;
-        rpm) rpm -e "$name" ;;
-        arch) pacman --noconfirm -R "$name" ;;
-    esac
+    remove_package "$name"
     for path in "$binary" "$desktop" "$mime" "$icon" "$doc"; do
         [[ ! -e $path ]] || { echo "Left behind: $path" >&2; exit 1; }
     done

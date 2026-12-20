@@ -6,6 +6,8 @@ Protect main and restrict creation of v* tags to the owner. Block updates and de
 
 Install Docker, squashfs-tools, rpm, rpm2cpio, cpio, libarchive-tools and zstd alongside the [build dependencies](../README.md#build-from-source). Cargo uses the host Rust toolchain in a pinned Ubuntu 22.04 container. The release build rejects imports above GLIBC_2.35 before UPX. Local development builds use the host libraries.
 
+Update `docs/release-notes.md` for the target version. Review `docs/appimage-notices.md` against the pinned runtime and its build recipe whenever the runtime changes. The draft job reads both documents from the tagged commit.
+
 1. Review the dependency graph, [security model](../SECURITY.md) and [distribution notices](../THIRD_PARTY_NOTICES.md). Use a stable numeric version in Cargo.toml and update Cargo.lock.
 2. Run `mise run check`, `mise run test:bundled` and `mise run coverage`. Commit reviewed changes before packaging.
 3. Run `mise run package` from the checkout. Both editions are rebuilt from an export of the exact commit. Use only `dist/release/$(git rev-parse HEAD)/` and confirm the commit in SHA256SUMS. Both linux-x86_64 builds must go through the official pinned UPX with `-9 --no-lzma` and pass `upx -t`. A missing tool or compression failure stops packaging. Raw Cargo artifacts are intermediate files. Never distribute them or recompress a signed file.
