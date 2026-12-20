@@ -9,6 +9,10 @@ work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 flags=()
 name=dwarfs-studio
+if (( $# > 1 )); then
+    [[ $# == 2 && $2 == --pgo && $1 != test-bundled && ${STUDIO_PORTABLE:-} == 1 ]] ||
+        { echo 'Expected a portable system or bundled build with --pgo' >&2; exit 2; }
+fi
 case ${1:-system} in
     system) ;;
     bundled|test-bundled)
@@ -25,8 +29,11 @@ case ${1:-system} in
     *) echo 'Expected system, bundled or test-bundled' >&2; exit 2 ;;
 esac
 if [[ ${STUDIO_PORTABLE:-} == 1 ]]; then
-    scripts/portable-build.sh "${flags[@]}"
+    scripts/portable-build.sh "${@:2}" "${flags[@]}"
     target+=/jammy-x86_64
+    if [[ ${2:-} == --pgo ]]; then
+        target+=/x86_64-unknown-linux-gnu
+    fi
 else
     cargo build --locked --release "${flags[@]}"
 fi
