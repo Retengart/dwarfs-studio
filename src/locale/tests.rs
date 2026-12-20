@@ -101,6 +101,47 @@ fn matching_lines_use_locale_plural_rules() {
         );
     }
 }
+
+#[test]
+fn every_locale_keeps_counts_visible_without_fallback() {
+    for lang in Language::ALL {
+        let mut args = FluentArgs::new();
+        for n in [0, 1, 2, 3, 5, 11, 21, 22, 100, 101, 102, 111] {
+            args.set("count", n);
+            let text = CATALOG
+                .format(lang, CountKey::MatchingLines.id(), &args)
+                .unwrap_or_else(|| panic!("missing count for {} ({n})", lang.code()));
+            assert!(text.contains(&n.to_string()), "{}: {text}", lang.code());
+        }
+    }
+}
+
+#[test]
+fn translated_help_preserves_user_input_syntax() {
+    let mut names = BTreeSet::new();
+    for lang in Language::ALL {
+        assert!(names.insert(lang.text(Key::LanguageName).to_lowercase()));
+        for (key, tokens) in [
+            (
+                Key::TreeQuery,
+                "ext:png min:1MiB max:10MiB type:dir sort:size type:file sort:name",
+            ),
+            (Key::AdvFileHash, "none"),
+            (Key::AdvPreloadError, "hotness"),
+            (Key::HintAttributes, "user.*"),
+            (Key::UserOnly, "user.*"),
+            (Key::SandboxMissing, "/usr/bin/bwrap bubblewrap"),
+            (Key::SandboxCheck, "bwrap dwarfsck"),
+            (Key::UnsupportedSelection, "path_hex"),
+        ] {
+            let text = lang.text(key);
+            for token in tokens.split_ascii_whitespace() {
+                assert!(text.contains(token), "{} {key:?} lost {token}", lang.code());
+            }
+        }
+    }
+}
+
 #[test]
 fn translations_preserve_keys_and_paths() {
     CATALOG.validate();

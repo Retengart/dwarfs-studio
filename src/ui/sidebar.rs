@@ -23,7 +23,7 @@ impl SelectItem for LocaleItem {
     }
     fn matches(&self, query: &str) -> bool {
         let q = query.to_lowercase();
-        self.0.code().contains(&q) || self.title().to_lowercase().contains(&q)
+        self.0.code().contains(&q.replace('_', "-")) || self.title().to_lowercase().contains(&q)
     }
 }
 
@@ -348,6 +348,11 @@ fn language_search_uses_native_names_and_codes() {
     assert!(item.matches("RU"));
     assert!(!item.matches("de"));
     assert_eq!(*item.value(), Language::Russian);
+    for language in Language::ALL {
+        let item = LocaleItem(language);
+        assert!(item.matches(&language.code().replace('-', "_")));
+        assert!(item.matches(&item.title()));
+    }
 }
 
 impl Gui {
