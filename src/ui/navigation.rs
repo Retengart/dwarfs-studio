@@ -39,15 +39,24 @@ impl Gui {
             self.commit_image(path, window, cx);
             return;
         }
-        self.state.set_field(f, path.clone());
-        self.fields[f as usize].update(cx, |input, cx| input.set_value(path, window, cx));
+        self.fields[f as usize].update(cx, |input, cx| input.set_value(path.clone(), window, cx));
+        self.update_form_field(f, path, window, cx);
+        cx.notify();
+    }
+    pub(super) fn update_form_field(
+        &mut self,
+        f: Field,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.set_field(f, path);
         if f == Field::Source
             && let Some(image) = self.state.apply_archive_suggestion()
         {
             self.fields[Field::Archive as usize]
                 .update(cx, |input, cx| input.set_value(image, window, cx));
         }
-        cx.notify();
     }
     pub(super) fn commit_image(
         &mut self,

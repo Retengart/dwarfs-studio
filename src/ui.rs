@@ -251,7 +251,12 @@ impl Gui {
                     if matches!(event, InputEvent::Change) {
                         // An edited image path is only a draft until Enter or a successful picker.
                         if f != Field::Image {
-                            gui.state.set_field(f, field.read(cx).value().to_string());
+                            gui.update_form_field(
+                                f,
+                                field.read(cx).value().to_string(),
+                                window,
+                                cx,
+                            );
                         }
                         cx.notify();
                     }
