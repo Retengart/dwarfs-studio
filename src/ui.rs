@@ -22,6 +22,7 @@ use crate::{
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    base::{LayoutDirection, LogicalStyledExt},
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeMode,
         button::{Button, ButtonVariants},
@@ -205,6 +206,7 @@ impl Gui {
             Default::default()
         });
         state.language = library.language().unwrap_or_else(labels::system_language);
+        LayoutDirection::from_locale(state.language.code()).set_global(cx);
         state.restore_queue();
         if library.light {
             apply_theme(ThemeMode::Light, cx);

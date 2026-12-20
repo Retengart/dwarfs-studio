@@ -93,6 +93,7 @@ impl Render for PackingProgress {
                     .gap_1()
                     .child(
                         h_flex()
+                            .flex_row_dir(cx)
                             .gap_3()
                             .child(
                                 div()
@@ -133,6 +134,7 @@ impl Render for PackingProgress {
             )
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_3()
                     .child(metric(Key::PackSource, m.original.clone()))
                     .child(match m.image_bytes {
@@ -143,6 +145,7 @@ impl Render for PackingProgress {
             )
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_3()
                     .pt(gap)
                     .border_t_1()
@@ -157,6 +160,7 @@ impl Render for PackingProgress {
         if let Some(count) = m.duplicate_files {
             body = body.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_3()
                     .pt(gap)
                     .border_t_1()
@@ -170,6 +174,7 @@ impl Render for PackingProgress {
             if let Some((saved, ratio, speed)) = m.estimates() {
                 body = body.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .gap_3()
                         .child(if saved < 0. {
                             let extra = (m.image_bytes.unwrap_or_default() as f64 * (1. - ratio))
@@ -194,6 +199,7 @@ impl Render for PackingProgress {
             }
             body = body.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_2()
                     .flex_wrap()
                     .child(
@@ -225,6 +231,7 @@ impl Render for PackingProgress {
         } else {
             body = body.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_3()
                     .flex_wrap()
                     .child(

@@ -24,7 +24,7 @@ The language selector is at the bottom of the sidebar. Search by native name or 
 | Turkish | Türkçe | `tr` |
 | Ukrainian | Українська | `uk` |
 
-Install fonts that cover your script, such as Noto Sans Arabic, Noto Sans Devanagari or Noto Sans CJK. Arabic uses the same panel positions as the other languages. File paths and command arguments keep their original spelling. External tools can still print diagnostics in English.
+Install fonts that cover your script, such as Noto Sans Arabic, Noto Sans Devanagari or Noto Sans CJK. Arabic places the navigation sidebar on the right and the options panel on the left. The layout follows the selected interface language, including after a change in the language selector. File paths and command arguments keep their original spelling. External tools can still print diagnostics in English.
 
 ## Weblate configuration
 

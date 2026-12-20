@@ -269,6 +269,7 @@ impl Render for OutputPanel {
                 };
                 rows = rows.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .when(emphasis, |r| r.bg(cx.theme().sidebar))
                         .w_full()
                         .items_start()
@@ -324,7 +325,7 @@ impl Render for OutputPanel {
             .px_3()
             .pb_2()
             .child(
-                h_flex()
+                h_flex().flex_row_dir(cx)
                     .h(px(42.))
                     .gap_2()
                     .child(
@@ -466,7 +467,7 @@ impl Render for OutputPanel {
                     ),
             )
             .when(comparison, |panel| {
-                let mut actions = h_flex()
+                let mut actions = h_flex().flex_row_dir(cx)
                     .id("comparison-actions")
                     .overflow_x_scroll()
                     .flex_none()
@@ -525,7 +526,7 @@ impl Render for OutputPanel {
                 panel.child(actions)
             })
             .when_some(section, |panel, active| {
-                let mut tabs = h_flex()
+                let mut tabs = h_flex().flex_row_dir(cx)
                     .id("detail-tabs")
                     .overflow_x_scroll()
                     .flex_none()
@@ -601,6 +602,7 @@ impl Gui {
             _ => cx.theme().muted_foreground,
         };
         h_flex()
+            .flex_row_dir(cx)
             .w_full()
             .h(px(STATUS_HEIGHT))
             .px_3()

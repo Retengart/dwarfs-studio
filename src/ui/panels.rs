@@ -61,6 +61,7 @@ impl Gui {
                 }
                 body = body.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .gap_2()
                         .child(
                             div()
@@ -137,6 +138,7 @@ impl Gui {
                     for (i, title) in s.queued().enumerate() {
                         body = body.child(
                             h_flex()
+                                .flex_row_dir(cx)
                                 .gap_2()
                                 .child(div().min_w_0().flex_1().text_xs().child(title.to_owned()))
                                 .child(
@@ -240,10 +242,11 @@ impl Gui {
             .h_full()
             .flex_shrink_0()
             .bg(cx.theme().sidebar)
-            .border_l_1()
+            .border_s(px(1.), cx)
             .border_color(cx.theme().border)
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .px_4()
                     .h(px(42.))
                     .border_b_1()
@@ -299,6 +302,7 @@ impl Gui {
             .child(self.state.field(Field::Attribute).to_owned())
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .justify_end()
                     .gap_2()
                     .child(

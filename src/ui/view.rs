@@ -32,6 +32,7 @@ impl Gui {
             .gap_1()
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_2()
                     .child(div().font_weight(FontWeight::MEDIUM).child(label))
                     .when(f == Field::Image && self.image_draft(cx), |r| {
@@ -45,6 +46,7 @@ impl Gui {
             )
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(input))
                     .when(f.has_picker(), |row| {
@@ -70,7 +72,7 @@ impl Gui {
 
     fn compression(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
-        let mut row = h_flex().gap_1().w_full();
+        let mut row = h_flex().flex_row_dir(cx).gap_1().w_full();
         for n in 0..=9usize {
             let selected = self.state.field(Field::Level) == n.to_string();
             row = row.child(
@@ -90,6 +92,7 @@ impl Gui {
             .gap_2()
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .flex_wrap()
                     .gap_x_2()
                     .justify_between()
@@ -123,6 +126,7 @@ impl Gui {
             .child(row)
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .map(|row| {
                         if compact {
                             row.pt_2()
@@ -167,6 +171,7 @@ impl Gui {
             )
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_3()
                     .child(
                         div()
@@ -216,7 +221,7 @@ impl Gui {
     fn actions(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let l = self.state.language;
         let page = self.state.page;
-        let mut row = h_flex().flex_wrap().gap_2().pt_1();
+        let mut row = h_flex().flex_row_dir(cx).flex_wrap().gap_2().pt_1();
         for (i, &action) in page.actions().iter().enumerate() {
             row = row.child(self.run_button(action, i == 0, cx));
         }
@@ -324,6 +329,7 @@ impl Gui {
                     .when(!compact, |h| h.pb_2())
                     .child(
                         h_flex()
+                            .flex_row_dir(cx)
                             .flex_wrap()
                             .justify_between()
                             .child(
@@ -406,18 +412,22 @@ impl Gui {
         form = form.child(self.actions(cx));
         if p == Page::Mount {
             form = form.child(
-                h_flex().gap_2().child(l.text(Key::MountedList)).child(
-                    Button::new("refresh")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .tooltip(l.text(Key::RefreshList))
-                        .disabled(self.locked())
-                        .on_click(cx.listener(|g, _, _, cx| {
-                            g.state.refresh_mounts();
-                            cx.notify();
-                        })),
-                ),
+                h_flex()
+                    .flex_row_dir(cx)
+                    .gap_2()
+                    .child(l.text(Key::MountedList))
+                    .child(
+                        Button::new("refresh")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(l.text(Key::RefreshList))
+                            .disabled(self.locked())
+                            .on_click(cx.listener(|g, _, _, cx| {
+                                g.state.refresh_mounts();
+                                cx.notify();
+                            })),
+                    ),
             );
             if s.mounts.is_empty() {
                 form = form.child(div().text_color(dim).child(l.text(Key::NoMounts)));
@@ -427,6 +437,7 @@ impl Gui {
                 let open = path.clone();
                 form = form.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .gap_1()
                         .child(
                             Button::new(("open-mount", i))
@@ -462,6 +473,7 @@ impl Gui {
         let l = self.state.language;
         let advanced = self.state.page != Page::Attributes;
         h_flex()
+            .flex_row_dir(cx)
             .px_4()
             .gap_2()
             .h(px(42.))
@@ -582,6 +594,7 @@ impl Render for Gui {
                 work = work.child(self.form(compact, cx));
             }
             let mut split = h_flex()
+                .flex_row_dir(cx)
                 .flex_1()
                 .min_h_0()
                 .items_start()
@@ -602,6 +615,7 @@ impl Render for Gui {
             );
         }
         let mut main = h_flex()
+            .flex_row_dir(cx)
             .flex_1()
             .min_h_0()
             .when(show_sidebar, |row| {
@@ -617,12 +631,14 @@ impl Render for Gui {
             .child(center);
         if let Some(edit) = self.confirm {
             main = h_flex()
+                .flex_row_dir(cx)
                 .flex_1()
                 .justify_center()
                 .child(self.confirm_view(edit, cx));
         }
         v_flex()
             .id("workspace")
+            .text_start(cx)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -631,6 +647,7 @@ impl Render for Gui {
             .when_some(self.notice.clone(), |root, message| {
                 root.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .px_3()
                         .py_1()
                         .gap_2()
