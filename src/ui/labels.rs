@@ -19,8 +19,21 @@ fn language_for_locale(locale: &str) -> Language {
         .unwrap_or_default()
         .replace('_', "-")
         .to_ascii_lowercase();
+    let bare_language = !tag.contains('-');
     loop {
         if let Some(lang) = Language::ALL.into_iter().find(|lang| lang.code() == tag) {
+            return lang;
+        }
+        // Never map an explicit Traditional Chinese locale to Simplified Chinese.
+        let alias = match tag.as_str() {
+            "pt" => Some("pt-br"),
+            "zh-hans" | "zh-sg" => Some("zh-cn"),
+            "zh" if bare_language => Some("zh-cn"),
+            _ => None,
+        };
+        if let Some(code) = alias
+            && let Some(lang) = Language::ALL.into_iter().find(|lang| lang.code() == code)
+        {
             return lang;
         }
         let Some(end) = tag.rfind('-') else {
@@ -128,5 +141,24 @@ fn every_embedded_language_can_be_selected_by_its_system_locale() {
         let locale = format!("{}.UTF-8", lang.code().replace('-', "_"));
         assert_eq!(language_for_locale(&locale), lang);
         assert!(!lang.text(Key::LanguageName).trim().is_empty());
+    }
+}
+
+#[test]
+fn regional_catalogs_match_system_language_and_script() {
+    assert_ne!(language_for_locale("zh-Hant-TW").code(), "zh-cn");
+    for (locale, expected) in [
+        ("pt_BR.UTF-8", "pt-br"),
+        ("pt", "pt-br"),
+        ("zh", "zh-cn"),
+        ("zh.UTF-8", "zh-cn"),
+        ("zh_SG.UTF-8", "zh-cn"),
+        ("zh-Hans-CN", "zh-cn"),
+        ("es_MX.UTF-8", "es"),
+        ("ar_EG.UTF-8", "ar"),
+        ("hi_IN.UTF-8", "hi"),
+        ("uk_UA.UTF-8", "uk"),
+    ] {
+        assert_eq!(language_for_locale(locale).code(), expected, "{locale}");
     }
 }
