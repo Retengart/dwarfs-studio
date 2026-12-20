@@ -140,6 +140,7 @@ pub struct State {
     pub output: String,
     pub details: Option<operations::ReportView>,
     fields: [String; Field::COUNT],
+    automatic_archive: bool,
     job: Option<Job>,
     tools: operations::Tools,
 }
@@ -169,6 +170,7 @@ impl State {
             active: 0,
             language: Language::default(),
             fields,
+            automatic_archive: false,
             status: Status::Ready,
             details: None,
             percent: None,
@@ -198,6 +200,9 @@ impl State {
     pub fn set_field(&mut self, field: Field, value: String) {
         if self.busy() {
             return;
+        }
+        if field == Field::Archive {
+            self.automatic_archive = false;
         }
         match field {
             Field::Image if value.is_empty() => self.close_image(self.active),
@@ -571,12 +576,26 @@ impl State {
         });
     }
 
+    pub fn apply_archive_suggestion(&mut self) -> Option<String> {
+        if self.busy() {
+            return None;
+        }
+        let image = self.suggested_archive()?;
+        self.automatic_archive = !image.is_empty();
+        *self.field_mut(Field::Archive) = image.clone();
+        Some(image)
+    }
     pub fn suggested_archive(&self) -> Option<String> {
-        if self.options.recompress || !self.field(Field::Archive).is_empty() {
+        if self.options.recompress
+            || (!self.automatic_archive && !self.field(Field::Archive).is_empty())
+        {
             return None;
         }
         let source = std::path::Path::new(self.field(Field::Source));
-        let folder = source.file_name()?.to_str()?;
+        let Some(folder) = source.file_name().and_then(|name| name.to_str()) else {
+            // A filesystem root has no sibling. Clear any stale suggestion.
+            return self.automatic_archive.then(String::new);
+        };
         let image = source.with_file_name(format!("{folder}.dwarfs"));
         Some(image.to_str()?.to_owned())
     }

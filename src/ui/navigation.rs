@@ -42,9 +42,10 @@ impl Gui {
         self.state.set_field(f, path.clone());
         self.fields[f as usize].update(cx, |input, cx| input.set_value(path, window, cx));
         if f == Field::Source
-            && let Some(image) = self.state.suggested_archive()
+            && let Some(image) = self.state.apply_archive_suggestion()
         {
-            self.set_field(Field::Archive, image, window, cx);
+            self.fields[Field::Archive as usize]
+                .update(cx, |input, cx| input.set_value(image, window, cx));
         }
         cx.notify();
     }

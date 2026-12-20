@@ -229,6 +229,37 @@ fn source_selection_suggests_a_sibling_without_replacing_the_output() {
 }
 
 #[test]
+fn choosing_another_folder_updates_only_the_automatic_archive_name() {
+    let mut state = State::new(None);
+    state.set_field(Field::Source, "/tmp/Photos".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/tmp/Photos.dwarfs");
+
+    state.set_field(Field::Source, "/mnt/Videos/".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/mnt/Videos.dwarfs");
+
+    // Explicitly choosing the proposed path makes it the user's choice.
+    state.set_field(Field::Archive, "/mnt/Videos.dwarfs".into());
+    state.set_field(Field::Source, "/tmp/Other".into());
+    assert!(state.apply_archive_suggestion().is_none());
+    assert_eq!(state.field(Field::Archive), "/mnt/Videos.dwarfs");
+
+    state.set_field(Field::Archive, String::new());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/tmp/Other.dwarfs");
+    state.edit_options(|o| o.recompress = true);
+    state.set_field(Field::Source, "/tmp/image.dwarfs".into());
+    assert!(state.apply_archive_suggestion().is_none());
+    assert_eq!(state.field(Field::Archive), "/tmp/Other.dwarfs");
+
+    state.edit_options(|o| o.recompress = false);
+    state.set_field(Field::Source, "/".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert!(state.field(Field::Archive).is_empty());
+}
+
+#[test]
 fn inspect_requires_an_open_image_without_breaking_large_image_export() {
     let mut state = State::new(None);
     state.page = Page::Inspect;
