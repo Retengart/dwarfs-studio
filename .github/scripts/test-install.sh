@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 trap 'echo "Installation check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 format=${1:?expected deb, rpm or arch}
-[[ -f /.dockerenv && -d /previous && -d /release ]] || { echo "Use a disposable CI container" >&2; exit 1; }
+[[ -f /.dockerenv && -d /previous && -d /release && -d /fixtures ]] || { echo "Use a disposable CI container" >&2; exit 1; }
 tools=(diffutils desktop-file-utils shared-mime-info hicolor-icon-theme gtk-update-icon-cache)
 case "$format" in
     deb)
@@ -56,6 +56,8 @@ installed_version() {
     esac
 }
 
+previous=$(</previous/VERSION)
+[[ $previous =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 config="$HOME/.config/dwarfs-studio"
 for edition in system bundled; do
     other=bundled
@@ -66,7 +68,7 @@ for edition in system bundled; do
     [[ ${#package[@]} == 1 && -s ${package[0]} && ${#rival[@]} == 1 && -s ${rival[0]} ]]
     version=${package[0]#"/release/$name-"}
     version=${version%-linux-x86_64.*}
-    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version != 0.1.0 ]]
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version != "$previous" ]]
     # Keep clean installation coverage separate from an in-place upgrade.
     sleep 1
     install_package "${package[0]}"
@@ -75,12 +77,10 @@ for edition in system bundled; do
     remove_package "$name"
     test ! -e "$binary"
     sleep 1
-    install_package "/previous/$name-0.1.0-linux-x86_64.$ext"
-    [[ $(installed_version "$name") == 0.1.0-1 ]]
+    install_package "/previous/$name-$previous-linux-x86_64.$ext"
+    [[ $(installed_version "$name") == "$previous-1" ]]
     mkdir -p "$config"
-    printf '%s\n' '{"locale":"de","light":true,"remember":false}' >"$config/library.json"
-    printf '%s\n' '{"version":1,"jobs":[],"active":null}' >"$config/queue.json"
-    chmod 600 "$config"/{library,queue}.json
+    install -m600 /fixtures/{library,queue}.json "$config/"
     sha256sum "$config"/{library,queue}.json >/tmp/settings.sha256
     sleep 1
     install_package "${package[0]}"
@@ -89,7 +89,7 @@ for edition in system bundled; do
     for file in "$config"/{library,queue}.json; do
         [[ $(stat -c %a "$file") == 600 ]]
     done
-    echo "Verified $name upgrade from 0.1.0 to $version with settings intact"
+    echo "Verified $name upgrade from $previous to $version with profile and pending jobs intact"
     case "$format" in
         deb) conflict=(apt-get --simulate --no-remove install "${rival[0]}") ;;
         rpm) conflict=(rpm --test -i "${rival[0]}") ;;
