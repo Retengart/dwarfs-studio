@@ -238,12 +238,20 @@ impl Browser {
                 i = next;
             }
             let end = self.entries.subtree_end(i);
-            if old.next_if_eq(&i).is_some() {
-                old_end = end;
-            }
             if edits.next_if_eq(&i).is_some() {
                 edit_end = end;
                 while edits.next_if(|&child| child < end).is_some() {}
+            }
+            if invert && i < edit_end {
+                // Inverting a displayed folder selects it as a whole. Only
+                // displayed marks can make holes in that new folder pattern.
+                while old
+                    .next_if(|&child| child < end && hits.binary_search(&child).is_err())
+                    .is_some()
+                {}
+            }
+            if old.next_if_eq(&i).is_some() {
+                old_end = end;
             }
             if !invert {
                 // Adding a whole folder supersedes any narrower patterns.
@@ -587,6 +595,26 @@ mod tests {
         tree.update(Action::Invert);
         assert_eq!(tree.patterns().unwrap(), [":A/b"]);
         assert_eq!(tree.selection_totals().bytes, Some(2));
+    }
+
+    #[test]
+    fn inverting_a_collapsed_folder_keeps_explicit_marks_hidden_inside_it() {
+        let mut tree = Browser::parse(
+            br#"{"root":{"type":"directory","inodes":[
+              {"name":"A","type":"directory","inodes":[
+                {"name":"a","type":"file","size":1},
+                {"name":"b","type":"file","size":2}]},
+              {"name":"other","type":"file","size":4}]}}"#,
+        )
+        .unwrap();
+        tree.update(Action::Expand(0));
+        tree.update(Action::Select(1));
+        tree.update(Action::Expand(0));
+        tree.update(Action::Invert);
+        assert_eq!(tree.selection_totals().paths, 3);
+        assert!(tree.row(0).unwrap().selected);
+        tree.update(Action::Expand(0));
+        assert!(tree.row(1).unwrap().selected);
     }
 
     #[test]
