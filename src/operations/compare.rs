@@ -361,7 +361,7 @@ impl Files {
             }
             budget = budget
                 .checked_sub(path.len() * 2 + 32)
-                .ok_or_else(|| message(Key::SelectionLimit).to_owned())?;
+                .ok_or_else(|| message(Key::DiffSelectionLimit).to_owned())?;
             paths.insert(path);
         }
         if paths.is_empty() {
@@ -722,6 +722,20 @@ mod tests {
     }
 }
 
+#[test]
+fn oversized_comparison_does_not_suggest_filtering_the_report() {
+    let files = Files::new().unwrap();
+    let name = "x".repeat(220);
+    for i in 0..2300 {
+        files
+            .insert_sized(Path::new(&format!("{i:05}-{name}")), [1; 32], Some(1))
+            .unwrap();
+    }
+    let error = files
+        .changed(false, true, &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error, message(Key::DiffSelectionLimit));
+}
 #[test]
 fn non_utf8_changes_export_losslessly_and_never_partially_select_a_side() {
     let mut files = Files::new().unwrap();

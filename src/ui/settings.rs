@@ -280,7 +280,8 @@ impl Gui {
                                 });
                                 cx.notify();
                             }))
-                        })),
+                        }))
+                        .flex_row_dir(cx),
                 );
         }
         for (key, checked) in switches {
@@ -362,8 +363,9 @@ impl Gui {
                     | Key::AdvArchiveFilter
             ) {
                 let mut title = h_flex()
+                    .flex_row_dir(cx)
                     .gap_1()
-                    .child(div().flex_1().text_sm().child(label));
+                    .child(div().min_w_0().flex_1().text_sm().child(label));
                 if matches!(
                     field.key,
                     Key::AdvHotnessList | Key::AdvInputList | Key::AdvHeader
@@ -384,6 +386,7 @@ impl Gui {
             } else {
                 panel = panel.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .gap_2()
                         .child(div().min_w_0().flex_1().text_sm().child(label))
                         .child(div().w(px(102.)).child(input)),
@@ -477,6 +480,7 @@ impl Gui {
             )
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_1()
                     .flex_wrap()
                     .child(
@@ -525,6 +529,7 @@ impl Gui {
             let delete = name.clone();
             panel = panel.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .gap_1()
                     .child(
                         Button::new(("load-profile", index))

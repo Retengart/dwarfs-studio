@@ -14,11 +14,26 @@ struct Pending {
     title: String,
 }
 impl Pending {
+    fn target(&self) -> Option<PathBuf> {
+        let output = match &self.operation {
+            Operation::Pack { output, .. } | Operation::Extract { output, .. } => output,
+            _ => return None,
+        };
+        // The output does not exist yet, but two paths may share the same parent.
+        Some(
+            output
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .zip(output.file_name())
+                .map_or_else(|| output.clone(), |(dir, name)| dir.join(name)),
+        )
+    }
+
     // Rebuild every title from the validated job, never from saved display text.
     fn validate(&mut self, language: Language) -> Result<(), String> {
-        fn absolute(path: &mut std::path::PathBuf) -> Result<(), String> {
+        let absolute = |path: &mut PathBuf| -> Result<(), String> {
             if path.as_os_str().is_empty() {
-                return Err(locale::message(Key::DestinationRequired).into());
+                return Err(language.text(Key::DestinationRequired).into());
             }
             if path.is_relative() {
                 *path = std::env::current_dir()
@@ -26,7 +41,7 @@ impl Pending {
                     .join(&*path);
             }
             Ok(())
-        }
+        };
         let invalid = || language.text(Key::Queue).to_owned();
         self.title = match &mut self.operation {
             Operation::Pack {
@@ -51,7 +66,8 @@ impl Pending {
         };
         self.minimize();
         self.title.push_str(" — ");
-        self.title.push_str(&self.operation.preview(&self.tools)?);
+        let preview = locale::with_language(language, || self.operation.preview(&self.tools))?;
+        self.title.push_str(&preview);
         Ok(())
     }
 }
@@ -259,6 +275,28 @@ impl Default for Queue {
 }
 
 impl Queue {
+    fn targets(&self) -> impl Iterator<Item = PathBuf> {
+        self.jobs
+            .iter()
+            .chain(self.running.iter().map(|c| &c.job))
+            .filter_map(Pending::target)
+    }
+
+    fn append(mut self, job: Pending, language: Language) -> Result<Self, String> {
+        if let Some(output) = job.target()
+            && self.targets().any(|target| target == output)
+        {
+            return Err(format!(
+                "{}: {}",
+                language.text(Key::BatchConflict),
+                output.display()
+            ));
+        }
+        self.jobs.push_back(job);
+        self.save(language)?;
+        Ok(self)
+    }
+
     fn stored(&self) -> Stored<&VecDeque<Pending>, Option<&Claim>> {
         Stored {
             version: VERSION,
@@ -529,7 +567,11 @@ impl State {
             return;
         }
         let mut queue = self.queue.clone();
-        let tools = self.configured();
+        let mut tools = self.configured();
+        if destination.is_none() {
+            // The offset belongs to the active tab, not to freshly selected images.
+            tools.options.offset.clear();
+        }
         let language = self.language;
         let level = self
             .field(Field::Level)
@@ -545,22 +587,7 @@ impl State {
                 if !dir.is_absolute() || dir.to_str().is_none() {
                     return Err(language.text(Key::PickerError).into());
                 }
-                for job in queue
-                    .jobs
-                    .iter()
-                    .chain(queue.running.as_ref().map(|c| &c.job))
-                {
-                    if let Operation::Pack { output, .. } | Operation::Extract { output, .. } =
-                        &job.operation
-                    {
-                        let canonical = output
-                            .parent()
-                            .and_then(|p| p.canonicalize().ok())
-                            .zip(output.file_name())
-                            .map(|(dir, name)| dir.join(name));
-                        targets.insert(canonical.unwrap_or_else(|| output.clone()));
-                    }
-                }
+                targets.extend(queue.targets());
             }
             // Charge each snapshot as we build it: an oversized filter or input
             // list must not be copied thousands of times before the final save.
@@ -666,7 +693,7 @@ impl State {
         self.queue.jobs.iter().map(|p| p.title.as_str())
     }
 
-    fn with_job(&self, action: Action) -> Result<Queue, String> {
+    fn pending_job(&self, action: Action) -> Result<Pending, String> {
         let operation = self.operation(action)?;
         let mut job = Pending {
             tools: self.for_operation(&operation)?,
@@ -674,6 +701,12 @@ impl State {
             title: String::new(),
         };
         job.validate(self.language)?;
+        Ok(job)
+    }
+
+    #[cfg(test)]
+    fn with_job(&self, action: Action) -> Result<Queue, String> {
+        let job = self.pending_job(action)?;
         let mut queue = self.queue.clone();
         queue.jobs.push_back(job);
         Ok(queue)
@@ -683,9 +716,8 @@ impl State {
         if self.busy() {
             return Err(self.language.text(Key::Queue).into());
         }
-        let mut queue = self.with_job(action)?;
-        queue.save(self.language)?;
-        self.queue = queue;
+        let job = self.pending_job(action)?;
+        self.queue = self.queue.clone().append(job, self.language)?;
         Ok(())
     }
 
@@ -709,8 +741,12 @@ impl State {
         if self.busy() {
             return;
         }
-        match self.with_job(action) {
-            Ok(queue) => self.commit_queue(queue, None),
+        match self.pending_job(action) {
+            Ok(job) => {
+                let queue = self.queue.clone();
+                let language = self.language;
+                self.read_queue_async(move || queue.append(job, language));
+            }
             Err(e) => self.queue_error = Some(e),
         }
     }
@@ -1149,6 +1185,71 @@ mod tests {
         restored.load_queue(path).unwrap();
         assert_eq!(restored.queued().len(), 1);
         assert!(restored.unfinished_job().unwrap().contains("first.dwarfs"));
+    }
+
+    #[test]
+    fn individual_jobs_cannot_reuse_a_waiting_or_running_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(tmp.path(), &alias).unwrap();
+        let mut state = State::new(Some("/image.dwarfs".into()));
+        state.load_queue(path.clone()).unwrap();
+        state.set_field(Field::Source, "/source".into());
+        state.set_field(Field::Archive, alias.join("out").display().to_string());
+        state.enqueue(Action::Pack).unwrap();
+        let waiting = fs::read(&path).unwrap();
+        state.set_field(
+            Field::Destination,
+            tmp.path().join("out.dwarfs").display().to_string(),
+        );
+        assert!(
+            state
+                .enqueue(Action::Extract)
+                .unwrap_err()
+                .contains(state.language.text(Key::BatchConflict))
+        );
+        assert_eq!(fs::read(&path).unwrap(), waiting);
+        assert_eq!(state.queued().len(), 1);
+
+        let job = state.queue.jobs.pop_front().unwrap();
+        state.queue.running = Some(Claim::new(job).unwrap());
+        state.queue.save(state.language).unwrap();
+        let running = fs::read(&path).unwrap();
+        state.enqueue_async(Action::Pack);
+        wait(&mut state);
+        assert!(
+            state
+                .take_queue_error()
+                .unwrap()
+                .contains(state.language.text(Key::BatchConflict))
+        );
+        assert_eq!(fs::read(&path).unwrap(), running);
+        assert_eq!(state.queued().len(), 0);
+        assert!(state.unfinished_job().is_some());
+    }
+
+    #[test]
+    fn batch_verification_does_not_inherit_the_active_images_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let image = tmp.path().join("plain.dwarfs");
+        fs::write(&image, b"plain").unwrap();
+        let mut state = State::new(Some("/embedded.dwarfs".into()));
+        state.load_queue(path.clone()).unwrap();
+        state.set_image_offset("4096".into());
+        state.enqueue_batch(vec![image], None);
+        wait(&mut state);
+        assert_eq!(state.take_queue_error(), None);
+        state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+
+        let mut restored = State::new(None);
+        restored.load_queue(path).unwrap();
+        let jobs = &restored.queue.jobs;
+        assert_eq!(jobs.len(), 2);
+        assert!(!jobs[0].title.contains("--image-offset"));
+        assert_eq!(jobs[1].tools.options.offset, "4096");
+        assert!(jobs[1].title.contains("--image-offset"));
     }
 
     #[test]

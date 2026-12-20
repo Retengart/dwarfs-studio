@@ -32,7 +32,7 @@ The source mirror is large, primarily because it includes Boost. Downloads are c
 
 ## Third-party scan baseline
 
-Betterleaks v2 scans the Studio source and both binary archives with the normal rules. No finding is accepted in those artifacts. Separately, CI checks every file in the upstream source mirror against the pinned SHA-256 manifest, rejects extra files and scans the mirror with redaction. Its public upstream test fixtures and examples include private test keys, example tokens and generic credential patterns. Betterleaks 2.0.2 reports 1,824 matches, including 39 high-confidence matches, and warns about intentionally malformed nested libarchive test archives.
+Betterleaks v2 scans the Studio source and both binary archives with the normal rules. No finding is accepted in those artifacts. Separately, CI checks every file in the upstream source mirror against the pinned SHA-256 manifest, rejects extra files and scans the mirror with redaction. Its public upstream test fixtures and examples include private test keys, example tokens and generic credential patterns. Betterleaks 2.0.3 reports 1,824 matches, including 39 high-confidence matches, and warns about intentionally malformed nested libarchive test archives.
 
 Only the fingerprint of sorted rule IDs and finding locations is recorded. No matched values or raw reports belong in Git or release assets. Any change to the mirror hashes or scan baseline requires manual review. Do not regenerate the baseline just to make a failing run pass.
 

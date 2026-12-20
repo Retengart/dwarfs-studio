@@ -32,6 +32,17 @@ fn page_fields_and_actions_are_localized_without_changing_their_identity() {
 }
 
 #[test]
+fn extracting_without_a_filter_is_explicit_in_every_language() {
+    let mut state = State::new(Some("/image.dwarfs".into()));
+    for language in Language::ALL {
+        state.language = language;
+        state.set_field(Field::Pattern, "*.txt".into());
+        let filtered = labels::operation_label(&state, Action::Extract);
+        state.set_field(Field::Pattern, String::new());
+        assert_ne!(labels::operation_label(&state, Action::Extract), filtered);
+    }
+}
+#[test]
 fn changing_language_and_previewing_never_launches_an_operation() {
     let mut state = State::new(Some("/tmp/файл.dwarfs".into()));
     for l in Language::ALL {

@@ -4,6 +4,7 @@ use crate::{browser::Action, locale::Key};
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     assets::IconName,
+    base::{LayoutDirection, LogicalStyledExt},
     component::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
@@ -118,6 +119,7 @@ impl Gui {
         let l = self.state.language;
         if let Some(view) = &self.file_view {
             let header = h_flex()
+                .flex_row_dir(cx)
                 .p_2()
                 .gap_2()
                 .child(div().flex_1().min_w_0().truncate().child(view.path.clone()))
@@ -156,6 +158,7 @@ impl Gui {
         let selected = self.state.browser().selection_totals();
         let theme = cx.theme();
         let header = h_flex()
+            .flex_row_dir(cx)
             .h(px(32.))
             .flex_shrink_0()
             .px_4()
@@ -167,7 +170,7 @@ impl Gui {
             .child(
                 div()
                     .flex_1()
-                    .pl(px(28.))
+                    .ps(px(28.), cx)
                     .child(format!("{}  ({count})", l.text(Key::TreeName))),
             )
             .child(div().w(px(76.)).text_right().child(l.text(Key::TreeCount)))
@@ -184,6 +187,7 @@ impl Gui {
                     .child(l.text(Key::TreeMode)),
             );
         let footer = h_flex()
+            .flex_row_dir(cx)
             .h(px(34.))
             .flex_shrink_0()
             .px_3()
@@ -282,6 +286,8 @@ impl Gui {
         };
         let twisty = if row.expanded {
             IconName::ChevronDown
+        } else if LayoutDirection::global(cx).is_rtl() {
+            IconName::ChevronLeft
         } else {
             IconName::ChevronRight
         };
@@ -293,6 +299,7 @@ impl Gui {
                 cx.listener(move |this, _, _, cx| this.tree_action(Action::Select(index), cx)),
             );
         let line = h_flex()
+            .flex_row_dir(cx)
             .id(("file-name", index))
             .flex_1()
             .min_w_0()
@@ -308,6 +315,7 @@ impl Gui {
             .child(div().flex_shrink_0().w(px((row.depth.min(12) * 15) as f32)))
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .w(px(18.))
                     .flex_shrink_0()
                     .when(row.foldable, |item| {
@@ -319,7 +327,14 @@ impl Gui {
             } else {
                 theme.muted_foreground
             }))
-            .child(div().flex_1().pl_2().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .ps(px(8.), cx)
+                    .min_w_0()
+                    .truncate()
+                    .child(name),
+            )
             .child(
                 div()
                     .w(px(76.))
@@ -368,6 +383,7 @@ impl Gui {
         let selectable = row.selectable;
         Some(
             h_flex()
+                .flex_row_dir(cx)
                 .id(("file-menu", index))
                 .w_full()
                 .px_4()

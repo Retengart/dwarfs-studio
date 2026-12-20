@@ -39,7 +39,7 @@ impl Gui {
                                         || !s.can_run(action)
                                         || (s.page != Page::Pack && self.image_draft(cx)),
                                 )
-                                .label(action.label_in(l))
+                                .label(labels::operation_label(s, action))
                                 .on_click(cx.listener(move |g, _, w, cx| {
                                     g.edit_queue(w, cx, |s| s.enqueue_async(action));
                                 })),
@@ -55,11 +55,13 @@ impl Gui {
                             .outline()
                             .disabled(self.locked() || (pack && s.options().recompress))
                             .label(l.text(label))
+                            .tooltip(l.text(label))
                             .on_click(cx.listener(move |g, _, w, cx| g.pick_batch(pack, w, cx))),
                     );
                 }
                 body = body.child(
                     h_flex()
+                        .flex_row_dir(cx)
                         .gap_2()
                         .child(
                             div()
@@ -136,6 +138,7 @@ impl Gui {
                     for (i, title) in s.queued().enumerate() {
                         body = body.child(
                             h_flex()
+                                .flex_row_dir(cx)
                                 .gap_2()
                                 .child(div().min_w_0().flex_1().text_xs().child(title.to_owned()))
                                 .child(
@@ -188,7 +191,7 @@ impl Gui {
                         .child(
                             div()
                                 .text_color(cx.theme().primary)
-                                .child(action.label_in(l)),
+                                .child(labels::operation_label(s, action)),
                         )
                         .child(div().font_family("monospace").text_xs().child(preview));
                 }
@@ -239,10 +242,11 @@ impl Gui {
             .h_full()
             .flex_shrink_0()
             .bg(cx.theme().sidebar)
-            .border_l_1()
+            .border_s(px(1.), cx)
             .border_color(cx.theme().border)
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .px_4()
                     .h(px(42.))
                     .border_b_1()
@@ -298,6 +302,7 @@ impl Gui {
             .child(self.state.field(Field::Attribute).to_owned())
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .justify_end()
                     .gap_2()
                     .child(

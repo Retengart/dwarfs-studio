@@ -97,6 +97,12 @@ pub(crate) fn worker_language() -> Language {
 pub(crate) fn set_worker_language(language: Language) {
     LANGUAGE.set(language);
 }
+pub(crate) fn with_language<T>(language: Language, f: impl FnOnce() -> T) -> T {
+    let previous = LANGUAGE.replace(language);
+    let result = f();
+    LANGUAGE.set(previous);
+    result
+}
 
 pub(crate) fn message(key: Key) -> &'static str {
     LANGUAGE.get().text(key)

@@ -64,6 +64,26 @@ fn only_successful_publication_replaces_the_selected_image() {
 }
 
 #[test]
+fn command_preview_uses_the_current_language_without_changing_the_callers_locale() {
+    let mut state = State::new(None);
+    state.set_field(Field::Source, "/source".into());
+    state.set_field(Field::Archive, "/out.dwarfs".into());
+    state.edit_options(|o| o.resolution = "0s".into());
+    let original = locale::worker_language();
+    for language in Language::ALL {
+        state.language = language;
+        let error = state.preview(Action::Pack).unwrap_err();
+        assert_eq!(state.enqueue(Action::Pack).unwrap_err(), error);
+        assert_eq!(
+            error,
+            language.text(Key::AdvResolutionError),
+            "{}",
+            language.code()
+        );
+        assert_eq!(locale::worker_language(), original);
+    }
+}
+#[test]
 fn worker_uses_the_language_at_launch_even_after_the_user_switches_language() {
     let mut state = State::new(None);
     state.language = Language::German;
@@ -104,10 +124,11 @@ fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
     let mut state = State::new(None);
     *state.field_mut(Field::Source) = source.display().to_string();
     *state.field_mut(Field::Level) = "0".into();
-    for file in ["first", "first", "last"] {
+    for file in ["first", "conflict", "last"] {
         *state.field_mut(Field::Archive) = root.path().join(file).display().to_string();
         state.enqueue(Action::Pack).unwrap();
     }
+    std::fs::write(root.path().join("conflict.dwarfs"), b"keep").unwrap();
     state.options.recompress = true;
     state.next();
     assert_eq!(
@@ -118,6 +139,10 @@ fn queue_preserves_job_inputs_and_stops_before_next_job_on_error() {
     assert_eq!(state.status, Status::Failed);
     assert_eq!(state.queued().count(), 1);
     assert!(root.path().join("first.dwarfs").is_file());
+    assert_eq!(
+        std::fs::read(root.path().join("conflict.dwarfs")).unwrap(),
+        b"keep"
+    );
     assert!(!root.path().join("last.dwarfs").exists());
     state.next();
     wait(&mut state);
@@ -226,6 +251,37 @@ fn source_selection_suggests_a_sibling_without_replacing_the_output() {
     state.edit_options(|o| o.recompress = true);
     state.set_field(Field::Source, "/tmp/original.dwarfs".into());
     assert!(state.suggested_archive().is_none());
+}
+
+#[test]
+fn choosing_another_folder_updates_only_the_automatic_archive_name() {
+    let mut state = State::new(None);
+    state.set_field(Field::Source, "/tmp/Photos".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/tmp/Photos.dwarfs");
+
+    state.set_field(Field::Source, "/mnt/Videos/".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/mnt/Videos.dwarfs");
+
+    // Explicitly choosing the proposed path makes it the user's choice.
+    state.set_field(Field::Archive, "/mnt/Videos.dwarfs".into());
+    state.set_field(Field::Source, "/tmp/Other".into());
+    assert!(state.apply_archive_suggestion().is_none());
+    assert_eq!(state.field(Field::Archive), "/mnt/Videos.dwarfs");
+
+    state.set_field(Field::Archive, String::new());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert_eq!(state.field(Field::Archive), "/tmp/Other.dwarfs");
+    state.edit_options(|o| o.recompress = true);
+    state.set_field(Field::Source, "/tmp/image.dwarfs".into());
+    assert!(state.apply_archive_suggestion().is_none());
+    assert_eq!(state.field(Field::Archive), "/tmp/Other.dwarfs");
+
+    state.edit_options(|o| o.recompress = false);
+    state.set_field(Field::Source, "/".into());
+    assert!(state.apply_archive_suggestion().is_some());
+    assert!(state.field(Field::Archive).is_empty());
 }
 
 #[test]
@@ -550,6 +606,15 @@ fn selection_space_counts_nested_paths_once_and_distinguishes_hard_links_from_co
             .contains(state.language.text(Key::SpaceOriginal))
     );
     state.update_browser(Select(0));
+    // Clearing the folder also clears the earlier mark on a. Only copy remains.
+    assert_eq!(
+        state.browser.selection_totals(),
+        SelectionTotals {
+            paths: 1,
+            bytes: Some(3000)
+        }
+    );
+    state.update_browser(Select(1));
     assert_eq!(
         state.browser.selection_totals(),
         SelectionTotals {
@@ -652,6 +717,7 @@ fn restored_rewrite_preserves_only_the_active_metadata_controls() {
     });
     state.enqueue(Action::Pack).unwrap();
     state.edit_options(|o| o.rebuild_metadata = true);
+    state.set_field(Field::Archive, "/out-2.dwarfs".into());
     state.enqueue(Action::Pack).unwrap();
     let mut restored = State::new(None);
     restored.load_queue(path.clone()).unwrap();

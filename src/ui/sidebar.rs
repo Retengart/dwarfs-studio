@@ -48,6 +48,7 @@ pub(super) fn language_select(
         if let SelectEvent::Confirm(Some(language)) = event {
             gui.state.language = *language;
             let code = language.code();
+            LayoutDirection::from_locale(code).set_global(cx);
             gui.save_library(window, cx, move |lib| lib.locale = Some(code.to_owned()));
         }
     });
@@ -93,10 +94,11 @@ impl Gui {
             .h_full()
             .w(self.sidebar_width)
             .bg(theme.sidebar)
-            .border_r_1()
+            .border_e(px(1.), cx)
             .border_color(hover)
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .h(px(50.))
                     .px_4()
                     .gap_2()
@@ -122,6 +124,7 @@ impl Gui {
             let active = self.state.page == page;
             nav = nav.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .id(("nav", page as usize))
                     .h(px(33.))
                     .px_3()
@@ -154,6 +157,7 @@ impl Gui {
         {
             nav = nav.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .id(("side", i))
                     .h(px(32.))
                     .gap_3()
@@ -182,6 +186,7 @@ impl Gui {
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(nav))
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .px_2()
                     .gap_1()
                     .h(px(46.))
@@ -227,12 +232,21 @@ impl Gui {
                     ),
             );
         rail.on_drag_move(cx.listener(|gui, e: &DragMoveEvent<SidebarEdge>, _, cx| {
-            gui.sidebar_width = (e.event.position.x - e.bounds.left()).clamp(px(164.), px(315.));
+            let width = if LayoutDirection::global(cx).is_rtl() {
+                e.bounds.right() - e.event.position.x
+            } else {
+                e.event.position.x - e.bounds.left()
+            };
+            gui.sidebar_width = width.clamp(px(164.), px(315.));
             cx.notify();
         }))
         .child(
             resize_handle("sidebar-edge", Axis::Horizontal)
-                .inside(HandleEdge::Trailing)
+                .inside(if LayoutDirection::global(cx).is_rtl() {
+                    HandleEdge::Leading
+                } else {
+                    HandleEdge::Trailing
+                })
                 .on_drag(SidebarEdge, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 .on_double_click(cx.listener(|gui, _, _, cx| {
                     gui.sidebar_width = px(211.);
@@ -249,6 +263,7 @@ impl Gui {
         let theme = cx.theme();
         let dim = theme.muted_foreground;
         let mut tabs = h_flex()
+            .flex_row_dir(cx)
             .h(px(TAB_HEIGHT))
             .flex_shrink_0()
             .bg(theme.sidebar)
@@ -259,7 +274,11 @@ impl Gui {
                     Button::new("side-toggle")
                         .small()
                         .ghost()
-                        .icon(IconName::PanelLeft)
+                        .icon(if LayoutDirection::global(cx).is_rtl() {
+                            IconName::PanelRight
+                        } else {
+                            IconName::PanelLeft
+                        })
                         .tooltip(l.text(Key::HideSidebar))
                         .on_click(cx.listener(|g, _, _, cx| {
                             g.sidebar_open = !g.sidebar_open;
@@ -286,6 +305,7 @@ impl Gui {
             }
             tabs = tabs.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .id(("tab", page as usize))
                     .min_w_0()
                     .h_full()
@@ -358,10 +378,7 @@ fn language_search_uses_native_names_and_codes() {
 impl Gui {
     pub(super) fn image_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let mut row = h_flex()
-            .id("images")
             .h(px(IMAGE_TAB_HEIGHT))
-            .overflow_x_scroll()
-            .flex_none()
             .gap_1()
             .px_2()
             .py_1()
@@ -374,6 +391,7 @@ impl Gui {
                 .unwrap_or(self.state.language.text(Key::OpenImage));
             row = row.child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .flex_none()
                     .child(
                         Button::new(("image-tab", i))
@@ -441,6 +459,6 @@ impl Gui {
                     ),
             );
         }
-        row
+        scrolling_row("images", row, cx)
     }
 }

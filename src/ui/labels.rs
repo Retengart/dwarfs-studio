@@ -1,7 +1,7 @@
 use crate::locale::Key;
 use crate::locale::Language;
 use crate::operations::Inspect;
-use crate::state::{Action, Field, Page, Status};
+use crate::state::{Action, Field, Page, State, Status};
 
 pub fn system_language() -> Language {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
@@ -88,6 +88,15 @@ impl Label for Field {
             Self::LocalPath => Key::FieldLocalPath,
             Self::Attribute => Key::FieldAttribute,
         })
+    }
+}
+pub(super) fn operation_label(state: &State, action: Action) -> &'static str {
+    let l = state.language;
+    match action {
+        Action::Pack if state.options().recompress => l.text(Key::SaveCopy),
+        Action::Extract if state.browser().selected_count() > 0 => l.text(Key::TreeExtract),
+        Action::Extract if state.field(Field::Pattern).is_empty() => l.text(Key::ExtractAll),
+        _ => action.label_in(l),
     }
 }
 impl Label for Action {

@@ -96,6 +96,7 @@ pub struct Browser {
     entries: Arc<Rows>,
     expanded: BTreeSet<usize>,
     selected: BTreeSet<usize>,
+    selected_folders: Vec<std::ops::Range<usize>>,
     totals: SelectionTotals,
     pub selection_limit: bool,
     pub search_failed: bool,
@@ -204,6 +205,77 @@ impl Browser {
         }
     }
 
+    fn checked(&self, i: usize) -> bool {
+        let folders = &self.selected_folders;
+        self.selected.contains(&i)
+            || folders
+                .get(folders.partition_point(|range| range.end <= i))
+                .is_some_and(|range| range.contains(&i))
+    }
+
+    // Merge the old roots and the requested rows in preorder. Each folder
+    // covers one interval, even if a search also lists some of its children.
+    // Descend only where an inversion cuts a hole in a covered interval.
+    fn revised_selection(&self, hits: &[usize], invert: bool) -> Option<BTreeSet<usize>> {
+        let rows = &self.entries.outline;
+        let mut hits = std::borrow::Cow::Borrowed(hits);
+        if !hits.is_sorted() {
+            hits.to_mut().sort_unstable();
+        }
+        let mut edits = hits
+            .iter()
+            .copied()
+            .filter(|&i| rows[i].selectable)
+            .peekable();
+        let mut old = self.selected.iter().copied().peekable();
+        let mut selected = BTreeSet::new();
+        let (mut i, mut old_end, mut edit_end) = (0, 0, 0);
+        loop {
+            if i >= old_end && i >= edit_end {
+                let Some(&next) = old.peek().into_iter().chain(edits.peek()).min() else {
+                    break;
+                };
+                i = next;
+            }
+            let end = self.entries.subtree_end(i);
+            if edits.next_if_eq(&i).is_some() {
+                edit_end = end;
+                while edits.next_if(|&child| child < end).is_some() {}
+            }
+            if invert && i < edit_end {
+                // Inverting a displayed folder selects it as a whole. Only
+                // displayed marks can make holes in that new folder pattern.
+                while old
+                    .next_if(|&child| child < end && hits.binary_search(&child).is_err())
+                    .is_some()
+                {}
+            }
+            if old.next_if_eq(&i).is_some() {
+                old_end = end;
+            }
+            if !invert {
+                // Adding a whole folder supersedes any narrower patterns.
+                while old.next_if(|&child| child < end).is_some() {}
+                while edits.next_if(|&child| child < end).is_some() {}
+            } else if old.peek().is_some_and(|&child| child < end)
+                || edits.peek().is_some_and(|&child| child < end)
+            {
+                i += 1;
+                continue;
+            }
+            if rows[i].selectable && (!invert || (i < old_end) != (i < edit_end)) {
+                // Every pattern costs at least 32 bytes. Bound temporary storage
+                // by the command budget, counting only the final roots.
+                if selected.len() >= 32768 {
+                    return None;
+                }
+                selected.insert(i);
+            }
+            i = end;
+        }
+        self.fits(&selected).then_some(selected)
+    }
+
     /// The worker shares only immutable paths. UI selection and expansion stay local.
     pub fn search_job(&self, query: String) -> impl FnOnce() -> Action + Send + use<> {
         let entries = self.entries.clone();
@@ -254,45 +326,31 @@ impl Browser {
                     self.refresh();
                 }
             }
-            Action::Select(i) => {
-                if self.entries.outline.get(i).is_some_and(|e| e.selectable)
-                    && !self.selected.remove(&i)
-                {
-                    self.selected.insert(i);
-                    if !self.fits(&self.selected) {
-                        self.selected.remove(&i);
-                        self.selection_limit = true;
-                        return;
-                    }
-                }
-                self.recount();
-            }
-            Action::All | Action::Invert => {
-                let mut selected = self.selected.clone();
-                // New hits cannot be removed later in this pass. Old hits may be
-                // toggled off at the very end, so do not cap the transient union.
-                let mut additions = 0;
-                for &i in self.rows() {
-                    if self.entries.outline[i].selectable
-                        && !(matches!(action, Action::Invert) && selected.remove(&i))
-                        && selected.insert(i)
-                    {
-                        additions += 1;
-                        if additions > 32768 {
-                            self.selection_limit = true;
+            Action::Select(_) | Action::All | Action::Invert => {
+                let selection = match action {
+                    Action::Select(i) => {
+                        if !self
+                            .entries
+                            .outline
+                            .get(i)
+                            .is_some_and(|row| row.selectable)
+                        {
                             return;
                         }
+                        self.revised_selection(&[i], self.checked(i))
                     }
-                }
-                if !self.fits(&selected) {
+                    _ => self.revised_selection(self.rows(), matches!(action, Action::Invert)),
+                };
+                let Some(selected) = selection else {
                     self.selection_limit = true;
                     return;
-                }
+                };
                 self.selected = selected;
                 self.recount();
             }
             Action::Clear => {
                 self.selected.clear();
+                self.selected_folders.clear();
                 self.selection_limit = false;
                 self.totals = SelectionTotals::default();
             }
@@ -306,6 +364,7 @@ impl Browser {
         // The worker computes only selection. Leave the live tab's search,
         // scroll/expansion and any in-flight search results intact.
         self.selected = change.selected;
+        self.selected_folders = change.selected_folders;
         self.totals = change.totals;
         self.selection_limit = false;
         Ok(())
@@ -341,7 +400,7 @@ impl Browser {
                 ..Self::default()
             };
             if !tree.fits(&tree.selected) {
-                return Err(message(Key::SelectionLimit).into());
+                return Err(message(Key::DiffSelectionLimit).into());
             }
             tree.refresh();
             tree.recount();
@@ -367,6 +426,15 @@ impl Browser {
 
     fn recount(&mut self) {
         self.selection_limit = false;
+        // Cache only selected directory ranges, so viewport rows never need
+        // to walk the tree or query the disk index to resolve inherited marks.
+        self.selected_folders = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|&i| self.entries.outline[i].directory)
+            .map(|i| i..self.entries.subtree_end(i))
+            .collect();
         let mut totals = SelectionTotals::default();
         for i in selected_entries(&self.entries.outline, &self.selected, || false) {
             let entry = &self.entries.outline[i];
@@ -417,7 +485,7 @@ impl Browser {
                     .get(index + 1)
                     .is_some_and(|e| e.depth > entry.depth),
             selectable: entry.selectable,
-            selected: self.selected.contains(&index),
+            selected: entry.selectable && self.checked(index),
             size: self.entries.outline[index].size(),
             files: self.entries.outline[index].files,
             mode: entry.modestring.map(String::from),
@@ -474,6 +542,96 @@ mod tests {
         });
         assert!(selected.eq([1]));
         assert_eq!(checks, 4);
+    }
+
+    #[test]
+    fn unchecking_a_filtered_child_keeps_only_the_other_branches() {
+        let json = br#"{"root":{"type":"directory","inodes":[
+          {"name":"A","type":"directory","inodes":[
+            {"name":"B","type":"directory","inodes":[
+              {"name":"omit","type":"file","size":9},
+              {"name":"keep*","type":"file","size":4}]},
+            {"name":"C","type":"directory","inodes":[
+              {"name":"keep","type":"file","size":7}]}]},
+          {"name":"outside","type":"file","size":1}]}}"#;
+        for budget in [0, usize::MAX] {
+            let mut tree = Browser::parse_with_budget(json.as_slice(), budget).unwrap();
+            tree.update(Action::Select(0));
+            tree.update(Action::Search("omit".into()));
+            let child = tree.row(0).unwrap();
+            assert!(child.selected);
+            tree.update(Action::Select(child.index));
+            assert!(!tree.row(0).unwrap().selected);
+            assert_eq!(tree.patterns().unwrap(), [r":A/B/keep\*", ":A/C/**"]);
+            assert_eq!(tree.selection_totals().paths, 2);
+            assert_eq!(tree.selection_totals().bytes, Some(11));
+            tree.update(Action::Search("keep*".into()));
+            tree.update(Action::Invert);
+            assert_eq!(tree.patterns().unwrap(), [":A/C/**"]);
+            tree.update(Action::All);
+            tree.update(Action::Search("type:file sort:name".into()));
+            tree.update(Action::Invert);
+            assert_eq!(tree.patterns().unwrap(), [":A/B/omit", ":outside"]);
+        }
+    }
+
+    #[test]
+    fn bulk_selection_and_inversion_cover_each_visible_subtree_once() {
+        let mut tree = Browser::parse(
+            br#"{"root":{"type":"directory","inodes":[
+              {"name":"A","type":"directory","inodes":[
+                {"name":"a","type":"file","size":1},
+                {"name":"b","type":"file","size":2}]}]}}"#,
+        )
+        .unwrap();
+        tree.update(Action::Expand(0));
+        tree.update(Action::All);
+        assert_eq!(tree.patterns().unwrap(), [":A/**"]);
+        tree.update(Action::Select(2));
+        assert_eq!(tree.patterns().unwrap(), [":A/a"]);
+        assert!(!tree.row(0).unwrap().selected);
+        assert!(tree.row(1).unwrap().selected);
+        assert!(!tree.row(2).unwrap().selected);
+        tree.update(Action::Invert);
+        assert_eq!(tree.patterns().unwrap(), [":A/b"]);
+        assert_eq!(tree.selection_totals().bytes, Some(2));
+    }
+
+    #[test]
+    fn inverting_a_collapsed_folder_keeps_explicit_marks_hidden_inside_it() {
+        let mut tree = Browser::parse(
+            br#"{"root":{"type":"directory","inodes":[
+              {"name":"A","type":"directory","inodes":[
+                {"name":"a","type":"file","size":1},
+                {"name":"b","type":"file","size":2}]},
+              {"name":"other","type":"file","size":4}]}}"#,
+        )
+        .unwrap();
+        tree.update(Action::Expand(0));
+        tree.update(Action::Select(1));
+        tree.update(Action::Expand(0));
+        tree.update(Action::Invert);
+        assert_eq!(tree.selection_totals().paths, 3);
+        assert!(tree.row(0).unwrap().selected);
+        tree.update(Action::Expand(0));
+        assert!(tree.row(1).unwrap().selected);
+    }
+
+    #[test]
+    fn oversized_folder_split_blocks_extraction_without_losing_the_previous_selection() {
+        let nodes: Vec<_> = (0..12)
+            .map(|i| serde_json::json!({"type":"file","name":format!("{i}_{}", "x".repeat(50000))}))
+            .collect();
+        let json = serde_json::json!({"root":{"type":"directory","inodes":[
+            {"type":"directory","name":"A","inodes":nodes}]}})
+        .to_string();
+        let mut tree = Browser::parse(json.as_bytes()).unwrap();
+        tree.update(Action::Select(0));
+        tree.update(Action::Select(1));
+        assert!(tree.selection_limit);
+        assert!(tree.patterns().is_err());
+        assert_eq!(tree.selection_totals().paths, 12);
+        assert!(tree.row(0).unwrap().selected);
     }
 
     #[test]
@@ -551,13 +709,14 @@ mod tests {
         assert_eq!(properties.inode, Some(u64::MAX));
         assert_eq!(properties.mode.as_deref(), Some("-rw-------"));
         tree.update(Action::Select(0));
-        tree.update(Action::Select(1));
         assert_eq!(tree.selection_totals().bytes, Some(18));
         assert_eq!(
             tree.unique_size_job()(&std::sync::atomic::AtomicBool::new(false)).unwrap(),
             Some(9)
         );
-        assert_eq!(tree.patterns().unwrap(), [":folder/**", r":folder/x\*"]);
+        tree.update(Action::Select(1));
+        assert_eq!(tree.patterns().unwrap(), [":folder/other"]);
+        assert_eq!(tree.selection_totals().bytes, Some(9));
         let other = Browser::parse(json).unwrap();
         let compare = tree.comparison(&other, "disk".into(), "ram".into(), false);
         drop(tree);
@@ -607,7 +766,15 @@ mod tests {
         let output = root.path().join("output");
         fs::create_dir_all(source.join("folder/deep"))?;
         let chosen = ["*", "?", "[a]", "x{a,b}", "i:test", r"back\slash", "folder"];
-        let unselected = ["a", "xa", "xb", "test", "i:TEST", "backslash"];
+        let unselected = [
+            "a",
+            "xa",
+            "xb",
+            "test",
+            "i:TEST",
+            "backslash",
+            "folder/deep/omit",
+        ];
         for path in chosen[..6]
             .iter()
             .chain(&unselected)
@@ -667,6 +834,8 @@ mod tests {
                 .expect("fixture entry");
             tree.update(Action::Select(index));
         }
+        tree.update(Action::Search("folder/deep/omit".into()));
+        tree.update(Action::Select(tree.row(0).unwrap().index));
         tools.patterns = tree.patterns().unwrap();
         Operation::Extract {
             image,
