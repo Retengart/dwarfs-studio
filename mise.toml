@@ -3,7 +3,7 @@ min_version = "2026.10.0"
 [tools]
 upx = "5.3.0"
 "github:EmbarkStudios/cargo-about" = "0.9.3"
-betterleaks = "2.0.2"
+betterleaks = "2.0.3"
 jq = "1.8.2"
 cargo-nextest = "0.9.154"
 cargo-deny = "0.22.3"
