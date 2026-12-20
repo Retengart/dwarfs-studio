@@ -91,6 +91,15 @@ jobs:
       - uses: ./.github/actions/setup
       - run: mise run secrets
       - run: mise run audit
+      - name: Report unmaintained dependencies, including transitive crates
+        shell: bash
+        run: |
+          report=$(mise exec -- cargo deny --frozen --format json check advisories --audit-compatible-output)
+          jq -sr '
+            [.[].warnings.unmaintained[]?] | unique_by(.advisory.id, .package.name, .package.version) |
+            "### Unmaintained Rust dependencies (\(length))", "",
+            (.[] | "- `\(.package.name) \(.package.version)` [\(.advisory.id)](https://rustsec.org/advisories/\(.advisory.id).html)")
+          ' <<< "$report" >> "$GITHUB_STEP_SUMMARY"
 
   test:
     needs: plan

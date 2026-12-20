@@ -60,6 +60,8 @@ Include a test that would fail without the change. On Linux with Xvfb, xauth, xd
 
 The required `check` job accepts only successful lint, audit, test and package jobs. JUnit excludes captured output and diagnostic files pass a secret scan before upload. CI runs on pull requests, pushes to main with changes beyond Markdown and screenshots, manual runs and a weekly schedule. Manual and scheduled runs also collect coverage. Release preparation is described in the [release guide](docs/releasing.md).
 
+The audit job lists unmaintained crates in the GitHub Actions summary, including transitive dependencies. Review their dependency paths with `cargo tree -i <crate>`. The existing cargo-deny policy still rejects unmaintained direct dependencies and known vulnerabilities.
+
 ## Release checks in pull requests
 
 On a same-repository PR, CI looks for a seven-day test artifact from the same PR with successful Rust and packaging jobs. The key covers the tracked files and their modes except the [downstream test drivers](.github/scripts/reusable-build.sh). Changing only the installation, Wayland or performance driver reuses those binaries. The downstream jobs, lint and audit still run. A missing match, a fork, a push to main, a scheduled run, a manual dispatch or a release tag triggers a full build. Reused files never enter signing.
