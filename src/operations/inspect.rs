@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(tree.visible_count(), 1_000_001);
         tree.update(Action::Search("end/last".into()));
         assert_eq!(tree.visible_count(), 1);
-        tree.update(Action::Select(tree.row(0).unwrap().index));
+        tree.update(Action::Select(tree.row(0).unwrap().unwrap().index));
         assert_eq!(tree.patterns().unwrap(), [r":end/last\*"]);
     }
 

@@ -1,9 +1,12 @@
 //! Keep small listings in RAM. Large listings share an unnamed SQLite file
 //! between the viewport and worker threads until the last snapshot is dropped.
-use super::Entry;
+use super::{Entry, Key, message};
 use crate::operations::temporary_index;
 use rusqlite::{Connection, params};
 use std::sync::Mutex;
+
+const PAGE_ROWS: usize = 256;
+const PAGE_PATH_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub(super) struct Rows {
@@ -29,14 +32,44 @@ impl Outline {
     pub fn size(&self) -> Option<u64> {
         self.has_size.then_some(self.bytes)
     }
+
+    fn decode(&self, r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+        Ok(Entry {
+            path: r.get::<_, String>(0)?.into_boxed_str(),
+            inode: r.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned),
+            modestring: r.get::<_, Option<String>>(2)?.map(String::into_boxed_str),
+            extra: r.get::<_, Option<[u8; 32]>>(3)?.map(Box::new),
+            depth: self.depth,
+            directory: self.directory,
+            regular: self.regular,
+            selectable: self.selectable,
+            size: if self.directory { None } else { self.size() },
+        })
+    }
+}
+
+// A hole in the temporary index must never shift paths onto later outline rows.
+fn next_row<'a>(
+    rows: &'a mut rusqlite::Rows<'_>,
+    i: usize,
+) -> Result<&'a rusqlite::Row<'a>, String> {
+    let row = rows
+        .next()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| message(Key::TreeReadFailed).to_owned())?;
+    if row.get::<_, usize>("id").map_err(|e| e.to_string())? != i {
+        return Err(message(Key::TreeReadFailed).to_owned());
+    }
+    Ok(row)
 }
 
 fn store(db: &Connection, i: usize, entry: &Entry) -> rusqlite::Result<()> {
     db.prepare_cached("INSERT OR REPLACE INTO tree VALUES (?1,?2,?3,?4,?5)")?
         .execute(params![
-            i as i64,
+            i,
             entry.path.as_ref(),
-            entry.inode.map(|n| n as i64),
+            // Inodes are opaque identifiers. Preserve all 64 bits in a signed INTEGER.
+            entry.inode.map(u64::cast_signed),
             entry.modestring.as_deref(),
             entry.extra.as_deref()
         ])?;
@@ -112,6 +145,9 @@ impl Rows {
                 .unwrap_or(u32::MAX),
         };
         if i == self.outline.len() {
+            self.outline
+                .try_reserve(1)
+                .map_err(|_| message(Key::TreeLimit).to_owned())?;
             self.outline.push(info);
         } else {
             self.outline[i] = info;
@@ -136,20 +172,8 @@ impl Rows {
         let mut stmt = guard
             .prepare_cached("SELECT path,inode,mode,extra FROM tree WHERE id=?1")
             .map_err(|e| e.to_string())?;
-        stmt.query_row([i as i64], |r| {
-            Ok(Entry {
-                path: r.get::<_, String>(0)?.into_boxed_str(),
-                inode: r.get::<_, Option<i64>>(1)?.map(|n| n as u64),
-                modestring: r.get::<_, Option<String>>(2)?.map(String::into_boxed_str),
-                extra: r.get::<_, Option<[u8; 32]>>(3)?.map(Box::new),
-                depth: row.depth,
-                directory: row.directory,
-                regular: row.regular,
-                selectable: row.selectable,
-                size: if row.directory { None } else { row.size() },
-            })
-        })
-        .map_err(|e| e.to_string())
+        stmt.query_row([i], |r| row.decode(r))
+            .map_err(|e| e.to_string())
     }
 
     pub fn on_disk(&self) -> bool {
@@ -169,14 +193,11 @@ impl Rows {
         while i < self.outline.len() {
             let guard = db.lock().map_err(|e| e.to_string())?;
             let mut query = guard
-                .prepare_cached("SELECT path FROM tree WHERE id>=?1 ORDER BY id LIMIT 256")
+                .prepare_cached("SELECT path,id FROM tree WHERE id>=?1 ORDER BY id LIMIT ?2")
                 .map_err(|e| e.to_string())?;
-            let mut rows = query.query([i as i64]).map_err(|e| e.to_string())?;
-            for _ in 0..256.min(self.outline.len() - i) {
-                let row = rows
-                    .next()
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| super::message(super::Key::BrowserInvalid).to_owned())?;
+            let mut rows = query.query([i, PAGE_ROWS]).map_err(|e| e.to_string())?;
+            for _ in 0..PAGE_ROWS.min(self.outline.len() - i) {
+                let row = next_row(&mut rows, i)?;
                 let path = row
                     .get_ref(0)
                     .map_err(|e| e.to_string())?
@@ -193,15 +214,135 @@ impl Rows {
         &self,
         mut f: impl FnMut(usize, &Entry) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.disk.is_none() {
+        let Some(db) = &self.disk else {
             for (i, row) in self.memory.iter().enumerate() {
                 f(i, row)?;
             }
-        } else {
-            for i in 0..self.outline.len() {
-                f(i, &self.get(i)?)?;
+            return Ok(());
+        };
+        let mut page = Vec::with_capacity(PAGE_ROWS);
+        let mut start = 0;
+        while start < self.outline.len() {
+            // Release the connection before callbacks touch another index or the viewport.
+            {
+                let guard = db.lock().map_err(|e| e.to_string())?;
+                let mut stmt = guard.prepare_cached(
+                    "SELECT path,inode,mode,extra,id FROM tree WHERE id>=?1 ORDER BY id LIMIT ?2",
+                ).map_err(|e| e.to_string())?;
+                let mut rows = stmt.query([start, PAGE_ROWS]).map_err(|e| e.to_string())?;
+                let mut bytes = 0;
+                for (offset, outline) in self.outline[start..].iter().take(PAGE_ROWS).enumerate() {
+                    let row = next_row(&mut rows, start + offset)?;
+                    let entry = outline.decode(row).map_err(|e| e.to_string())?;
+                    bytes += entry.path.len();
+                    page.push(entry);
+                    if bytes >= PAGE_PATH_BYTES {
+                        break;
+                    }
+                }
+            }
+            for entry in page.drain(..) {
+                f(start, &entry)?;
+                start += 1;
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk_rows() -> Rows {
+        let mut rows = Rows::default();
+        for i in 0..513 {
+            rows.put(
+                i,
+                Entry {
+                    path: format!("путь-{i}").into(),
+                    inode: Some(u64::MAX - i as u64),
+                    regular: true,
+                    size: Some(i as u64),
+                    ..Entry::default()
+                },
+            )
+            .unwrap();
+        }
+        rows.spill(&false.into()).unwrap();
+        rows.finish().unwrap();
+        rows
+    }
+
+    #[test]
+    fn visiting_releases_the_index_for_viewport_reads_and_stops_on_cancellation() {
+        let rows = disk_rows();
+        let mut seen = 0;
+        let result = rows.visit(|i, row| {
+            assert!(rows.disk.as_ref().unwrap().try_lock().is_ok());
+            assert_eq!(i, seen);
+            assert_eq!(row.path, rows.get(i).unwrap().path);
+            assert_eq!(row.size, Some(i as u64));
+            assert_eq!(row.inode, Some(u64::MAX - i as u64));
+            seen += 1;
+            if i == 256 {
+                return Err("cancel".into());
+            }
+            Ok(())
+        });
+        assert_eq!(result, Err("cancel".into()));
+        assert_eq!(seen, 257);
+    }
+
+    #[test]
+    fn an_index_gap_never_pairs_a_later_path_with_the_wrong_metadata() {
+        let rows = disk_rows();
+        rows.disk
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=OFF; DELETE FROM tree WHERE id=256;")
+            .unwrap();
+        let mut visited = 0;
+        assert!(rows.visit_paths(|_, _| visited += 1).is_err());
+        assert_eq!(visited, 256);
+        assert!(
+            rows.visit(|i, _| {
+                assert!(i < 256);
+                Ok(())
+            })
+            .is_err()
+        );
+        let mut tree = super::super::Browser {
+            entries: rows.into(),
+            ..Default::default()
+        };
+        tree.refresh();
+        assert!(tree.row(256).is_err());
+        assert!(tree.properties(256).is_err());
+        assert!(tree.row(513).unwrap().is_none());
+        assert!(tree.properties(513).unwrap().is_none());
+        assert!(tree.comparison(&tree, "A".into(), "B".into(), false)(&false.into()).is_err());
+    }
+
+    #[test]
+    fn long_paths_bound_read_ahead_so_cancellation_can_stop_before_the_next_row() {
+        let rows = disk_rows();
+        let guard = rows.disk.as_ref().unwrap().lock().unwrap();
+        guard
+            .execute_batch("PRAGMA query_only=OFF; DELETE FROM tree WHERE id=1;")
+            .unwrap();
+        guard
+            .execute(
+                "UPDATE tree SET path=?1 WHERE id=0",
+                ["x".repeat(PAGE_PATH_BYTES)],
+            )
+            .unwrap();
+        drop(guard);
+        assert_eq!(
+            rows.visit(|_, _| Err("cancel".into())),
+            Err("cancel".into())
+        );
     }
 }

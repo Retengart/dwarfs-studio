@@ -535,7 +535,11 @@ fn packing_space_check_needs_a_destination_and_never_uses_an_unrelated_disk() {
     state.check_space();
     wait(&mut state);
     assert_eq!(state.status, Status::Failed);
-    assert_eq!(state.output, state.language.text(Key::SpaceUnavailable));
+    let cause = missing.metadata().unwrap_err();
+    assert_eq!(
+        state.output,
+        format!("{} ({cause})", state.language.text(Key::SpaceUnavailable))
+    );
     assert!(!missing.exists());
 
     std::fs::create_dir(&missing).unwrap();

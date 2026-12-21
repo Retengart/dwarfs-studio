@@ -5,7 +5,7 @@ use crate::locale::message;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use std::{
     ffi::OsStr,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -172,11 +172,11 @@ impl Drop for RunningChild {
             if let Err(error) = self.0.kill()
                 && error.kind() != io::ErrorKind::InvalidInput
             {
-                eprintln!("DwarFS child kill failed: {error}");
+                let _ = writeln!(io::stderr(), "DwarFS child kill failed: {error}");
                 return;
             }
             if let Err(error) = self.0.wait() {
-                eprintln!("DwarFS child wait failed: {error}");
+                let _ = writeln!(io::stderr(), "DwarFS child wait failed: {error}");
             }
         }
     }

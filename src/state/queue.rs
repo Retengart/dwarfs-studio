@@ -236,7 +236,7 @@ struct Reservation(std::fs::File);
 impl Drop for Reservation {
     fn drop(&mut self) {
         // A forked helper may still hold a duplicate descriptor until exec.
-        let _ = self.0.unlock();
+        crate::library::unlock(&self.0);
     }
 }
 fn run_lock(path: &std::path::Path, language: Language) -> Result<Reservation, String> {
@@ -1166,21 +1166,134 @@ mod tests {
         assert_eq!(state.queued().len(), 0);
     }
 
+    fn queued_packs(root: &std::path::Path, verify: bool) -> State {
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("test"), b"payload").unwrap();
+        let mut state = State::new(None);
+        state.load_queue(root.join("queue.json")).unwrap();
+        state.options.verify_pack = verify;
+        state.set_field(Field::Source, source.display().to_string());
+        state.set_field(Field::Level, "0".into());
+        for name in ["first.dwarfs", "second.dwarfs"] {
+            state.set_field(Field::Archive, root.join(name).display().to_string());
+            state.enqueue(Action::Pack).unwrap();
+        }
+        state
+    }
+
+    #[test]
+    fn killed_pack_requires_manual_recovery_on_both_sides_of_publication() {
+        use rustix::process::{Signal, getpid, kill_process};
+        use std::os::unix::{fs::MetadataExt, process::ExitStatusExt};
+
+        const CASE: &str = "DWARFS_STUDIO_KILL_PACK_TEST";
+        if let Ok(phase) = std::env::var(CASE) {
+            let root = std::env::temp_dir().join("pack");
+            fs::create_dir(&root).unwrap();
+            let state = queued_packs(&root, true);
+            let mut queue = state.queue;
+            let job = queue.jobs.pop_front().unwrap();
+            let (send, _receive) = mpsc::sync_channel(2);
+            // Both callbacks run after mkdwarfs exits, before the queue acknowledgement.
+            let result = queue.execute(
+                Some(job),
+                state.language,
+                &AtomicBool::new(false),
+                &mut |event| {
+                    if let Some(pack) = event.pack
+                        && pack.verify
+                        && pack.image_bytes.is_some() == (phase == "after")
+                    {
+                        fs::File::create_new(root.join("checkpoint")).unwrap();
+                        kill_process(getpid(), Signal::KILL).unwrap();
+                    }
+                },
+                send,
+            );
+            panic!("missed {phase} publication checkpoint: {:?}", result.err());
+        }
+
+        for phase in ["before", "after"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("pack");
+            // Isolate even the unpacked bundled executable, whose destructor cannot run.
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "state::queue::tests::killed_pack_requires_manual_recovery_on_both_sides_of_publication",
+                ])
+                .env(CASE, phase)
+                .env("TMPDIR", tmp.path())
+                .status()
+                .unwrap();
+            assert_eq!(status.signal(), Some(Signal::KILL.as_raw()), "{phase}");
+            assert!(root.join("checkpoint").is_file());
+            assert_eq!(fs::read(root.join("source/test")).unwrap(), b"payload");
+            let mut stages = fs::read_dir(&root)
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|e| e.file_name().to_string_lossy().starts_with(".dwarfs-gui-"));
+            let stage = stages.next().unwrap().path();
+            assert!(stages.next().is_none());
+            assert_eq!(stage.symlink_metadata().unwrap().mode() & 0o777, 0o700);
+            let published = phase == "after";
+            let output = root.join("first.dwarfs");
+            assert_eq!(output.try_exists().unwrap(), published);
+            assert_eq!(
+                fs::read_dir(&stage).unwrap().count(),
+                usize::from(!published)
+            );
+            let image = if published {
+                output
+            } else {
+                stage.join("image.dwarfs")
+            };
+            assert_eq!(image.symlink_metadata().unwrap().mode() & 0o777, 0o600);
+            Operation::Inspect {
+                image,
+                mode: Inspect::Verify,
+            }
+            .run(
+                &operations::Tools::default(),
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .unwrap();
+
+            let path = root.join("queue.json");
+            let mut restored = State::new(None);
+            restored.load_queue(path.clone()).unwrap();
+            assert!(restored.unfinished_job().unwrap().contains("first.dwarfs"));
+            assert_eq!(restored.queued().len(), 1);
+            assert!(restored.queued().next().unwrap().contains("second.dwarfs"));
+            restored.next();
+            assert!(!restored.busy());
+            // A published image needs no retry. A staged image needs an explicit restart.
+            restored.resolve_unfinished(!published);
+            wait(&mut restored);
+            assert!(restored.take_queue_error().is_none());
+            let mut reopened = State::new(None);
+            reopened.load_queue(path).unwrap();
+            assert!(!reopened.busy());
+            assert!(reopened.unfinished_job().is_none());
+            assert_eq!(reopened.queued().len(), if published { 1 } else { 2 });
+            let first = if published {
+                "second.dwarfs"
+            } else {
+                "first.dwarfs"
+            };
+            assert!(reopened.queued().next().unwrap().contains(first));
+            assert!(reopened.queued().eq(restored.queued()));
+            assert!(!root.join("second.dwarfs").try_exists().unwrap());
+        }
+    }
+
     #[test]
     fn failed_acknowledgement_preserves_publication_and_blocks_the_next_job() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("queue.json");
-        let source = tmp.path().join("source");
-        fs::create_dir(&source).unwrap();
-        fs::write(source.join("test"), b"payload").unwrap();
-        let mut state = State::new(None);
-        state.load_queue(path.clone()).unwrap();
-        state.set_field(Field::Source, source.display().to_string());
-        state.set_field(Field::Level, "0".into());
-        for name in ["first.dwarfs", "second.dwarfs"] {
-            state.set_field(Field::Archive, tmp.path().join(name).display().to_string());
-            state.enqueue(Action::Pack).unwrap();
-        }
+        let mut state = queued_packs(tmp.path(), false);
         let mut queue = state.queue.clone();
         let job = queue.jobs.pop_front().unwrap();
         let mut run = QueueRun::new(2);

@@ -334,25 +334,32 @@ impl State {
         }
         Ok(tools)
     }
+    /// Returns `None` for stale indices or entries without a known file size.
+    ///
+    /// # Errors
+    /// Fails if the tree index cannot supply the path or selection pattern.
     pub fn file_preview(
         &self,
         index: usize,
-    ) -> Option<impl FnOnce(&AtomicBool) -> Result<operations::FilePreview, String> + Send + use<>>
-    {
-        let entry = self.browser.properties(index)?;
-        if !entry.regular {
-            return None;
-        }
-        let path = entry.path.to_owned();
-        let size = entry.size?;
-        let pattern = self.browser.pattern(index).ok()?;
+    ) -> Result<
+        Option<impl FnOnce(&AtomicBool) -> Result<operations::FilePreview, String> + Send + use<>>,
+        String,
+    > {
+        let Some(entry) = self.browser.properties(index)? else {
+            return Ok(None);
+        };
+        let Some(size) = entry.size.filter(|_| entry.regular) else {
+            return Ok(None);
+        };
+        let path = entry.path;
+        let pattern = self.browser.pattern(index)?;
         let image = std::path::PathBuf::from(self.field(Field::Image));
         let tools = self.configured();
         let language = self.language;
-        Some(move |stop: &AtomicBool| {
+        Ok(Some(move |stop: &AtomicBool| {
             crate::locale::set_worker_language(language);
             operations::read_file(&tools, &image, &path, &pattern, size, stop)
-        })
+        }))
     }
     pub fn preview(&self, action: Action) -> Result<String, String> {
         locale::with_language(self.language, || {
@@ -497,22 +504,26 @@ impl State {
         });
         self.start(Key::RunningInspect, true, move |stop, _| {
             let display = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), operations::exact);
-            let free = crate::advanced::destination_space(&path);
-            let unavailable = if path.as_os_str().is_empty() {
-                if extract {
-                    Key::DestinationRequired
-                } else {
-                    Key::SpaceChooseArchive
-                }
+            let free = if path.as_os_str().is_empty() {
+                Err(l
+                    .text(if extract {
+                        Key::DestinationRequired
+                    } else {
+                        Key::SpaceChooseArchive
+                    })
+                    .to_owned())
             } else {
-                Key::SpaceUnavailable
+                crate::advanced::destination_space(&path)
+                    .map_err(|e| format!("{} ({e})", l.text(Key::SpaceUnavailable)))
             };
             let mut output = String::new();
             let mut add = |key, value: &str| operations::row(&mut output, l.text(key), value);
             if extract {
                 add(
                     Key::SpaceFree,
-                    &free.map_or_else(|| l.text(unavailable).to_owned(), operations::exact),
+                    &free
+                        .as_ref()
+                        .map_or_else(Clone::clone, |&bytes| operations::exact(bytes)),
                 );
             }
             if let Some((totals, unique_size)) = selection {
@@ -521,7 +532,7 @@ impl State {
                 add(Key::SpaceLogical, &display(totals.bytes));
                 add(Key::SpaceUnique, &display(unique));
                 if tools.options.archive.is_empty()
-                    && let (Some(free), Some(bytes)) = (free, unique)
+                    && let (Ok(free), Some(bytes)) = (free, unique)
                 {
                     let label = if free >= bytes {
                         Key::SpaceSurplus
@@ -535,7 +546,7 @@ impl State {
                 let size = operations::original_size(&tools, &image, stop)?;
                 add(Key::SpaceOriginal, &operations::exact(size));
             } else {
-                let bytes = free.ok_or_else(|| l.text(unavailable).to_owned())?;
+                let bytes = free?;
                 output = format!("{}: {}", l.text(Key::SpaceFree), operations::exact(bytes));
             }
             Ok(Report {

@@ -118,8 +118,8 @@ fn folder_sizes_in_source_json_do_not_change_comparisons_after_spilling() {
     let ram = Browser::parse_with_budget(json.as_slice(), usize::MAX).unwrap();
     let disk = Browser::parse_with_budget(json.as_slice(), 0).unwrap();
     assert!(!ram.disk_backed() && disk.disk_backed());
-    assert_eq!(ram.row(0).unwrap().size, Some(5));
-    assert_eq!(disk.row(0).unwrap().size, Some(5));
+    assert_eq!(ram.row(0).unwrap().unwrap().size, Some(5));
+    assert_eq!(disk.row(0).unwrap().unwrap().size, Some(5));
     let (report, _) =
         ram.comparison(&disk, "left".into(), "right".into(), false)(&AtomicBool::new(false))
             .unwrap();

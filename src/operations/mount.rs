@@ -22,7 +22,7 @@ pub(super) fn mount(
     }
     let flags = tools.options.mount()?;
     let mountpoint = paths::mount_directory(mountpoint)?;
-    if mount_type(&mountpoint, stop)?.is_some() {
+    if mount_info(&mountpoint, stop)?.is_some() {
         return Err(message(Key::BusyMount).into());
     }
     if fs::read_dir(&mountpoint)
@@ -34,11 +34,9 @@ pub(super) fn mount(
     }
     let mut cmd = tools.command(DWARFS)?;
     cmd.arg(image).arg(&mountpoint).arg("-o").arg(flags);
-    checked(cmd, stop, false, on_update)?;
-    if mount_type(&mountpoint, stop)?.as_deref() != Some("fuse.dwarfs") {
-        return Err(message(Key::MissingMount).into());
-    }
-    Ok(with_path(PathKey::Mounted, &mountpoint))
+    let command = checked(cmd, stop, false, on_update);
+    // A failed helper can still leave a filesystem mounted.
+    mount_result(&mountpoint, command, mount_info(&mountpoint, stop))
 }
 pub(super) fn unmount(
     mountpoint: &Path,
@@ -49,7 +47,12 @@ pub(super) fn unmount(
     if let Some(parent) = mountpoint.parent() {
         trusted_directory(parent, false)?;
     }
-    if mount_type(&mountpoint, stop)?.as_deref() != Some("fuse.dwarfs") {
+    // Allow removal even if the mount lacks one of the requested protections.
+    if mount_info(&mountpoint, stop)?
+        .as_deref()
+        .and_then(dwarfs_options)
+        .is_none()
+    {
         return Err(message(Key::SingleMount).into());
     }
     let mut cmd = tool("/usr/bin/fusermount3");
@@ -57,23 +60,115 @@ pub(super) fn unmount(
     checked(cmd, stop, false, on_update)?;
     Ok(with_path(PathKey::Unmounted, &mountpoint))
 }
-fn mount_type(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
+fn dwarfs_options(info: &str) -> Option<&str> {
+    let options = info.strip_prefix("fuse.dwarfs ")?;
+    (!options.is_empty() && options.bytes().all(|byte| byte.is_ascii_graphic())).then_some(options)
+}
+
+fn protected(options: &str) -> bool {
+    let mut flags = options.split(',');
+    ["ro", "nosuid", "nodev", "noexec"]
+        .iter()
+        .all(|required| flags.clone().any(|flag| flag == *required))
+        && !flags.any(|flag| matches!(flag, "" | "rw" | "suid" | "dev" | "exec"))
+}
+
+fn mount_result(
+    path: &Path,
+    command: Result<String>,
+    observed: Result<Option<String>>,
+) -> Result<String> {
+    let (warning, details) = match observed {
+        Ok(None) => {
+            command?;
+            return Err(message(Key::MissingMount).into());
+        }
+        Ok(Some(info)) => match dwarfs_options(&info) {
+            Some(options) if !protected(options) => (PathKey::MountUnsafe, info),
+            Some(_) if command.is_ok() => return Ok(with_path(PathKey::Mounted, path)),
+            _ => (PathKey::MountUnverified, info),
+        },
+        Err(error) => (PathKey::MountUnverified, error),
+    };
+    let warning = with_path(warning, path);
+    match command {
+        Err(error) => Err(format!("{warning}\n{details}\n{error}")),
+        Ok(_) => Err(format!("{warning}\n{details}")),
+    }
+}
+
+fn mount_info(path: &Path, stop: &AtomicBool) -> Result<Option<String>> {
     let mut cmd = tool("/usr/bin/findmnt");
     cmd.args([
         "--noheadings",
         "--raw",
         "--output",
-        "FSTYPE",
+        "FSTYPE,VFS-OPTIONS",
         "--mountpoint",
     ])
     .arg(path);
     let (status, bytes, truncated) = read_command(cmd, stop, false, None, &mut |_| {})?;
-    let log = log_preview(&bytes, truncated, false);
-    if status.success() {
-        Ok(Some(log))
-    } else if status.code() == Some(1) && log.is_empty() {
+    if status.success() && !truncated && !bytes.is_empty() {
+        let raw = std::str::from_utf8(&bytes).map_err(|e| format!("findmnt: {e}"))?;
+        Ok(Some(raw.strip_suffix('\n').unwrap_or(raw).to_owned()))
+    } else if status.code() == Some(1) && !truncated && bytes.is_empty() {
         Ok(None)
     } else {
+        let log = log_preview(&bytes, truncated, false);
         Err(format!("findmnt ({status}): {log}"))
     }
+}
+
+#[test]
+fn success_requires_every_protection_on_a_single_dwarfs_mount() {
+    let path = Path::new("/test mount");
+    let verify = |info: &str| mount_result(path, Ok(String::new()), Ok(Some(info.into())));
+    let safe = "fuse.dwarfs relatime,nodev,ro,noexec,nosuid";
+    assert_eq!(verify(safe), Ok(with_path(PathKey::Mounted, path)));
+    for (flag, replacement) in [
+        ("ro", "rw"),
+        ("nosuid", "suid"),
+        ("nodev", "dev"),
+        ("noexec", "noexec-extra"),
+        ("ro", "ro,rw"),
+        ("noexec", "noexec,exec"),
+    ] {
+        let info = safe.replace(flag, replacement);
+        assert!(
+            dwarfs_options(&info).is_some(),
+            "unmount must remain possible"
+        );
+        let error = verify(&info).unwrap_err();
+        assert!(error.contains(&with_path(PathKey::MountUnsafe, path)));
+        assert!(error.contains(&info));
+    }
+    for info in [
+        safe.replace("fuse.dwarfs", "fuse.sshfs"),
+        format!("{safe}\n{safe}"),
+        format!("{safe}\nwarning"),
+        "fuse.dwarfs".into(),
+    ] {
+        assert!(dwarfs_options(&info).is_none());
+        assert!(
+            verify(&info)
+                .unwrap_err()
+                .contains(&with_path(PathKey::MountUnverified, path))
+        );
+    }
+}
+
+#[test]
+fn a_helper_failure_must_not_hide_a_possible_mount() {
+    let path = Path::new("/test mount");
+    let command = Err("dwarfs failed".into());
+    let error = mount_result(path, command, Ok(Some("fuse.dwarfs ro,nodev".into()))).unwrap_err();
+    assert!(error.contains(&with_path(PathKey::MountUnsafe, path)));
+    assert!(error.contains("dwarfs failed"));
+    let error = mount_result(path, Ok(String::new()), Err("findmnt failed".into())).unwrap_err();
+    assert!(error.contains(&with_path(PathKey::MountUnverified, path)));
+    assert!(error.contains("findmnt failed"));
+    assert_eq!(
+        mount_result(path, Ok(String::new()), Ok(None)),
+        Err(message(Key::MissingMount).into())
+    );
 }

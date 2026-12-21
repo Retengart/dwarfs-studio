@@ -139,7 +139,7 @@ impl Rows {
                         error = insert
                             .execute(rusqlite::params![
                                 path.rsplit('/').next().unwrap_or_default(),
-                                i as i64
+                                i
                             ])
                             .err();
                     }
@@ -152,10 +152,10 @@ impl Rows {
                     .prepare("SELECT id FROM names ORDER BY path,id")
                     .map_err(|e| e.to_string())?;
                 for id in read
-                    .query_map([], |r| r.get::<_, i64>(0))
+                    .query_map([], |r| r.get::<_, usize>(0))
                     .map_err(|e| e.to_string())?
                 {
-                    hits.push(id.map_err(|e| e.to_string())? as usize);
+                    hits.push(id.map_err(|e| e.to_string())?);
                 }
             }
             _ => {}
@@ -177,15 +177,15 @@ fn filters_rank_collapsed_descendants_and_count_only_regular_files() {
     ]}}"#;
     for budget in [0, usize::MAX] {
         let mut tree = Browser::parse_with_budget(json.as_slice(), budget).unwrap();
-        let top = tree.row(0).unwrap();
+        let top = tree.row(0).unwrap().unwrap();
         assert_eq!((top.files, top.size), (2, Some(3072)));
         tree.update(Action::Search("type:dir sort:size".into()));
-        assert_eq!(tree.row(1).unwrap().name, "z/nested");
+        assert_eq!(tree.row(1).unwrap().unwrap().name, "z/nested");
         tree.update(Action::Search("type:file sort:name".into()));
-        assert_eq!(tree.row(0).unwrap().name, "z/a.png");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "z/a.png");
         tree.update(Action::Search("ext:png min:1KiB max:2k sort:name".into()));
         assert_eq!(tree.visible_count(), 2);
-        assert_eq!(tree.row(0).unwrap().name, "z/a.png");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "z/a.png");
         tree.update(Action::All);
         assert_eq!(tree.selection_totals().bytes, Some(3072));
         tree.update(Action::Search("ext:png max:1K".into()));
@@ -239,7 +239,7 @@ fn directives_and_toolbar_preserve_literal_whitespace_and_unrecognized_prefixes(
             "sort:size",
         )));
         assert_eq!(tree.visible_count(), 1);
-        assert_eq!(tree.row(0).unwrap().name, "one  two.txt");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "one  two.txt");
     }
 }
 
@@ -260,7 +260,7 @@ fn failed_sort_keeps_the_last_successful_view_and_selection_usable() {
     assert!(tree.search_failed && !tree.over_limit);
     assert_eq!(tree.query(), "a");
     assert_eq!(tree.visible_count(), 1);
-    assert_eq!(tree.row(0).unwrap().name, "a");
+    assert_eq!(tree.row(0).unwrap().unwrap().name, "a");
     assert_eq!(tree.patterns().unwrap(), [":a"]);
     tree.update(Action::Search(String::new()));
     assert!(!tree.search_failed);

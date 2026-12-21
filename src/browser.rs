@@ -166,16 +166,22 @@ impl Browser {
     pub fn query(&self) -> &str {
         &self.query
     }
-    pub fn properties(&self, index: usize) -> Option<Properties> {
-        self.entries.outline.get(index)?;
-        let entry = self.entries.get(index).ok()?;
-        Some(Properties {
+    /// Returns `None` if this index is outside the current tree.
+    ///
+    /// # Errors
+    /// Returns the storage error if an existing entry cannot be read.
+    pub fn properties(&self, index: usize) -> Result<Option<Properties>, String> {
+        let Some(info) = self.entries.outline.get(index) else {
+            return Ok(None);
+        };
+        let entry = self.entries.get(index)?;
+        Ok(Some(Properties {
             path: entry.path.into_string(),
             inode: entry.inode,
-            size: self.entries.outline[index].size(),
+            size: info.size(),
             mode: entry.modestring.map(String::from),
             regular: entry.regular,
-        })
+        }))
     }
     pub(crate) fn pattern(&self, index: usize) -> Result<String, String> {
         let entry = self.entries.get(index)?;
@@ -459,16 +465,22 @@ impl Browser {
     pub fn visible_count(&self) -> usize {
         self.rows().len()
     }
-    pub fn row(&self, position: usize) -> Option<Row> {
-        let index = *self.rows().get(position)?;
-        let entry = self.entries.get(index).ok()?;
+    /// Returns `None` outside the current filtered or expanded view.
+    ///
+    /// # Errors
+    /// Returns the storage error if a visible row cannot be read.
+    pub fn row(&self, position: usize) -> Result<Option<Row>, String> {
+        let Some(&index) = self.rows().get(position) else {
+            return Ok(None);
+        };
+        let entry = self.entries.get(index)?;
         let searching = !self.query.is_empty();
-        Some(Row {
+        Ok(Some(Row {
             index,
             name: if searching {
                 entry.path.into_string()
             } else {
-                entry.path.rsplit('/').next()?.to_owned()
+                entry.path.rsplit('/').next().unwrap_or_default().to_owned()
             },
             depth: if searching {
                 0
@@ -490,7 +502,7 @@ impl Browser {
             size: self.entries.outline[index].size(),
             files: self.entries.outline[index].files,
             mode: entry.modestring.map(String::from),
-        })
+        }))
     }
 }
 
@@ -560,10 +572,10 @@ mod tests {
             let mut tree = Browser::parse_with_budget(json.as_slice(), budget).unwrap();
             tree.update(Action::Select(0));
             tree.update(Action::Search("omit".into()));
-            let child = tree.row(0).unwrap();
+            let child = tree.row(0).unwrap().unwrap();
             assert!(child.selected);
             tree.update(Action::Select(child.index));
-            assert!(!tree.row(0).unwrap().selected);
+            assert!(!tree.row(0).unwrap().unwrap().selected);
             assert_eq!(tree.patterns().unwrap(), [r":A/B/keep\*", ":A/C/**"]);
             assert_eq!(tree.selection_totals().paths, 2);
             assert_eq!(tree.selection_totals().bytes, Some(11));
@@ -591,9 +603,9 @@ mod tests {
         assert_eq!(tree.patterns().unwrap(), [":A/**"]);
         tree.update(Action::Select(2));
         assert_eq!(tree.patterns().unwrap(), [":A/a"]);
-        assert!(!tree.row(0).unwrap().selected);
-        assert!(tree.row(1).unwrap().selected);
-        assert!(!tree.row(2).unwrap().selected);
+        assert!(!tree.row(0).unwrap().unwrap().selected);
+        assert!(tree.row(1).unwrap().unwrap().selected);
+        assert!(!tree.row(2).unwrap().unwrap().selected);
         tree.update(Action::Invert);
         assert_eq!(tree.patterns().unwrap(), [":A/b"]);
         assert_eq!(tree.selection_totals().bytes, Some(2));
@@ -614,9 +626,9 @@ mod tests {
         tree.update(Action::Expand(0));
         tree.update(Action::Invert);
         assert_eq!(tree.selection_totals().paths, 3);
-        assert!(tree.row(0).unwrap().selected);
+        assert!(tree.row(0).unwrap().unwrap().selected);
         tree.update(Action::Expand(0));
-        assert!(tree.row(1).unwrap().selected);
+        assert!(tree.row(1).unwrap().unwrap().selected);
     }
 
     #[test]
@@ -633,7 +645,7 @@ mod tests {
         assert!(tree.selection_limit);
         assert!(tree.patterns().is_err());
         assert_eq!(tree.selection_totals().paths, 12);
-        assert!(tree.row(0).unwrap().selected);
+        assert!(tree.row(0).unwrap().unwrap().selected);
     }
 
     #[test]
@@ -677,7 +689,7 @@ mod tests {
         assert_eq!(other.visible_count(), 0);
         let mut first = first;
         first.update(result);
-        assert_eq!(first.row(0).unwrap().name, "ΟΣ");
+        assert_eq!(first.row(0).unwrap().unwrap().name, "ΟΣ");
     }
 
     #[test]
@@ -694,10 +706,10 @@ mod tests {
             assert_eq!(tree.disk_backed(), budget == 0);
             tree.update(Action::Expand(0));
             for (pos, expected) in [false, true, false, false].into_iter().enumerate() {
-                assert_eq!(tree.row(pos).unwrap().previewable, expected);
+                assert_eq!(tree.row(pos).unwrap().unwrap().previewable, expected);
             }
             tree.update(Action::Search("empty".into()));
-            assert!(tree.row(0).unwrap().previewable);
+            assert!(tree.row(0).unwrap().unwrap().previewable);
         }
     }
 
@@ -713,7 +725,7 @@ mod tests {
         tree.update(Action::Expand(0));
         assert_eq!(tree.visible_count(), 2);
         tree.update(Action::Search("a/b".into()));
-        let index = tree.row(0).unwrap().index;
+        let index = tree.row(0).unwrap().unwrap().index;
         tree.update(Action::Select(index));
         assert_eq!(tree.patterns().unwrap(), [":a/b"]);
         let invalid = br#"{"root":{"type":"directory","inodes":[{"name":"..","type":"file"}]}}"#;
@@ -728,7 +740,7 @@ mod tests {
         ],"name":"folder","type":"directory"}],"type":"directory"}}"#;
         let mut tree = Browser::parse_with_budget(&json[..], 0).unwrap();
         assert!(tree.disk_backed());
-        let properties = tree.properties(1).unwrap();
+        let properties = tree.properties(1).unwrap().unwrap();
         assert_eq!(properties.inode, Some(u64::MAX));
         assert_eq!(properties.mode.as_deref(), Some("-rw-------"));
         tree.update(Action::Select(0));
@@ -768,10 +780,10 @@ mod tests {
         assert!(listing.len() > 24 * 1024);
         let mut tree = Browser::parse(listing.as_bytes()).unwrap();
         assert_eq!(tree.visible_count(), 1000);
-        assert_eq!(tree.row(40).unwrap().name, "entry-40");
+        assert_eq!(tree.row(40).unwrap().unwrap().name, "entry-40");
         tree.update(Action::Search("entry-999".into()));
-        assert_eq!(tree.row(0).unwrap().name, "entry-999");
-        assert!(tree.row(1).is_none());
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "entry-999");
+        assert!(tree.row(1).unwrap().is_none());
         assert_eq!(tree.rows(), [999]);
     }
 
@@ -820,7 +832,7 @@ mod tests {
             .iter()
             .position(|e| e.path.as_ref() == "test.png")
             .unwrap();
-        let properties = tree.properties(index).unwrap();
+        let properties = tree.properties(index).unwrap().unwrap();
         assert!(properties.regular && properties.inode.is_some());
         let preview = crate::operations::read_file(
             &tools,
@@ -858,7 +870,7 @@ mod tests {
             tree.update(Action::Select(index));
         }
         tree.update(Action::Search("folder/deep/omit".into()));
-        tree.update(Action::Select(tree.row(0).unwrap().index));
+        tree.update(Action::Select(tree.row(0).unwrap().unwrap().index));
         tools.patterns = tree.patterns().unwrap();
         Operation::Extract {
             image,

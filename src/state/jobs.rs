@@ -1,6 +1,7 @@
 //! Worker startup, cancellation, progress and completion.
 use super::*;
 use crate::operations::Update;
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
@@ -329,14 +330,17 @@ impl Drop for Job {
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
             self.stop.store(true, Ordering::SeqCst);
-            eprintln!("DwarFS worker did not stop within the shutdown grace period");
+            let _ = writeln!(
+                std::io::stderr(),
+                "DwarFS worker did not stop within the shutdown grace period"
+            );
             return;
         }
         if let Some(handle) = self.handle.take()
             && handle.is_finished()
             && handle.join().is_err()
         {
-            eprintln!("DwarFS worker panicked");
+            let _ = writeln!(std::io::stderr(), "DwarFS worker panicked");
         }
     }
 }

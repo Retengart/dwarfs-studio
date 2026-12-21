@@ -528,23 +528,26 @@ impl Options {
     }
 }
 
-pub(crate) fn space(directory: &Path) -> Option<u64> {
-    let stats = rustix::fs::statvfs(directory).ok()?;
-    stats.f_bavail.checked_mul(stats.f_frsize)
+pub(crate) fn space(directory: &Path) -> std::io::Result<u64> {
+    let stats = rustix::fs::statvfs(directory)?;
+    stats
+        .f_bavail
+        .checked_mul(stats.f_frsize)
+        .ok_or(std::io::ErrorKind::InvalidData.into())
 }
 
 // New files and directories are placed directly in an existing parent.
 // A failed lookup must never fall back to another mount or the working directory.
-pub(crate) fn destination_space(target: &Path) -> Option<u64> {
-    target.file_name()?;
-    let parent = target.parent()?;
+pub(crate) fn destination_space(target: &Path) -> std::io::Result<u64> {
+    target.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let parent = target.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
-    if !parent.is_dir() {
-        return None;
+    if !parent.metadata()?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
     }
     space(parent)
 }
@@ -552,13 +555,27 @@ pub(crate) fn destination_space(target: &Path) -> Option<u64> {
 #[test]
 fn inaccessible_destination_never_reports_space_from_an_ancestor() {
     let root = tempfile::tempdir().unwrap();
-    assert!(destination_space(&root.path().join("new.dwarfs")).is_some());
-    assert!(destination_space(&root.path().join("missing/new.dwarfs")).is_none());
+    use std::io::ErrorKind;
+    assert!(destination_space(&root.path().join("new.dwarfs")).is_ok());
+    assert_eq!(
+        destination_space(&root.path().join("missing/new.dwarfs"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotFound
+    );
     let file = root.path().join("not-a-directory");
     std::fs::write(&file, b"").unwrap();
-    assert!(destination_space(&file.join("new.dwarfs")).is_none());
-    assert!(destination_space(Path::new("")).is_none());
-    assert!(destination_space(Path::new("relative.dwarfs")).is_some());
+    assert_eq!(
+        destination_space(&file.join("new.dwarfs"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::NotADirectory
+    );
+    assert_eq!(
+        destination_space(Path::new("")).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert!(destination_space(Path::new("relative.dwarfs")).is_ok());
 }
 
 #[cfg(test)]
