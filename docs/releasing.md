@@ -6,6 +6,8 @@ Protect main and restrict creation of v* tags to the owner. Block updates and de
 
 Install Docker, squashfs-tools, rpm, rpm2cpio, cpio, libarchive-tools and zstd alongside the [build dependencies](../README.md#build-from-source). Cargo uses the host Rust toolchain in a pinned Ubuntu 22.04 container. The release build rejects imports above GLIBC_2.35 before UPX. Local development builds use the host libraries.
 
+`mise run package` trains [separate PGO profiles](performance.md#desktop-profile-guided-optimization) for System and Bundled. Use a trusted checkout on an isolated Linux runner with the [desktop test environment](../.github/actions/setup/action.yml), `python3-xlib` for the system Python, `flock` and the matching Rust `llvm-tools-preview` component. Training runs the instrumented executables on the host under Xvfb. A failed training or profile merge stops packaging. For a local comparison without PGO, use `mise exec -- scripts/package.sh --no-pgo` in a separate checkout to keep its outputs separate. Tagged builds reject that option. The independent source archive rebuild still checks the ordinary portable build.
+
 Update `docs/release-notes.md` and the example tag in `docs/verification.md` for the target version. Check the [upgrade and performance results](../CONTRIBUTING.md#release-checks-in-pull-requests) against the previous stable release selected by CI. Review `docs/appimage-notices.md` against the pinned runtime and its build recipe whenever the runtime changes. The draft job reads the release notes and notices from the tagged commit.
 
 1. Review the dependency graph, [security model](../SECURITY.md) and [distribution notices](../THIRD_PARTY_NOTICES.md). Use a stable numeric version in Cargo.toml and update Cargo.lock.

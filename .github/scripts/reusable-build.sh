@@ -4,8 +4,7 @@ set -euo pipefail
 [[ $PR_NUMBER =~ ^[0-9]+$ ]]
 digest=$(git ls-files --stage -z -- . \
     ':!.github/scripts/test-install.sh' ':!.github/scripts/test-wayland.sh' \
-    ':!.github/scripts/studio-window.awk' ':!.github/scripts/test-performance.sh' \
-    ':!.github/scripts/performance.py' | sha256sum)
+    ':!.github/scripts/studio-window.awk' ':!.github/scripts/test-performance.sh' | sha256sum)
 name="linux-tests-pr-$PR_NUMBER-${digest%% *}"
 echo "name=$name" >>"$GITHUB_OUTPUT"
 api="repos/$GITHUB_REPOSITORY/actions"

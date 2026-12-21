@@ -6,6 +6,12 @@ umask 022
 export LC_ALL=C
 unset UPX
 cd "$(dirname "$0")/.."
+flags=(--pgo)
+if (( $# )); then
+    [[ $# == 1 && $1 == --no-pgo && -z ${RELEASE_TAG:-} ]] ||
+        { echo 'Only untagged builds accept --no-pgo' >&2; exit 2; }
+    flags=()
+fi
 repo=$PWD
 meta=$(cargo metadata --locked --format-version 1 --no-deps)
 version=$(jq -er '.packages[0].version' <<<"$meta")
@@ -45,8 +51,8 @@ cd "$src"
 cargo fetch --locked
 docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
 export STUDIO_PORTABLE=1
-scripts/build.sh bundled
-scripts/build.sh system
+scripts/build.sh bundled "${flags[@]}"
+scripts/build.sh system "${flags[@]}"
 app=io.github.Retengart.DwarfsStudio
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
 install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xml"

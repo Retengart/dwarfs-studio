@@ -25,9 +25,9 @@ bash .github/scripts/test-performance.sh /path/to/candidate-downloads previous
 
 ## Desktop profile-guided optimization
 
-Run [Desktop PGO](../.github/workflows/pgo.yml) on a branch to compare portable System and Bundled binaries from the same commit. The workflow also runs on pull requests that change the PGO build or training scripts. Release packaging keeps its regular ThinLTO settings.
+Release packaging enables PGO on top of ThinLTO for System and Bundled. Run [Desktop PGO](../.github/workflows/pgo.yml) on a branch to compare portable binaries with and without PGO from the same commit. The workflow also runs on pull requests that change the PGO build or training scripts.
 
-The optional build uses the same Jammy builder as packaging. With the [desktop prerequisites](../.github/actions/setup/action.yml), Python Xlib for the system interpreter and the matching Rust llvm-tools-preview installed, run the following in a fresh checkout on a Linux x86-64 runner.
+To build the two PGO executables individually, use the same Jammy builder as packaging. With the [desktop prerequisites](../.github/actions/setup/action.yml), Python Xlib for the system interpreter and the matching Rust llvm-tools-preview installed, run the following in a fresh checkout on a Linux x86-64 runner.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/target" STUDIO_PORTABLE=1
