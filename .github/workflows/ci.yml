@@ -149,7 +149,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.previous == ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,7 +168,7 @@ jobs:
           desktop: 'true'
       - name: Install packaging tools and test the ABI guard
         run: |
-          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd
+          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd python3-xlib
           .github/scripts/test-abi.sh
       - name: Build and scan archives
         id: archives
