@@ -51,6 +51,7 @@ fn format_size(n: Option<u64>) -> String {
 pub(crate) struct Files {
     pub(crate) stamps: [Option<ImageStamp>; 2],
     pub(super) db: rusqlite::Connection,
+    _cache: crate::browser::budget::Reservation,
     pub(crate) right: bool,
 }
 
@@ -78,6 +79,7 @@ fn invalid() -> String {
 
 impl Files {
     pub(crate) fn new() -> Result<Self> {
+        let cache = crate::browser::budget::Reservation::for_index()?;
         let db = super::temporary_index()?;
         db.execute_batch(
             "BEGIN; CREATE TABLE files(path BLOB PRIMARY KEY, a BLOB, b BLOB, sa INTEGER, sb INTEGER, hard INTEGER DEFAULT 0) WITHOUT ROWID;",
@@ -85,6 +87,7 @@ impl Files {
         .map_err(|e| e.to_string())?;
         Ok(Self {
             db,
+            _cache: cache,
             right: false,
             stamps: [None, None],
         })

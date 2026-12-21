@@ -99,7 +99,11 @@ Right-click a row to inspect properties, copy a path, change selection or previe
 
 ### Large trees
 
-Studio streams JSON without a total input size limit. Individual tokens are limited to 1 MiB and nesting to 127 levels. Above an estimated 128 MiB per tree, paths, inode numbers and permissions move to a temporary SQLite index. The **Disk index** indicator appears. The tree structure, sizes, selections and search results still use RAM.
+Studio streams JSON without a total input size limit. Individual tokens are limited to 1 MiB and nesting to 127 levels. Studio moves paths, inode numbers and permissions to a temporary SQLite index at an estimated 128 MiB per tree or earlier when less memory is available. The **Disk index** indicator appears. The tree structure, sizes, selections and search results still use RAM.
+
+All tabs and background operations in the process share up to 512 MiB for tracked tree allocations. The budget can decrease when Linux or the current cgroup reports less headroom. It does not cover the whole process or child tools. Switching tabs can release excess space in view arrays without changing the selection.
+
+A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. Check that the image is still current before using it. If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
 
 Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
 

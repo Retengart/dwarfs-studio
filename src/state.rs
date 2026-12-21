@@ -215,6 +215,10 @@ impl State {
         &self.browser
     }
 
+    pub fn loading_tree(&self) -> bool {
+        self.tree.is_some() && self.busy()
+    }
+
     pub fn update_browser(&mut self, action: crate::browser::Action) {
         self.browser.update(action);
     }
@@ -253,7 +257,7 @@ impl State {
                     && !self.field(Field::Archive).trim().is_empty()
             }
             Action::Inspect(_) | Action::Mount => self.has_image(),
-            Action::Extract => self.has_image() && !self.browser.selection_limit,
+            Action::Extract => self.has_image() && self.browser.selection_error.is_none(),
             Action::Unmount => !self.field(Field::Mountpoint).trim().is_empty(),
             _ => true,
         }
@@ -576,9 +580,14 @@ impl State {
         let (tx, rx) = mpsc::sync_channel(1);
         self.used_image = Some(image.display().to_string());
         self.tree = Some(rx);
-        self.browser = Default::default();
+        // Keep the last complete listing and its extraction scope until the
+        // replacement succeeds. A rejected reload must not become Extract all.
+        let replacing = self.browser.is_loaded() && !self.browser.over_limit;
         self.start(Key::RunningInspect, true, move |stop, _| {
             let browser = operations::browse(&tools, &image, stop)?;
+            if replacing && browser.over_limit {
+                return Err(locale::message(Key::TreeLimit).to_owned());
+            }
             tx.send(browser).map_err(|e| e.to_string())?;
             Ok(Report {
                 details: None,

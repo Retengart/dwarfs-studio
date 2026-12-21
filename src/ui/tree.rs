@@ -228,8 +228,8 @@ impl Gui {
             .gap_3()
             .text_color(theme.muted_foreground)
             .text_xs()
-            .when(self.state.browser().selection_limit, |bar| {
-                bar.child(l.text(Key::SelectionLimit))
+            .when_some(self.state.browser().selection_error, |bar, key| {
+                bar.child(l.text(key))
             })
             .child(format!(
                 "{}  {}",
@@ -237,7 +237,7 @@ impl Gui {
                 selected.paths
             ))
             .when(
-                selected.paths > 0 || self.state.browser().selection_limit,
+                selected.paths > 0 || self.state.browser().selection_error.is_some(),
                 |bar| {
                     bar.child(
                         selected

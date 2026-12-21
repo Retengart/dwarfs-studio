@@ -315,6 +315,20 @@ fn inspect_requires_an_open_image_without_breaking_large_image_export() {
 }
 
 #[test]
+fn rejected_reload_cannot_turn_a_selection_into_whole_image_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(Some(dir.path().join("gone.dwarfs").display().to_string()));
+    state.browser = crate::browser::Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"keep","type":"file"},{"name":"skip","type":"file"}]}}"#,
+    ).unwrap();
+    state.update_browser(crate::browser::Action::Select(0));
+    state.load_tree();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.browser.patterns().unwrap(), [":keep"]);
+}
+
+#[test]
 fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_seen() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("input");

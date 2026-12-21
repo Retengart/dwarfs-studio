@@ -341,6 +341,7 @@ impl State {
         if self.busy() || index >= self.images.len() || index == self.active {
             return;
         }
+        self.browser.trim_inactive_view();
         self.swap_image(self.active);
         self.active = index;
         self.swap_image(index);

@@ -87,7 +87,7 @@ struct Gui {
     file_view: Option<tree::FileView>,
     tree_scroll: gpui_kit::UniformListScrollHandle,
     tree_revision: u64,
-    tree_search: Option<gpui_kit::Task<()>>,
+    tree_search: Option<navigation::TreeSearch>,
     saving: bool,
     saves: std::collections::VecDeque<Save>,
     tabs: Vec<Page>,
@@ -488,6 +488,7 @@ impl Gui {
                     let status = gui.state.status;
                     let editing = gui.state.editing_queue();
                     let applying_selection = gui.state.applying_selection();
+                    let loading_tree = gui.state.loading_tree();
                     let queued = gui.state.queued().len();
                     let queue_clock = gui.state.queue_seconds();
                     let progress = gui.state.percent;
@@ -519,6 +520,13 @@ impl Gui {
                         return gui.state.busy();
                     }
                     if !gui.state.busy() {
+                        if loading_tree {
+                            gui.reset_tree_view();
+                            gui.search.update(cx, |input, cx| {
+                                input.set_value(gui.state.browser().query().to_owned(), window, cx)
+                            });
+                            gui.notify_browser(cx);
+                        }
                         if applying_selection && gui.state.status == Status::Done {
                             gui.notify_browser(cx);
                         }
