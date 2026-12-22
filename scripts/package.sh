@@ -7,14 +7,29 @@ export LC_ALL=C
 unset UPX
 cd "$(dirname "$0")/.."
 flags=(--pgo)
-if (( $# )); then
-    [[ $# == 1 && $1 == --no-pgo && -z ${RELEASE_TAG:-} ]] ||
-        { echo 'Only untagged builds accept --no-pgo' >&2; exit 2; }
-    flags=()
+mode=${1:-}
+case "$mode" in
+    '') [[ $# == 0 ]] ;;
+    --no-pgo)
+        [[ $# == 1 && -z ${RELEASE_TAG:-} ]] ||
+            { echo 'Only untagged builds accept --no-pgo' >&2; exit 2; }
+        flags=() ;;
+    --build-edition|--import-edition)
+        [[ $# == 2 && ( $2 == system || $2 == bundled ) ]]
+        edition=$2 ;;
+    --assemble|--rebuild-source) [[ $# == 1 ]] ;;
+    *) echo "Unexpected packaging mode: $mode" >&2; exit 2 ;;
+esac
+if [[ $mode == --import-edition || -n ${PRIOR_COMMIT:-} ]]; then
+    [[ ( $mode == --import-edition || $mode == --assemble ) &&
+        ${GITHUB_EVENT_NAME:-} == pull_request && -z ${RELEASE_TAG:-} &&
+        ${PRIOR_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] ||
+        { echo 'Only PR checks can import a previous build' >&2; exit 2; }
 fi
 repo=$PWD
 meta=$(cargo metadata --locked --format-version 1 --no-deps)
 version=$(jq -er '.packages[0].version' <<<"$meta")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
 CARGO_TARGET_DIR=$(jq -er .target_directory <<<"$meta")
 export CARGO_TARGET_DIR
 if [[ -n ${RELEASE_TAG:-} && $RELEASE_TAG != "v$version" ]]; then
@@ -37,22 +52,85 @@ archive() {
 # Archive the exact build inputs before Cargo or any build script can write to them.
 printf '%s\n' "$commit" >"$src/REVISION"
 archive "$root" "$root-source"
+source_sum() {
+    (cd "$stage" && sha256sum "$root-source.tar.gz")
+}
+# Regenerate the manifest from fixed paths. Never follow filenames from an artifact.
+manifest() {
+    printf 'commit %s\nprior %s\nedition %s\n' "$commit" "${PRIOR_COMMIT:-none}" "$1"
+    source_sum
+    (cd "$src/dist/bin" && sha256sum "$2")
+}
+cmp "$repo/mise.toml" "$src/mise.toml"
+export MISE_TRUSTED_CONFIG_PATHS="$src"
+cd "$src"
+if [[ $mode != --import-edition ]]; then
+    # cargo-about needs dependencies for all platforms even when only assembling.
+    cargo fetch --locked
+    if [[ $mode != --assemble ]]; then
+        docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
+        export STUDIO_PORTABLE=1
+    fi
+fi
+case "$mode" in
+    --rebuild-source)
+        # Rebuild the tarball itself. Assembly checks its exact bytes before shipping.
+        mkdir "$stage/rebuild"
+        tar -xmf "$stage/$root-source.tar.gz" -C "$stage/rebuild"
+        cd "$stage/rebuild/$root"
+        export MISE_TRUSTED_CONFIG_PATHS="$PWD"
+        scripts/dwarfs.sh tool "$stage/tools"
+        scripts/portable-build.sh
+        DWARFS_UNIVERSAL="$stage/tools/dwarfs-universal" scripts/portable-build.sh --features bundled
+        mkdir -p "$repo/dist/rebuild"
+        source_sum >"$repo/dist/rebuild/source.sha256"
+        exit 0 ;;
+    --build-edition|--import-edition)
+        name=dwarfs-studio
+        if [[ $edition == bundled ]]; then name+=-bundled; fi
+        if [[ $mode == --build-edition ]]; then
+            scripts/build.sh "$edition" --pgo
+        else
+            prior="$repo/dist/previous"
+            file="dwarfs-studio-$edition-$version-linux-x86_64.bin"
+            [[ ! -L $prior && -f $prior/$file && ! -L $prior/$file && -f $prior/SHA256SUMS && ! -L $prior/SHA256SUMS ]]
+            grep -Fxq "# commit $PRIOR_COMMIT" "$prior/SHA256SUMS"
+            install -Dm755 "$prior/$file" "dist/bin/$name"
+            hash=$(sha256sum <"dist/bin/$name")
+            grep -Fxq "${hash%% *}  $file" "$prior/SHA256SUMS"
+        fi
+        out="$repo/dist/pgo/$edition"
+        install -Dm755 "dist/bin/$name" "$out/$name"
+        manifest "$edition" "$name" >"$out/manifest"
+        exit 0 ;;
+    --assemble)
+        # A same-PR reuse has already rebuilt both editions for identical build inputs.
+        if [[ -z ${PRIOR_COMMIT:-} ]]; then
+            check="$repo/dist/rebuild/source.sha256"
+            [[ ! -L $repo/dist/rebuild && -f $check && ! -L $check ]]
+            source_sum | cmp - "$check"
+        fi
+        for edition in system bundled; do
+            name=dwarfs-studio
+            if [[ $edition == bundled ]]; then name+=-bundled; fi
+            dir="$repo/dist/pgo/$edition"
+            [[ ! -L $repo/dist/pgo && ! -L $dir && -f $dir/$name && ! -L $dir/$name &&
+                -f $dir/manifest && ! -L $dir/manifest ]]
+            install -Dm755 "$dir/$name" "dist/bin/$name"
+            manifest "$edition" "$name" | cmp - "$dir/manifest"
+        done ;;
+    *)
+        scripts/build.sh bundled "${flags[@]}"
+        scripts/build.sh system "${flags[@]}" ;;
+esac
+cd "$repo"
 # mise may expose a symlink under .mise-bins. The notices sit beside the real executable.
 upx_path=$(realpath -e "$(mise which upx)")
 upx_dir=${upx_path%/*}
 doc="$stage/common/share/doc/dwarfs-studio"
 install -Dm644 "$upx_dir/LICENSE" "$doc/UPX-LICENSE"
 install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
-# The exported configuration must match the one already trusted by the caller.
-cmp "$repo/mise.toml" "$src/mise.toml"
-export MISE_TRUSTED_CONFIG_PATHS="$src"
 cd "$src"
-# cargo-about resolves Cargo metadata for all targets, even on a Linux-only build.
-cargo fetch --locked
-docker build -t dwarfs-studio:jammy - <packaging/linux-x86_64.Dockerfile
-export STUDIO_PORTABLE=1
-scripts/build.sh bundled "${flags[@]}"
-scripts/build.sh system "${flags[@]}"
 app=io.github.Retengart.DwarfsStudio
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
 install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xml"

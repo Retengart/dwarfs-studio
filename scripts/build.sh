@@ -25,8 +25,8 @@ case ${1:-system} in
         flags=(--features bundled)
         name+=-bundled
         if [[ $1 == test-bundled ]]; then
-            cargo clippy --release --locked --all-targets --no-deps "${flags[@]}" -- -D warnings
-            cargo nextest run --release --locked "${flags[@]}"
+            "${STUDIO_CARGO:-cargo}" clippy --release --locked --all-targets --no-deps "${flags[@]}" -- -D warnings
+            "${STUDIO_CARGO:-cargo}" nextest run --release --locked "${flags[@]}"
             exit 0
         fi
         ;;

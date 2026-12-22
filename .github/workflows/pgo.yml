@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/pgo.yml
       - .github/scripts/pgo.py
+      - .github/scripts/run-xvfb.sh
       - scripts/portable-build.sh
       - scripts/build.sh
 
@@ -80,7 +81,7 @@ jobs:
           chmod +x binaries/*
           stat -c '%n %s' binaries/*
           export XDG_RUNTIME_DIR="$RUNNER_TEMP"
-          timeout 720 xvfb-run -a -s '-screen 0 1280x900x24' python3 .github/scripts/pgo.py compare binaries
+          timeout 720 .github/scripts/run-xvfb.sh 1280x900 python3 .github/scripts/pgo.py compare binaries
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && hashFiles('pgo-*.json') != ''
         with:

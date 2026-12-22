@@ -31,16 +31,46 @@ jobs:
       contents: read
       actions: read
     outputs:
+      scope: ${{ steps.impact.outputs.scope }}
+      commit: ${{ steps.copy.outcome == 'success' && steps.verify.outputs.commit || '' }}
       name: ${{ steps.copy.outcome == 'success' && 'linux-reused' || steps.previous.outputs.name || 'linux-tests' }}
       previous: ${{ steps.copy.outcome == 'success' && steps.previous.outputs.run || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: .github/scripts/test-reuse.sh
+          fetch-depth: 2
+      - name: Check tagged commit against the default branch
+        if: inputs.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          commit=$(git rev-parse HEAD)
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .merge_base_commit.sha)
+          [[ $base == "$commit" ]] || { echo "Tag is outside main" >&2; exit 1; }
+      - name: Classify the merge with the base branch policy
+        id: impact
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          scope=full
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+             git show "$BASE:.github/scripts/pr-impact.py" > "$RUNNER_TEMP/pr-impact.py"; then
+            scope=$(python3 -I "$RUNNER_TEMP/pr-impact.py" "$GITHUB_SHA" "$BASE" "$HEAD_SHA")
+          fi
+          [[ $scope == docs || $scope == full ]]
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "PR scope: $scope" >> "$GITHUB_STEP_SUMMARY"
+      - run: |
+          python3 .github/scripts/test-pr-impact.py
+          python3 .github/scripts/pr-impact.py --check-docs
+          .github/scripts/test-reuse.sh
+          .github/scripts/test-split-package.sh
       - name: Find a matching build for this PR
         id: previous
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !inputs.package
+        if: steps.impact.outputs.scope == 'full' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !inputs.package
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -56,14 +86,31 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ steps.previous.outputs.run }}
           path: ${{ runner.temp }}/prior-packages
-      - name: Share verified packages inside this run
-        id: copy
+      - name: Validate prior binaries before skipping compilation
         if: steps.fetch.outcome == 'success'
+        id: verify
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/prior-packages
+        run: |
+          read -r marker label commit < SHA256SUMS
+          [[ $marker == '#' && $label == commit && $commit =~ ^[0-9a-f]{40}$ ]]
+          for edition in system bundled; do
+            files=(dwarfs-studio-"$edition"-*-linux-x86_64.bin)
+            [[ ${#files[@]} == 1 && -s ${files[0]} && ! -L ${files[0]} ]]
+            hash=$(sha256sum -- "${files[0]}")
+            grep -Fxq -- "$hash" SHA256SUMS
+          done
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Share verified binaries inside this run
+        id: copy
+        if: steps.verify.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-reused
-          path: ${{ runner.temp }}/prior-packages
+          name: prior-binaries
+          path: |
+            ${{ runner.temp }}/prior-packages/*.bin
+            ${{ runner.temp }}/prior-packages/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -103,11 +150,12 @@ jobs:
 
   test:
     needs: plan
-    if: needs.plan.outputs.previous == ''
+    if: needs.plan.outputs.scope == 'full' && needs.plan.outputs.previous == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       NEXTEST_PROFILE: ci
+      STUDIO_CARGO: ${{ !inputs.package && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && 'mbx' || 'cargo' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,8 +163,16 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           desktop: 'true'
+      - name: Cache Rust test builds outside release runs
+        if: ${{ !inputs.package && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+        uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        with:
+          version: '2.5.1'
+          raise-dirty-page-limits: 'false'
+          incremental: 'false'
+          save-on-pull-request: 'false'
       - name: Test the application library without the desktop toolkit
-        run: cargo test --release --locked --no-default-features
+        run: '"$STUDIO_CARGO" test --release --locked --no-default-features'
       - run: mise run lint:rust
       - run: .github/scripts/test-recovery.sh mise run test
       - name: Test the embedded toolchain
@@ -145,39 +201,91 @@ jobs:
           path: diagnostics/
           retention-days: 7
 
-  package:
+  build:
     needs: plan
-    if: needs.plan.outputs.previous == ''
+    if: needs.plan.outputs.scope == 'full' && needs.plan.outputs.previous == ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [system, bundled, source]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check tagged commit against the default branch
-        if: inputs.package
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-          commit=$(git rev-parse HEAD)
-          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .merge_base_commit.sha)
-          [[ $base == "$commit" ]] || { echo "Tag is outside main" >&2; exit 1; }
       - uses: ./.github/actions/setup
         with:
           desktop: 'true'
+      - name: Build one PGO edition or verify the source archive
+        env:
+          RELEASE_TAG: ${{ inputs.package && github.ref_name || '' }}
+          EDITION: ${{ matrix.edition }}
+        run: |
+          umask 077
+          if [[ $EDITION == source ]]; then
+            mise exec -- scripts/package.sh --rebuild-source
+          else
+            sudo apt-get install -y --no-install-recommends python3-xlib
+            mise exec -- scripts/package.sh --build-edition "$EDITION"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.edition }}
+          path: ${{ matrix.edition == 'source' && 'dist/rebuild' || format('dist/pgo/{0}', matrix.edition) }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  package:
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.scope == 'full' &&
+      (needs.build.result == 'success' || needs.plan.outputs.previous != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.previous == ''
+        with:
+          name: build-system
+          path: dist/pgo/system
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.previous == ''
+        with:
+          name: build-bundled
+          path: dist/pgo/bundled
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.previous == ''
+        with:
+          name: build-source
+          path: dist/rebuild
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.previous != ''
+        with:
+          name: prior-binaries
+          path: dist/previous
       - name: Install packaging tools and test the ABI guard
         run: |
-          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd python3-xlib
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools rpm rpm2cpio cpio libarchive-tools zstd desktop-file-utils
           .github/scripts/test-abi.sh
       - name: Build and scan archives
         id: archives
         env:
           RELEASE_TAG: ${{ inputs.package && github.ref_name || '' }}
+          PRIOR_COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
-          (umask 077 && mise run package)
+          if [[ -n $PRIOR_COMMIT ]]; then
+            mise exec -- scripts/package.sh --import-edition system
+            mise exec -- scripts/package.sh --import-edition bundled
+          fi
+          (umask 077 && mise exec -- scripts/package.sh --assemble)
           mise exec -- .github/scripts/test-package.sh
-          .github/scripts/test-desktop.sh "dist/release/$(git rev-parse HEAD)"
           echo "path=dist/release/$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package
@@ -192,6 +300,8 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.name }}
           path: |
+            ${{ steps.archives.outputs.path }}/SHA256SUMS
+            ${{ steps.archives.outputs.path }}/*.AppImage
             ${{ steps.archives.outputs.path }}/*.bin
             ${{ steps.archives.outputs.path }}/*.deb
             ${{ steps.archives.outputs.path }}/*.rpm
@@ -200,11 +310,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  x11:
+    needs: [plan, package]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.package.result == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.name }}
+          path: release
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - name: Open a test image and verify portable downloads on four distributions
+        run: |
+          .github/scripts/test-smoke.sh release
+          .github/scripts/test-desktop.sh release
+
   wayland:
     needs: [plan, package]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
-      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
+      needs.package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -218,11 +349,13 @@ jobs:
       - name: Launch native Wayland clients on Weston with a virtual input seat
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends weston xvfb xauth libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends weston xvfb xauth xdotool libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
           chmod +x release/*.bin
-          xvfb-run -a -s '-screen 0 1600x1000x24' .github/scripts/test-wayland.sh release
+          .github/scripts/run-xvfb.sh 1600x1000 .github/scripts/test-wayland.sh release
 
   baseline:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -248,7 +381,7 @@ jobs:
     needs: [plan, package, baseline]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.baseline.result == 'success' &&
-      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
+      needs.package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -288,7 +421,7 @@ jobs:
     needs: [plan, package, baseline]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.baseline.result == 'success' &&
-      (needs.package.result == 'success' || needs.plan.outputs.previous != '')
+      needs.package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -316,7 +449,7 @@ jobs:
 
   check:
     if: always()
-    needs: [plan, lint, audit, test, package, baseline, install, wayland, performance]
+    needs: [plan, lint, audit, test, build, package, baseline, install, x11, wayland, performance]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -325,9 +458,13 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e '
+            .plan.outputs.scope as $scope |
             (.plan.outputs.previous // "") as $prior |
+            ($scope == "full" or ($scope == "docs" and $prior == "")) and
             all(to_entries[];
-              if $prior != "" and (.key == "test" or .key == "package")
+              if $scope == "docs" and (.key != "plan" and .key != "lint" and .key != "audit")
+              then .value.result == "skipped"
+              elif $prior != "" and (.key == "test" or .key == "build")
               then .value.result == "skipped"
               else .value.result == "success"
               end)
