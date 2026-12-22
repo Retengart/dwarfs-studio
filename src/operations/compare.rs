@@ -258,7 +258,7 @@ impl Files {
                 filter,
                 selectable: sides,
             }),
-            image: None,
+            publication: None,
             partial,
         })
     }

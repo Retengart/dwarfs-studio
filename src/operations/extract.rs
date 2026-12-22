@@ -1,7 +1,7 @@
 use super::paths::{destination, publish, staging};
 use super::{
-    DWARFSCK, DWARFSEXTRACT, ImageStamp, Key, PathKey, Result, Tools, Update, bounded_report,
-    checked, inspect_input, message, row, sandbox_with_identity, with_path,
+    DWARFSCK, DWARFSEXTRACT, ImageStamp, Key, PathKey, Result, Tools, Update, checked,
+    inspect_input, message, row, sandbox_with_identity, with_path,
 };
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool};
 
@@ -12,7 +12,7 @@ pub(super) fn run(
     pattern: &str,
     stop: &AtomicBool,
     on_update: &mut dyn FnMut(Update),
-) -> Result<String> {
+) -> Result<(Option<(u64, u64)>, String)> {
     let output = destination(output)?;
     let stage = staging(&output)?;
     let data = stage.path().join("data");
@@ -74,7 +74,7 @@ pub(super) fn run(
     } else {
         report.push_str(message(Key::ExtractSkippedUnavailable));
     }
-    Ok(format!("{report}\n\n{log}"))
+    Ok((skipped, format!("{report}\n\n{log}")))
 }
 
 // dwarfsextract skips these inodes before matching paths. Ask only for
@@ -85,13 +85,18 @@ fn skipped_counts(
     stamp: ImageStamp,
     stop: &AtomicBool,
 ) -> Option<(u64, u64)> {
+    use std::time::{Duration, Instant};
+
+    // Optional counters must not hold up an otherwise complete extraction.
+    let deadline = Instant::now() + Duration::from_secs(2);
     let (mut cmd, current) = sandbox_with_identity(tools, DWARFSCK, image, None, false).ok()?;
     if current != stamp {
         return None;
     }
     inspect_input(&mut cmd, tools, Path::new("/input.dwarfs")).ok()?;
     cmd.args(["--json", "--detail=metadata_details"]);
-    let bytes = bounded_report(cmd, stop, 64 * 1024).ok()??;
+    let bytes =
+        super::inspect::bounded_report_until(cmd, stop, 64 * 1024, Some(deadline)).ok()??;
     stamp.verify(image).ok()?;
     excluded_inodes(&bytes)
 }
@@ -190,7 +195,8 @@ mod tests {
         for (format, pattern, name) in [("", "", "files"), ("pax", "keep", "selected.tar")] {
             tools.options.archive = format.into();
             let output = root.path().join(name);
-            let report = run(&tools, &image, &output, pattern, &stop, &mut |_| {})?;
+            let (counts, report) = run(&tools, &image, &output, pattern, &stop, &mut |_| {})?;
+            assert_eq!(counts, Some((0, 2)));
             assert!(report.contains(message(Key::ExtractSkippedScope)));
             assert!(report.contains(&format!("{}\t0", message(Key::ExtractSkippedDevices))));
             assert!(report.contains(&format!("{}\t2", message(Key::ExtractSkippedSpecials))));

@@ -54,7 +54,7 @@ fn only_successful_publication_replaces_the_selected_image() {
         Ok(Report {
             details: None,
             partial: false,
-            image: Some("new.dwarfs".into()),
+            publication: Some(operations::Publication::Image("new.dwarfs".into())),
             output: "done".into(),
         })
     });
@@ -812,7 +812,7 @@ fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
         state.start(Key::RunningInspect, true, move |_, _| {
             ready.send(()).unwrap();
             Ok(Report {
-                image: None,
+                publication: None,
                 details,
                 output: "stale".into(),
                 partial: false,

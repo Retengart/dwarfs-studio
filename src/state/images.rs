@@ -286,7 +286,7 @@ impl State {
             stamp.verify(path.as_ref())?;
             tx.send(tree).map_err(|e| e.to_string())?;
             Ok(Report {
-                image: None,
+                publication: None,
                 details: None,
                 partial: false,
                 output,

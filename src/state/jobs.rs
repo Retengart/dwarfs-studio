@@ -166,13 +166,15 @@ impl State {
         }
         self.percent = None;
 
+        let mut publication = None;
         match result {
             Ok(report) => {
-                if let Some(image) = report.image
-                    && let Ok(path) = image.into_os_string().into_string()
+                publication = report.publication;
+                if let Some(operations::Publication::Image(image)) = &publication
+                    && let Some(path) = image.to_str()
                 {
-                    self.used_image = Some(path.clone());
-                    self.open_image(path);
+                    self.used_image = Some(path.to_owned());
+                    self.open_image(path.to_owned());
                 }
                 if !self.draining {
                     self.details = report.details;
@@ -209,7 +211,7 @@ impl State {
         }
         let used = self.used_image.take().filter(|_| success);
         if self.draining {
-            self.queue_outcome();
+            self.queue_outcome(publication);
             if !stopped
                 && success
                 && self.unfinished_job().is_none()

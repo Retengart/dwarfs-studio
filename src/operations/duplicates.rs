@@ -101,7 +101,7 @@ fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
     }
     output.push_str(&lines);
     Ok(Report {
-        image: None,
+        publication: None,
         details: Some(ReportView::Duplicates),
         partial,
         output,

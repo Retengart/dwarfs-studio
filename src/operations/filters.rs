@@ -225,7 +225,7 @@ fn list(
         output.push_str(group);
     }
     Ok(Report {
-        image: None,
+        publication: None,
         details: Some(ReportView::Filters),
         partial,
         output,

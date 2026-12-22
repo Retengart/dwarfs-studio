@@ -94,7 +94,7 @@ impl Inventory {
         }
         Report {
             output,
-            image: None,
+            publication: None,
             details: Some(ReportView::Folder),
             partial: self.errors != 0,
         }
@@ -277,7 +277,7 @@ mod tests {
         let report = scan.report(&root, temp.path());
         assert!(report.output.contains(message(Key::ScanWarning)));
         assert!(report.output.contains(message(Key::SpaceFree)));
-        assert!(report.image.is_none());
+        assert!(report.publication.is_none());
     }
 
     #[test]

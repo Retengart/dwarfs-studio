@@ -145,7 +145,7 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
         return Err(message(Key::Cancelled).into());
     }
     Ok(Report {
-        image: None,
+        publication: None,
         details: Some(ReportView::Diagnostics),
         output,
         partial,

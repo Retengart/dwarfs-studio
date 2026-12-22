@@ -343,8 +343,17 @@ pub(super) fn read_command(
 /// Report and preview commands use separate stdout and stderr. Drain both concurrently:
 /// a full diagnostic pipe must never prevent the next output write.
 pub(super) fn stream_report(
+    cmd: Command,
+    stop: &AtomicBool,
+    consume: impl FnMut(&[u8]) -> io::Result<std::ops::ControlFlow<()>>,
+) -> Result<std::ops::ControlFlow<()>> {
+    stream_report_until(cmd, stop, None, consume)
+}
+
+pub(super) fn stream_report_until(
     mut cmd: Command,
     stop: &AtomicBool,
+    deadline: Option<Instant>,
     mut consume: impl FnMut(&[u8]) -> io::Result<std::ops::ControlFlow<()>>,
 ) -> Result<std::ops::ControlFlow<()>> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -366,16 +375,21 @@ pub(super) fn stream_report(
         PollFd::new(&stdout, PollFlags::IN),
         PollFd::new(&stderr, PollFlags::IN),
     ];
-    let timeout = Timespec {
-        tv_sec: 0,
-        tv_nsec: 35_000_000,
-    };
+    let interval = Duration::from_millis(35);
     let mut buf = [0; 8192];
     let mut diagnostics = Vec::new();
     let mut truncated = false;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err(message(Key::Cancelled).into());
+        }
+        // Check the deadline even on continuous stderr or after both pipes
+        // close. A timed-out report is incomplete, not a cancelled operation.
+        let wait = deadline.map_or(interval, |end| {
+            end.saturating_duration_since(Instant::now()).min(interval)
+        });
+        if wait.is_zero() {
+            return Ok(ControlFlow::Break(()));
         }
         if fds.is_empty()
             && let Some(status) = child.0.try_wait().map_err(|e| e.to_string())?
@@ -388,6 +402,10 @@ pub(super) fn stream_report(
                 log_preview(&diagnostics, truncated, false)
             ));
         }
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: wait.subsec_nanos().into(),
+        };
         match poll(&mut fds, Some(&timeout)) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,

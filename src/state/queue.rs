@@ -355,7 +355,7 @@ impl Queue {
             self.save_until(language, stop)?;
             send.send(Ok(self)).map_err(disconnected)?;
             Ok(Report {
-                image: None,
+                publication: None,
                 details: None,
                 partial: false,
                 output: String::new(),
@@ -648,7 +648,7 @@ impl State {
             send.send(Ok(read()?))
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             Ok(Report {
-                image: None,
+                publication: None,
                 details: None,
                 partial: false,
                 output: String::new(),
@@ -803,7 +803,7 @@ impl State {
         }
         Some(lines.join("\n"))
     }
-    pub(super) fn queue_outcome(&mut self) {
+    pub(super) fn queue_outcome(&mut self, publication: Option<operations::Publication>) {
         let Some(run) = &mut self.queue_run else {
             return;
         };
@@ -827,15 +827,36 @@ impl State {
                 Key::StatusFailed
             }
         };
+        let number = run.done + run.partial + run.failed + run.cancelled;
         operations::row(
             &mut run.outcomes,
-            &format!(
-                "#{}  {}",
-                run.done + run.partial + run.failed + run.cancelled,
-                self.language.text(key)
-            ),
+            &format!("#{number}  {}", self.language.text(key)),
             &run.current.escape_debug().to_string(),
         );
+        // The rolling log can evict even a complete job. Keep its typed
+        // extraction result with the destination, independent of log text.
+        if let Some(operations::Publication::Extraction(counts)) = publication {
+            let mut add = |key, value: &str| {
+                operations::row(
+                    &mut run.outcomes,
+                    &format!("#{number}  {}", self.language.text(key)),
+                    value,
+                );
+            };
+            if let Some((devices, specials)) = counts {
+                add(
+                    Key::ActionExtract,
+                    self.language.text(Key::ExtractSkippedScope),
+                );
+                add(Key::ExtractSkippedDevices, &devices.to_string());
+                add(Key::ExtractSkippedSpecials, &specials.to_string());
+            } else {
+                add(
+                    Key::ActionExtract,
+                    self.language.text(Key::ExtractSkippedUnavailable),
+                );
+            }
+        }
         use std::fmt::Write;
         if !self.queue_log.is_empty() {
             self.queue_log.push_str("\n\n");
@@ -843,7 +864,7 @@ impl State {
         let _ = writeln!(
             self.queue_log,
             "{}/{}  {}  {}",
-            run.done + run.partial + run.failed + run.cancelled,
+            number,
             run.total,
             self.language.text(key),
             run.current
@@ -914,7 +935,7 @@ impl State {
         }
         self.commit_queue(queue, Some(job));
         if !self.busy() {
-            self.queue_outcome();
+            self.queue_outcome(None);
             self.finish_queue();
         }
     }
@@ -949,6 +970,89 @@ mod tests {
     use super::super::tests::wait;
     use super::*;
     use std::fs;
+
+    #[test]
+    fn unavailable_counts_and_zero_counts_are_distinct_after_later_jobs() {
+        let mut state = State::new(None);
+        state.queue_run = Some(QueueRun::new(3));
+        state.status = Status::Done;
+        for (destination, result) in [
+            ("first", Some(operations::Publication::Extraction(None))),
+            (
+                "second",
+                Some(operations::Publication::Extraction(Some((0, 0)))),
+            ),
+            ("verify", None),
+        ] {
+            state.queue_run.as_mut().unwrap().current = destination.into();
+            state.output = "z".repeat(25 * 1024);
+            state.queue_outcome(result);
+        }
+        state.finish_queue();
+        let l = state.language;
+        let label = l.text(Key::ExtractSkippedDevices);
+        assert!(state.output.contains(&format!(
+            "#1  {}\t{}",
+            l.text(Key::ActionExtract),
+            l.text(Key::ExtractSkippedUnavailable)
+        )));
+        assert!(!state.output.contains(&format!("#1  {label}")));
+        assert!(state.output.contains(&format!("#2  {label}\t0")));
+        assert!(!state.output.contains(&format!("#3  {label}")));
+        assert!(!state.queue_summary().unwrap().contains("first"));
+    }
+
+    #[test]
+    fn queued_exclusions_survive_log_rollover_and_stay_with_their_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("input");
+        let image = tmp.path().join("test.dwarfs");
+        let output = tmp.path().join("restored");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("regular"), b"keep").unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, source.join("pipe"), rustix::fs::Mode::RUSR).unwrap();
+        let tools = operations::Tools::default();
+        let mut cmd = tools.command("/usr/bin/mkdwarfs").unwrap();
+        cmd.arg("--with-specials")
+            .arg("-i")
+            .arg(&source)
+            .arg("-o")
+            .arg(&image);
+        assert!(cmd.output().unwrap().status.success());
+
+        let mut state = State::new(None);
+        let mut run = QueueRun::new(1);
+        run.current = output.display().to_string();
+        state.queue_run = Some(run);
+        state.draining = true;
+        state.start(Key::RunningExtract, true, move |stop, update| {
+            let mut report = Operation::Extract {
+                image,
+                output,
+                pattern: String::new(),
+            }
+            .run(&tools, stop, update)?;
+            // Evict the entire human-readable extraction report from the rolling log.
+            report.output.push_str(&"x".repeat(25 * 1024));
+            Ok(report)
+        });
+        wait(&mut state);
+        assert_eq!(state.status, Status::Done);
+        let l = state.language;
+        assert!(
+            state
+                .output
+                .contains(&format!("#1  {}\t0", l.text(Key::ExtractSkippedDevices)))
+        );
+        assert!(
+            state
+                .output
+                .contains(&format!("#1  {}\t1", l.text(Key::ExtractSkippedSpecials)))
+        );
+        assert!(state.output.contains(l.text(Key::ExtractSkippedScope)));
+        assert!(!state.output.contains("pipe"));
+        assert!(state.output.lines().all(|l| l.matches('\t').count() == 1));
+    }
 
     #[test]
     fn upgrade_preserves_profiles_and_starts_saved_jobs_only_on_request() {

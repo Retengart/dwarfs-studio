@@ -410,7 +410,7 @@ impl State {
             }
             Ok(Report {
                 details: None,
-                image: None,
+                publication: None,
                 output: path,
                 partial: false,
             })
@@ -555,7 +555,7 @@ impl State {
             }
             Ok(Report {
                 details: extract.then_some(operations::ReportView::Space),
-                image: None,
+                publication: None,
                 partial: false,
                 output,
             })
@@ -591,7 +591,7 @@ impl State {
             tx.send(browser).map_err(|e| e.to_string())?;
             Ok(Report {
                 details: None,
-                image: None,
+                publication: None,
                 output: String::new(),
                 partial: false,
             })

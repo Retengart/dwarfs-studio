@@ -116,7 +116,7 @@ impl DetailSection {
         };
         Ok(Report {
             partial: false,
-            image: None,
+            publication: None,
             output,
             details: Some(super::ReportView::Image(self)),
         })

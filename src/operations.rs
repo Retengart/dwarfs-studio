@@ -128,11 +128,18 @@ pub enum ReportView {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) enum Publication {
+    Image(PathBuf),
+    // None means extraction succeeded but the engine could not supply counts.
+    Extraction(Option<(u64, u64)>),
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct Report {
     pub(crate) details: Option<ReportView>,
     pub(crate) partial: bool,
     pub(crate) output: String,
-    pub(crate) image: Option<PathBuf>,
+    pub(crate) publication: Option<Publication>,
 }
 
 pub(crate) struct Update {
@@ -173,7 +180,7 @@ impl Operation {
         stop: &AtomicBool,
         on_update: &mut dyn FnMut(Update),
     ) -> Result<Report> {
-        let mut published_image = None;
+        let mut publication = None;
         let output = match self {
             Self::Pack {
                 source,
@@ -181,7 +188,7 @@ impl Operation {
                 level,
             } => {
                 let (image, log) = pack::run(tools, &source, &output, level, stop, on_update)?;
-                published_image = Some(image);
+                publication = Some(Publication::Image(image));
                 log
             }
             Self::Inspect { image, mode } => {
@@ -191,7 +198,12 @@ impl Operation {
                 image,
                 output,
                 pattern,
-            } => extract::run(tools, &image, &output, &pattern, stop, on_update)?,
+            } => {
+                let (skipped, log) =
+                    extract::run(tools, &image, &output, &pattern, stop, on_update)?;
+                publication = Some(Publication::Extraction(skipped));
+                log
+            }
             Self::Mount { image, mountpoint } => {
                 mount::mount(tools, &image, &mountpoint, stop, on_update)?
             }
@@ -205,7 +217,7 @@ impl Operation {
             details: None,
             partial: false,
             output,
-            image: published_image,
+            publication,
         })
     }
 }
