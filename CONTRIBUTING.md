@@ -70,7 +70,9 @@ The [saved settings](tests/fixtures/upgrade) exercise the on-disk format indepen
 
 System and Bundled PGO training run in parallel with a separate source rebuild. Each job exports a checksum for the same source archive. Assembly checks these inputs before publishing the artifacts used by X11, Wayland, installation and performance tests. Rerunning a failed GUI job uses the packaged files from that run.
 
-For a follow-up commit in the same repository and PR, [the reuse check](.github/scripts/reusable-build.sh) looks for a matching seven-day artifact from successful Rust, build and package jobs. The key ignores only the contents of the listed guides and downstream test drivers. Paths and file modes still count. CI verifies both binary hashes, repackages the current tree and runs all downstream checks. Missing or invalid artifacts trigger fresh builds. Forks cannot import another run's binaries.
+For a follow-up commit in the same repository and PR, [the reuse check](.github/scripts/reusable-build.sh) looks for a matching seven-day artifact from successful Rust, build and package jobs. The key ignores only the contents of the listed guides and downstream test drivers. Paths and file modes still count. CI verifies both binary hashes, repackages the current tree and runs all downstream checks. If the planning job cannot retrieve and verify those binaries, it selects fresh builds. Forks cannot import another run's binaries.
+
+**Retrying a failed job.** While its inputs are available, rerun the failed job and its dependents. The intermediate builds, copied binaries and upgrade baseline expire after one day. The packaged test downloads last seven days. If an input has expired or was deleted, choose **Re-run all jobs** to repeat planning and regenerate the inputs. Retrying only the consumer will keep failing. This also applies to the unsigned release files needed for signing.
 
 The test job uses Mr. Boxington on PRs and main. PRs only restore the GitHub cache. Only successful pushes to main can populate it. Tagged releases build all editions and the source archive from scratch without importing PR binaries or restoring the shared compiler cache.
 
