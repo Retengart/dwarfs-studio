@@ -68,11 +68,25 @@ for edition in system bundled; do
     [[ ${#package[@]} == 1 && -s ${package[0]} && ${#rival[@]} == 1 && -s ${rival[0]} ]]
     version=${package[0]#"/release/$name-"}
     version=${version%-linux-x86_64.*}
-    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version != "$previous" ]]
+    [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.([1-9][0-9]*))?$ && $version != "$previous" ]]
+    final=${BASH_REMATCH[1]}
+    rc=${BASH_REMATCH[3]}
+    expected="$version-1"
+    if [[ -n $rc ]]; then
+        # A normal system update must replace the candidate with the final package.
+        expected="$final~rc.$rc-1"
+        case "$format" in
+            deb) dpkg --compare-versions "$expected" lt "$final-1" ;;
+            rpm) [[ $(rpm --eval "%{lua:print(rpm.vercmp('$expected', '$final-1'))}") == -1 ]] ;;
+            arch)
+                expected="${final}rc$rc-1"
+                [[ $(vercmp "$expected" "$final-1") == -1 ]] ;;
+        esac
+    fi
     # Keep clean installation coverage separate from an in-place upgrade.
     sleep 1
     install_package "${package[0]}"
-    [[ $(installed_version "$name") == "$version-1" ]]
+    [[ $(installed_version "$name") == "$expected" ]]
     sleep 1
     remove_package "$name"
     test ! -e "$binary"
@@ -84,7 +98,7 @@ for edition in system bundled; do
     sha256sum "$config"/{library,queue}.json >/tmp/settings.sha256
     sleep 1
     install_package "${package[0]}"
-    [[ $(installed_version "$name") == "$version-1" ]]
+    [[ $(installed_version "$name") == "$expected" ]]
     sha256sum --check /tmp/settings.sha256
     for file in "$config"/{library,queue}.json; do
         [[ $(stat -c %a "$file") == 600 ]]

@@ -1,6 +1,6 @@
 [package]
 name = "dwarfs-studio"
-version = "0.1.2"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.100.1"
 publish = false

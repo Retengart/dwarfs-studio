@@ -159,7 +159,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
           commit=$(git rev-parse HEAD)
           base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .merge_base_commit.sha)
           [[ $base == "$commit" ]] || { echo "Tag is outside main" >&2; exit 1; }

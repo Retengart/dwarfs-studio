@@ -4,7 +4,8 @@ set -euo pipefail
 repo=Retengart/dwarfs-studio
 out=${1:?expected a new directory for the baseline}
 version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[0].version')
-tag=$(gh api --paginate "repos/$repo/releases?per_page=100" | jq -ser --arg version "$version" '
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+tag=$(gh api --paginate "repos/$repo/releases?per_page=100" | jq -ser --arg version "${version%-rc.*}" '
     def parts: split(".") | map(tonumber);
     ($version | parts) as $target |
     [.[][] | select(.draft == false and .prerelease == false) | .tag_name

@@ -10,11 +10,13 @@ Install Docker, squashfs-tools, rpm, rpm2cpio, cpio, libarchive-tools and zstd a
 
 Update `docs/release-notes.md` and the example tag in `docs/verification.md` for the target version. Check the [upgrade and performance results](../CONTRIBUTING.md#release-checks-in-pull-requests) against the previous stable release selected by CI. Review `docs/appimage-notices.md` against the pinned runtime and its build recipe whenever the runtime changes. The draft job reads the release notes and notices from the tagged commit.
 
-1. Review the dependency graph, [security model](../SECURITY.md) and [distribution notices](../THIRD_PARTY_NOTICES.md). Use a stable numeric version in Cargo.toml and update Cargo.lock.
+1. Review the dependency graph, [security model](../SECURITY.md) and [distribution notices](../THIRD_PARTY_NOTICES.md). Set the version in `Cargo.toml` to `X.Y.Z` for a stable release or `X.Y.Z-rc.N` for a release candidate (for example, `1.0.0-rc.1`). Update `Cargo.lock` to match.
 2. Run `mise run check`, `mise run test:bundled` and `mise run coverage`. Commit reviewed changes before packaging.
 3. Run `mise run package` from the checkout. Both editions are rebuilt from an export of the exact commit. Use only `dist/release/$(git rev-parse HEAD)/` and confirm the commit in SHA256SUMS. Both linux-x86_64 builds must go through the official pinned UPX with `-9 --no-lzma` and pass `upx -t`. A missing tool or compression failure stops packaging. Raw Cargo artifacts are intermediate files. Never distribute them or recompress a signed file.
 4. Run `mise exec -- .github/scripts/test-package.sh` to validate the archives, rebuild both editions from the source archive and open a test image with each packed executable in Xvfb with Mesa lavapipe. On Linux, install the software Vulkan driver or point `VK_DRIVER_FILES` at its ICD manifest. Run `.github/scripts/test-desktop.sh "dist/release/$(git rev-parse HEAD)"` to test both standalone binaries and AppImages under Xvfb in Ubuntu 22.04, Ubuntu 24.04, Debian 12 and Debian 13. This uses AppImage extraction without FUSE. CI also checks both binaries with headless Weston and exercises native package installation, conflicts, desktop registration and removal on Ubuntu, Debian, Fedora and Arch Linux. Check real KDE and GNOME sessions separately and mount a trusted image. Verify cancellation, read-only mounting and unmounting.
-5. After review, push a protected vX.Y.Z tag for the approved commit on main. The [release workflow](../.github/workflows/release.yml) prepares a draft. It does not publish automatically.
+5. After review, push a protected tag matching the version prefixed with `v` for the approved commit on main. The [release workflow](../.github/workflows/release.yml) creates a draft and marks release candidates as prereleases. Check this flag before publishing manually.
+
+Keep the Cargo version in asset filenames. For `1.0.0-rc.1`, check that DEB and RPM packages report `1.0.0~rc.1-1` and the Arch package reports `1.0.0rc1-1`. Verify that each package manager ranks the candidate below `1.0.0-1` so users can upgrade to the stable release.
 
 ## Release contents
 

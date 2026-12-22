@@ -8,7 +8,10 @@ stage=$(realpath "$1")
 out=$(realpath "$2")
 name=$3
 version=$4
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+# Keep SemVer in download names. Native versions must sort before the final release.
+native_version=${version/-rc./\~rc.}
+arch_version=${version/-rc./rc}
 license=MIT
 case "$name" in
     dwarfs-studio-system) other=dwarfs-studio-bundled ;;
@@ -30,7 +33,7 @@ mkdir root/DEBIAN
 [[ $(stat -c %a root/usr/bin/dwarfs-studio) == 755 ]]
 cat >root/DEBIAN/control <<EOF
 Package: $name
-Version: $version-1
+Version: $native_version-1
 Architecture: amd64
 Maintainer: DwarFS Studio <Retengart@users.noreply.github.com>
 Homepage: $url
@@ -57,7 +60,7 @@ cat >studio.spec <<EOF
 %global __os_install_post %{nil}
 %global _build_id_links none
 Name: $name
-Version: $version
+Version: $native_version
 Release: 1
 Summary: $description
 License: $license
@@ -81,7 +84,7 @@ cp -R "\$STUDIO_ROOT/usr" "%{buildroot}/"
 /usr/share/doc/dwarfs-studio
 EOF
 rpmbuild -bb --define "_dbpath $work/rpmdb" --define "_topdir $work" studio.spec
-mv "RPMS/x86_64/$name-$version-1.x86_64.rpm" "$base.rpm"
+mv "RPMS/x86_64/$name-$native_version-1.x86_64.rpm" "$base.rpm"
 [[ $(rpm --dbpath "$work/rpmdb" -qp --qf '%{NAME}' "$base.rpm") == "$name" ]]
 (cd rpm && rpm2cpio "$base.rpm" | cpio -id --quiet --no-absolute-filenames)
 
@@ -89,7 +92,7 @@ cd root
 cat >.PKGINFO <<EOF
 pkgname = $name
 pkgbase = $name
-pkgver = $version-1
+pkgver = $arch_version-1
 pkgdesc = $description
 url = $url
 builddate = ${SOURCE_DATE_EPOCH:-$(date +%s)}
