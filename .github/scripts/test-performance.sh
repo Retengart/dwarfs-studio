@@ -22,4 +22,4 @@ for driver in /usr/share/vulkan/icd.d/lvp_icd{,.x86_64}.json; do
     fi
 done
 : "${VK_DRIVER_FILES:?Mesa lavapipe required}"
-timeout 360 xvfb-run -a -s '-screen 0 1280x900x24' python3 "$(dirname "$0")/performance.py" "$work" "v$version"
+timeout 360 "$(dirname "$0")/run-xvfb.sh" 1280x900 python3 "$(dirname "$0")/performance.py" "$work" "v$version"

@@ -30,7 +30,7 @@ profile=$(mktemp -d "$target/pgo.XXXXXXXX")
 trap 'rm -r -- "$profile"' EXIT
 build -Cprofile-generate=/tmp --target "$triple" "$@"
 LLVM_PROFILE_FILE="$profile/%m.profraw" XDG_RUNTIME_DIR="$profile" \
-    timeout 120 xvfb-run -a -s '-screen 0 1280x900x24' \
+    timeout 120 .github/scripts/run-xvfb.sh 1280x900 \
     /usr/bin/python3 -B .github/scripts/pgo.py train "$target/$triple/release/dwarfs-studio"
 "$profdata" merge -o "$profile/merged.profdata" "$profile"/*.profraw
 "$profdata" show "$profile/merged.profdata"

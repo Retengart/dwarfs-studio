@@ -34,7 +34,7 @@ run = [{task = "lint:fast"}, {task = "lint:rust"}]
 [tasks."lint:rust"]
 run = [
   {task = "check:rust"},
-  "cargo clippy --locked --all-targets --release --no-deps -- -D warnings",
+  '"${STUDIO_CARGO:-cargo}" clippy --locked --all-targets --release --no-deps -- -D warnings',
 ]
 
 [tasks."lint:fast"]
@@ -50,7 +50,7 @@ run = [
 run = "scripts/build.sh test-bundled"
 
 [tasks.test]
-run = "cargo nextest run --locked --release"
+run = '"${STUDIO_CARGO:-cargo}" nextest run --locked --release'
 
 [tasks."test:i18n"]
 run = "cargo nextest run --locked --release locale::"
@@ -79,7 +79,7 @@ run = "scripts/package.sh"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-cargo check --locked --all-targets --release --message-format=json |
+"${STUDIO_CARGO:-cargo}" check --locked --all-targets --release --message-format=json |
     jq -r 'select(.reason == "compiler-message") | .message.rendered // .message.message'
 '''
 

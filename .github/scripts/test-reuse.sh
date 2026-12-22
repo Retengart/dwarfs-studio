@@ -10,7 +10,11 @@ gh() {
     case "$2" in
         */artifacts\?*) echo 42 ;;
         */runs/42) printf '{"event":"pull_request","path":".github/workflows/ci.yml","head_repository":{"full_name":"example/studio"},"pull_requests":[{"number":%s}]}' "$previous_pr" ;;
-        */runs/42/jobs\?*) printf '{"jobs":[{"name":"%s","conclusion":"success"},{"name":"package","conclusion":"%s"}]}' "$job" "$conclusion" ;;
+        */runs/42/jobs\?*)
+            jq -n --arg name "$job" --arg status "$conclusion" '{
+                jobs: (([$name, "build (system)", "build (bundled)", "build (source)"] |
+                    map({name: ., conclusion:"success"})) + [{name:"package",conclusion:$status}])
+            }' ;;
         *) return 1 ;;
     esac
 }
@@ -32,6 +36,16 @@ export GIT_INDEX_FILE="$work/index"
 git read-tree HEAD
 check 7 test success 42
 before=$(grep '^name=' "$GITHUB_OUTPUT")
+blob=$(printf 'new instructions' | git hash-object -w --stdin)
+git update-index --cacheinfo "100644,$blob,docs/usage.md"
+check 7 test success 42
+[[ $(grep '^name=' "$GITHUB_OUTPUT") == "$before" ]] ||
+    { echo 'Guide-only edits invalidated compiled code' >&2; exit 1; }
+git update-index --chmod=+x docs/usage.md
+check 7 test success 42
+[[ $(grep '^name=' "$GITHUB_OUTPUT") != "$before" ]] ||
+    { echo 'Guide mode changes reused an old package' >&2; exit 1; }
+git read-tree HEAD
 git update-index --force-remove .github/scripts/performance.py
 check 7 test success 42
 [[ $(grep '^name=' "$GITHUB_OUTPUT") != "$before" ]] ||
