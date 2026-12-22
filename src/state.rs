@@ -103,6 +103,7 @@ pub enum Status {
     Running(Key),
     Cancelling,
     Done,
+    NoMatches,
     Partial,
     Cancelled,
     Failed,

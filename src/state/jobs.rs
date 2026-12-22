@@ -102,6 +102,7 @@ impl State {
         if stopped
             && let Ok(report) = &result
             && (job.filter_only
+                || matches!(report.publication, Some(operations::Publication::NoMatches))
                 || self.tree.is_some()
                 || self.pending_comparison.is_some()
                 || matches!(
@@ -180,7 +181,9 @@ impl State {
                     self.details = report.details;
                 }
                 self.output = report.output;
-                self.status = if report.partial {
+                self.status = if matches!(publication, Some(operations::Publication::NoMatches)) {
+                    Status::NoMatches
+                } else if report.partial {
                     Status::Partial
                 } else {
                     Status::Done
@@ -202,7 +205,10 @@ impl State {
             }
             Err(error) => self.fail(error),
         }
-        let success = matches!(self.status, Status::Done | Status::Partial);
+        let success = matches!(
+            self.status,
+            Status::Done | Status::Partial | Status::NoMatches
+        );
         if !success {
             self.packing = None;
         }

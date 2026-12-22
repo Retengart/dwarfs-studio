@@ -124,6 +124,8 @@ The selection buttons replace the selection in the chosen image with changed fil
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files. Empty directories cannot be selected individually.
 
+If the engine reports no matches for a pattern, Studio leaves the destination untouched. No folder or archive is created. The queue counts these jobs separately and continues. Check the pattern against the image tree before trying again.
+
 The extraction report counts device nodes and other special files (FIFOs and sockets) excluded for safety. These counts cover unique inodes across the entire image before any selection or pattern is applied. They do not measure how many selected paths were missing. Studio gives the optional metadata check two seconds. If it times out or the counts are unreliable, Studio marks them unavailable and proceeds with the usual checks before publishing the extracted output. Cancelling the extraction still prevents publication.
 
 Check free space first. Choose an output path in an existing, accessible folder. If Studio cannot measure free space, it explains why and still shows the selection totals. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.

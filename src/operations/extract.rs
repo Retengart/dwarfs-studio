@@ -1,6 +1,6 @@
 use super::paths::{destination, publish, staging};
 use super::{
-    DWARFSCK, DWARFSEXTRACT, ImageStamp, Key, PathKey, Result, Tools, Update, checked,
+    DWARFSCK, DWARFSEXTRACT, ImageStamp, Key, PathKey, Publication, Result, Tools, Update, checked,
     inspect_input, message, row, sandbox_with_identity, with_path,
 };
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool};
@@ -12,7 +12,7 @@ pub(super) fn run(
     pattern: &str,
     stop: &AtomicBool,
     on_update: &mut dyn FnMut(Update),
-) -> Result<(Option<(u64, u64)>, String)> {
+) -> Result<(Publication, String)> {
     let output = destination(output)?;
     let stage = staging(&output)?;
     let data = stage.path().join("data");
@@ -44,6 +44,25 @@ pub(super) fn run(
         Path::new(target),
     )?;
     let log = checked(cmd, stop, true, on_update)?;
+    // DwarFS 0.15.10 exits successfully even for an empty match set and
+    // writes a valid archive header. Progress can immediately precede the warning.
+    if (!pattern.is_empty() || !tools.patterns.is_empty())
+        && log.lines().any(|line| {
+            let line = line.rsplit_once('%').map_or(line, |(_, tail)| tail);
+            line.starts_with("W ") && line.ends_with(" no matching files found")
+        })
+    {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(message(Key::Cancelled).into());
+        }
+        if let Some(expected) = tools.selected_image {
+            expected.verify(image)?;
+        }
+        return Ok((
+            Publication::NoMatches,
+            message(Key::ExtractNoMatches).into(),
+        ));
+    }
     let metadata = data.symlink_metadata().map_err(|e| e.to_string())?;
     if !(if tools.options.archive.is_empty() {
         metadata.is_dir()
@@ -74,7 +93,10 @@ pub(super) fn run(
     } else {
         report.push_str(message(Key::ExtractSkippedUnavailable));
     }
-    Ok((skipped, format!("{report}\n\n{log}")))
+    Ok((
+        Publication::Extraction(skipped),
+        format!("{report}\n\n{log}"),
+    ))
 }
 
 // dwarfsextract skips these inodes before matching paths. Ask only for
@@ -196,7 +218,7 @@ mod tests {
             tools.options.archive = format.into();
             let output = root.path().join(name);
             let (counts, report) = run(&tools, &image, &output, pattern, &stop, &mut |_| {})?;
-            assert_eq!(counts, Some((0, 2)));
+            assert!(matches!(counts, Publication::Extraction(Some((0, 2)))));
             assert!(report.contains(message(Key::ExtractSkippedScope)));
             assert!(report.contains(&format!("{}\t0", message(Key::ExtractSkippedDevices))));
             assert!(report.contains(&format!("{}\t2", message(Key::ExtractSkippedSpecials))));

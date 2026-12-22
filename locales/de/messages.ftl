@@ -482,6 +482,7 @@ unsupported-selection = Einige geänderte Namen können im Baum nicht verlustfre
 queue-reduce = Warteschlange zu groß zum Starten. Die ursprüngliche Datei ist unverändert. Einstellungen einzelner Aufträge notieren, diese entfernen und später wieder hinzufügen. Nicht in älteren Versionen öffnen.
 mount-unsafe = Das Abbild ist unter { $path } eingehängt. Einige erforderliche Schutzoptionen (ro,nosuid,nodev,noexec) fehlen. Öffnen Sie keine Dateien und wählen Sie „Aushängen“.
 mount-unverified = Der Einhängepunkt { $path } konnte nicht überprüft werden. Aktualisieren Sie die Liste der eingehängten Abbilder und hängen Sie das Abbild aus, falls es dort erscheint.
+extract-no-matches = Keine Dateien entsprechen dem Muster
 extract-skipped-scope = Sicherheitsbedingte Ausschlüsse im gesamten Abbild, nach Inodes vor dem Filtern gezählt
 extract-skipped-devices = Übersprungene Gerätedateien
 extract-skipped-specials = Weitere übersprungene Spezialdateien (FIFOs und Sockets)

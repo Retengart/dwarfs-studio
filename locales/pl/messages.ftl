@@ -485,6 +485,7 @@ unsupported-selection = Niektórych zmienionych nazw nie można przedstawić w d
 queue-reduce = Kolejka jest zbyt duża, aby ją uruchomić. Oryginalny plik pozostał bez zmian. Zanotuj ustawienia co najmniej jednego zadania, usuń je i dodaj ponownie później. Nie otwieraj tej kolejki w starszych wersjach.
 mount-unsafe = Obraz zamontowano w { $path } bez wszystkich wymaganych zabezpieczeń (ro,nosuid,nodev,noexec). Nie otwieraj plików i wybierz „Odmontuj”.
 mount-unverified = Nie udało się sprawdzić montowania w { $path }. Odśwież listę zamontowanych obrazów i odmontuj ten obraz, jeśli jest na liście.
+extract-no-matches = Żaden plik nie pasuje do wzorca
 extract-skipped-scope = Wykluczenia ze względów bezpieczeństwa w całym obrazie, liczone według i-węzłów przed filtrowaniem
 extract-skipped-devices = Pominięte pliki urządzeń
 extract-skipped-specials = Pozostałe pominięte pliki specjalne (FIFO i gniazda)

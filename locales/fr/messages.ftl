@@ -483,6 +483,7 @@ unsupported-selection = Certains noms modifiés ne peuvent pas figurer dans l’
 queue-reduce = File trop volumineuse pour démarrer. Le fichier d’origine est intact. Notez puis retirez une ou plusieurs tâches et ajoutez-les à nouveau plus tard. N’ouvrez pas cette file dans une ancienne version.
 mount-unsafe = L’image est montée sur { $path } sans toutes les protections requises (ro,nosuid,nodev,noexec). N’ouvrez aucun fichier et choisissez « Démonter ».
 mount-unverified = Impossible de vérifier le montage sur { $path }. Actualisez la liste des images montées et démontez l’image si elle y figure.
+extract-no-matches = Aucun fichier ne correspond au motif
 extract-skipped-scope = Exclusions de sécurité dans toute l’image, comptées par inode avant filtrage
 extract-skipped-devices = Fichiers de périphérique ignorés
 extract-skipped-specials = Autres fichiers spéciaux ignorés (FIFO et sockets)

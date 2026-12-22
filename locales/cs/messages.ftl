@@ -485,6 +485,7 @@ unsupported-selection = Některé změněné názvy nelze ve stromu zobrazit. V�
 queue-reduce = Fronta je pro spuštění příliš velká. Původní soubor zůstal beze změny. Poznamenejte si nastavení jedné nebo více úloh, odeberte je a později je znovu přidejte. Tuto frontu neotevírejte ve starších verzích.
 mount-unsafe = Obraz je připojen v { $path }, ale nejsou aktivní všechny požadované volby ochrany (ro,nosuid,nodev,noexec). Neotevírejte soubory a zvolte „Odpojit“.
 mount-unverified = Připojení v { $path } se nepodařilo ověřit. Obnovte seznam připojených obrazů a pokud je v něm tento obraz, odpojte ho.
+extract-no-matches = Žádné soubory neodpovídají vzoru
 extract-skipped-scope = Bezpečnostní výjimky v celém obrazu podle počtu inodů před filtrováním
 extract-skipped-devices = Vynechané soubory zařízení
 extract-skipped-specials = Další vynechané speciální soubory (FIFO a sokety)
