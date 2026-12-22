@@ -483,6 +483,7 @@ unsupported-selection = Değişen bazı dosya adları ağaçta gösterilemiyor. 
 queue-reduce = Kuyruk başlatılamayacak kadar büyük. Özgün dosya değişmedi. Bir veya birkaç işi not alıp kaldırın, sonra yeniden ekleyin. Bu kuyruğu Studio’nun eski sürümlerinde açmaktan kaçının.
 mount-unsafe = Kalıp { $path } konumuna bağlandı ancak gerekli koruma seçeneklerinin (ro,nosuid,nodev,noexec) tümü etkin değil. Dosyaları açmadan “Bağlamayı kaldır” seçeneğini kullanın.
 mount-unverified = { $path } konumundaki bağlama doğrulanamadı. Bağlı kalıplar listesini yenileyin ve kalıp listede görünüyorsa bağlamayı kaldırın.
+extract-no-matches = Desenle eşleşen dosya yok
 extract-skipped-scope = Filtrelemeden önce tüm kalıpta güvenlik nedeniyle atlanan öğelerin inode sayıları
 extract-skipped-devices = Atlanan aygıt dosyaları
 extract-skipped-specials = Atlanan diğer özel dosyalar (FIFO ve soketler)

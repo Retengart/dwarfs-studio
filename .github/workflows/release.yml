@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
           version=${GITHUB_REF_NAME#v}
           root=dwarfs-studio-$version
           mkdir signed
@@ -107,5 +107,9 @@ jobs:
             printf '\n%s\n\n%s\n\n' "$sources" "$notices"
             cat appimage-notices.md
           } > body.md
-          gh release create "$GITHUB_REF_NAME" signed/* --repo "$GITHUB_REPOSITORY" \
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-rc.* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" signed/* --repo "$GITHUB_REPOSITORY" "${flags[@]}" \
             --verify-tag --draft --generate-notes --notes-file body.md --title "DwarFS Studio $GITHUB_REF_NAME"

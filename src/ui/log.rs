@@ -607,10 +607,10 @@ impl Gui {
             .bg(cx.theme().sidebar)
             .text_xs()
             .child(
-                Icon::new(if s.status == Status::Failed {
-                    IconName::CircleAlert
-                } else {
-                    IconName::CircleCheck
+                Icon::new(match s.status {
+                    Status::Failed => IconName::CircleAlert,
+                    Status::NoMatches => IconName::Info,
+                    _ => IconName::CircleCheck,
                 })
                 .small()
                 .text_color(color),

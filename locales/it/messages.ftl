@@ -453,6 +453,7 @@ unsupported-selection = Alcuni nomi modificati non sono rappresentabili nell’a
 queue-reduce = La coda è troppo grande per essere avviata. Il file originale è invariato. Prendi nota di una o più attività, rimuovile e aggiungile di nuovo in seguito. Evita di aprire questa coda con versioni precedenti.
 mount-unsafe = L’immagine è montata in { $path } senza tutte le protezioni richieste (ro,nosuid,nodev,noexec). Non aprire file e scegli «Smonta».
 mount-unverified = Impossibile verificare il montaggio in { $path }. Aggiorna l’elenco delle immagini montate e smonta l’immagine se compare nell’elenco.
+extract-no-matches = Nessun file corrisponde al modello
 extract-skipped-scope = Esclusioni per sicurezza nell’intera immagine, conteggiate per inode prima di applicare i filtri
 extract-skipped-devices = File di dispositivo ignorati
 extract-skipped-specials = Altri file speciali ignorati (FIFO e socket)

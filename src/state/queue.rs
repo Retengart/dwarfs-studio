@@ -410,6 +410,7 @@ pub(super) struct QueueRun {
     pub(super) elapsed: u64,
     total: usize,
     done: usize,
+    no_matches: usize,
     partial: usize,
     failed: usize,
     cancelled: usize,
@@ -426,6 +427,7 @@ impl QueueRun {
             elapsed: 0,
             total,
             done: 0,
+            no_matches: 0,
             partial: 0,
             failed: 0,
             cancelled: 0,
@@ -772,7 +774,7 @@ impl State {
         Some(format!(
             "{} {}/{}  {}",
             self.language.text(Key::Queue),
-            run.done + run.partial + 1,
+            run.done + run.no_matches + run.partial + 1,
             run.total,
             run.clock()
         ))
@@ -789,6 +791,7 @@ impl State {
         )];
         for (key, n) in [
             (Key::StatusDone, run.done),
+            (Key::NoMatches, run.no_matches),
             (Key::StatusPartial, run.partial),
             (Key::StatusFailed, run.failed),
             (Key::StatusCancelled, run.cancelled),
@@ -814,6 +817,10 @@ impl State {
                 run.done += 1;
                 Key::StatusDone
             }
+            Status::NoMatches => {
+                run.no_matches += 1;
+                Key::NoMatches
+            }
             Status::Partial => {
                 run.partial += 1;
                 Key::StatusPartial
@@ -827,7 +834,7 @@ impl State {
                 Key::StatusFailed
             }
         };
-        let number = run.done + run.partial + run.failed + run.cancelled;
+        let number = run.done + run.no_matches + run.partial + run.failed + run.cancelled;
         operations::row(
             &mut run.outcomes,
             &format!("#{number}  {}", self.language.text(key)),
@@ -886,6 +893,7 @@ impl State {
         for (key, n) in [
             (Key::Queue, run.total),
             (Key::StatusDone, run.done),
+            (Key::NoMatches, run.no_matches),
             (Key::StatusPartial, run.partial),
             (Key::StatusFailed, run.failed),
             (Key::StatusCancelled, run.cancelled),
@@ -1000,6 +1008,61 @@ mod tests {
         assert!(state.output.contains(&format!("#2  {label}\t0")));
         assert!(!state.output.contains(&format!("#3  {label}")));
         assert!(!state.queue_summary().unwrap().contains("first"));
+    }
+
+    #[test]
+    fn unmatched_pattern_leaves_destination_free_and_queue_continues()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("input");
+        let image = tmp.path().join("test.dwarfs");
+        fs::create_dir(&source)?;
+        fs::write(source.join("empty.txt"), b"")?;
+        Operation::Pack {
+            source,
+            output: image.clone(),
+            level: 0,
+        }
+        .run(
+            &operations::Tools::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )?;
+        let mut state = State::new(Some(image.to_str().unwrap().into()));
+        state.load_queue(tmp.path().join("queue.json"))?;
+        for (name, pattern) in [("missing", "*.jpg"), ("found", "*.txt")] {
+            state.set_field(
+                Field::Destination,
+                tmp.path().join(name).to_str().unwrap().into(),
+            );
+            state.set_field(Field::Pattern, pattern.into());
+            state.enqueue(Action::Extract)?;
+        }
+        state.next();
+        wait(&mut state);
+        assert!(
+            !tmp.path().join("missing").try_exists()?,
+            "{}",
+            state.output
+        );
+        assert!(
+            tmp.path().join("found/empty.txt").is_file(),
+            "{}",
+            state.output
+        );
+        assert_eq!(state.queued().len(), 0);
+        let summary = state.queue_summary().unwrap();
+        assert!(summary.contains(&format!("{}: 1", state.language.text(Key::StatusDone))));
+        let label = state.language.text(Key::NoMatches);
+        assert!(summary.contains(&format!("{label}: 1")));
+        assert!(state.output.contains(&format!("#1  {label}\t")));
+        assert!(
+            state
+                .output
+                .contains(&format!("#2  {}\t", state.language.text(Key::StatusDone)))
+        );
+        assert!(!summary.contains("missing"));
+        Ok(())
     }
 
     #[test]

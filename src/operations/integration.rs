@@ -460,6 +460,33 @@ fn listed_attributes_retain_separate_names_without_pxattr() -> Result<()> {
 }
 
 #[test]
+fn unmatched_patterns_never_publish_empty_archives_or_directories()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let image = report_fixture(dir.path())?;
+    let mut tools = Tools::default();
+    let stop = AtomicBool::new(false);
+    for format in ["", "pax", "gnutar", "zip", "7zip"] {
+        tools.options.archive = format.into();
+        let output = dir.path().join(format!("unmatched-{format}"));
+        let report = Operation::Extract {
+            image: image.clone(),
+            output: output.clone(),
+            pattern: "*.missing".into(),
+        }
+        .run(&tools, &stop, &mut |_| {})?;
+        assert!(
+            matches!(report.publication, Some(Publication::NoMatches)),
+            "{}",
+            report.output
+        );
+        assert_eq!(report.output, message(Key::ExtractNoMatches));
+        assert!(!output.try_exists()?);
+    }
+    Ok(())
+}
+
+#[test]
 fn raw_export_and_archive_formats_produce_real_files()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

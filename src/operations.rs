@@ -132,6 +132,7 @@ pub(crate) enum Publication {
     Image(PathBuf),
     // None means extraction succeeded but the engine could not supply counts.
     Extraction(Option<(u64, u64)>),
+    NoMatches,
 }
 
 #[derive(Debug, Clone)]
@@ -199,9 +200,9 @@ impl Operation {
                 output,
                 pattern,
             } => {
-                let (skipped, log) =
+                let (outcome, log) =
                     extract::run(tools, &image, &output, &pattern, stop, on_update)?;
-                publication = Some(Publication::Extraction(skipped));
+                publication = Some(outcome);
                 log
             }
             Self::Mount { image, mountpoint } => {

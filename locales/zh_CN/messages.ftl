@@ -482,6 +482,7 @@ unsupported-selection = 部分变更项的名称无法在文件树中显示，�
 queue-reduce = 队列过大，无法启动。原文件未更改。请记下并移除一个或多个任务，稍后再将其添加回来。请避免使用旧版 Studio 打开此队列。
 mount-unsafe = 镜像已挂载到 { $path }，但部分必要的保护选项 (ro,nosuid,nodev,noexec) 未生效。请勿打开文件，请选择“卸载”。
 mount-unverified = 无法验证 { $path } 的挂载状态。请刷新已挂载的镜像列表，如果该镜像在列表中，请卸载它。
+extract-no-matches = 没有与模式匹配的文件
 extract-skipped-scope = 出于安全考虑排除的项目（按 inode 统计整个映像，统计在筛选前进行）
 extract-skipped-devices = 跳过的设备文件
 extract-skipped-specials = 跳过的其他特殊文件（FIFO 和套接字）

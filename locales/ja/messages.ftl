@@ -482,6 +482,7 @@ unsupported-selection = 変更された名前の一部をファイルツリー�
 queue-reduce = キューが大きすぎて開始できません。元のファイルは変更されていません。ジョブを 1 件以上控えてから削除し、後で追加し直してください。古いバージョンの Studio でこのキューを開くことは避けてください。
 mount-unsafe = { $path } にイメージがマウントされていますが、必要な保護オプション (ro,nosuid,nodev,noexec) の一部が無効です。ファイルを開かずに「アンマウント」を選択してください。
 mount-unverified = { $path } のマウント状態を確認できませんでした。マウント中のイメージ一覧を更新し、該当のイメージが表示されたらアンマウントしてください。
+extract-no-matches = パターンに一致するファイルがありません
 extract-skipped-scope = 安全のために除外した項目数（フィルター適用前のイメージ全体で inode ごとに集計）
 extract-skipped-devices = 除外したデバイスファイル
 extract-skipped-specials = 除外したその他の特殊ファイル（FIFO とソケット）

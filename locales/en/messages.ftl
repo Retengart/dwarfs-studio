@@ -483,6 +483,7 @@ unsupported-selection = Some changed names cannot be represented in the tree. Se
 queue-reduce = Queue too large to start. The original file is unchanged. Record and remove one or more jobs, then add them later. Avoid opening this queue in older versions.
 mount-unsafe = The image is mounted at { $path }. Some required protections (ro,nosuid,nodev,noexec) are missing. Do not open files. Choose Unmount.
 mount-unverified = Could not verify the mount at { $path }. Refresh the list of mounted images and unmount the image if listed.
+extract-no-matches = No files match the pattern
 extract-skipped-scope = Safety exclusions across the whole image, counted by inode before filtering
 extract-skipped-devices = Device nodes skipped
 extract-skipped-specials = Other special files skipped (FIFOs and sockets)

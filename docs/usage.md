@@ -103,7 +103,9 @@ Studio streams JSON without a total input size limit. Individual tokens are limi
 
 All tabs and background operations in the process share up to 512 MiB for tracked tree allocations. The budget can decrease when Linux or the current cgroup reports less headroom. It does not cover the whole process or child tools. Switching tabs can release excess space in view arrays without changing the selection.
 
-A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. Check that the image is still current before using it. If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
+A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. If you replaced the image on disk, wait for a successful reload. The new tree starts with no selection. Select the files again and check that the button reads **Extract selection** before restoring them.
+
+If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
 
 Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
 
@@ -123,6 +125,8 @@ The selection buttons replace the selection in the chosen image with changed fil
 ## Extract and mount
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files. Empty directories cannot be selected individually.
+
+If the engine reports no matches for a pattern, Studio leaves the destination untouched. No folder or archive is created. The queue counts these jobs separately and continues. Check the pattern against the image tree before trying again.
 
 The extraction report counts device nodes and other special files (FIFOs and sockets) excluded for safety. These counts cover unique inodes across the entire image before any selection or pattern is applied. They do not measure how many selected paths were missing. Studio gives the optional metadata check two seconds. If it times out or the counts are unreliable, Studio marks them unavailable and proceeds with the usual checks before publishing the extracted output. Cancelling the extraction still prevents publication.
 
