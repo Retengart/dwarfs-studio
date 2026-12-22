@@ -12,8 +12,8 @@ gh() {
         */runs/42) printf '{"event":"pull_request","path":".github/workflows/ci.yml","head_repository":{"full_name":"example/studio"},"pull_requests":[{"number":%s}]}' "$previous_pr" ;;
         */runs/42/jobs\?*)
             jq -n --arg name "$job" --arg status "$conclusion" '{
-                jobs: ([$name, "build (system)", "build (bundled)", "build (source)"] |
-                    map({name: ., conclusion:"success"})) + [{name:"package",conclusion:$status}]
+                jobs: (([$name, "build (system)", "build (bundled)", "build (source)"] |
+                    map({name: ., conclusion:"success"})) + [{name:"package",conclusion:$status}])
             }' ;;
         *) return 1 ;;
     esac
