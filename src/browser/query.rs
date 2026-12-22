@@ -1,6 +1,5 @@
 //! A flat search result can rank files across otherwise collapsed subtrees.
 use super::{Indices, Key, Rows, message};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -56,7 +55,47 @@ pub fn toolbar_query(input: &str, instruction: &str) -> String {
     query
 }
 
+// The parser already validated every component. Only the last dot of the
+// basename can introduce an extension, and a leading dot alone never does.
+fn extension(path: &str) -> Option<&str> {
+    let (stem, suffix) = path.rsplit_once('.')?;
+    (!stem.is_empty() && !stem.ends_with('/') && !suffix.contains('/')).then_some(suffix)
+}
+
 impl Query {
+    fn accepts(&self, item: &super::Outline) -> bool {
+        (self.extension.is_none() || item.regular())
+            && self.kind.is_none_or(|directory| {
+                if directory {
+                    item.directory()
+                } else {
+                    item.regular()
+                }
+            })
+            && self.min.is_none_or(|n| item.size().is_some_and(|s| s >= n))
+            && self.max.is_none_or(|n| item.size().is_some_and(|s| s <= n))
+    }
+
+    fn matches_path(&self, path: &str, ascii: &mut String) -> bool {
+        if let Some(ext) = &self.extension
+            && !extension(path).is_some_and(|x| unicase::eq(x, ext.as_str()))
+        {
+            return false;
+        }
+        if self.text.is_empty() {
+            true
+        } else if path.is_ascii() {
+            ascii.clear();
+            ascii.push_str(path);
+            ascii.make_ascii_lowercase();
+            ascii.contains(&self.text)
+        } else {
+            unicase::UniCase::new(path)
+                .to_folded_case()
+                .contains(&self.text)
+        }
+    }
+
     fn parse(query: &str) -> Self {
         let folded = unicase::UniCase::new(query).to_folded_case();
         let mut q = Self::default();
@@ -91,63 +130,56 @@ impl Rows {
         let q = Query::parse(query);
         let mut hits = Indices::new(self.budget());
         let sort_names = q.sort == Some("name") && self.on_disk();
-        let mut names = None;
-        let mut ascii = String::new();
-        self.visit_paths(|i, path| {
-            check()?;
-            let item = &self.outline[i];
-            if q.kind
-                .is_some_and(|d| if d { !item.directory() } else { !item.regular() })
-                || q.min.is_some_and(|n| item.size().is_none_or(|s| s < n))
-                || q.max.is_some_and(|n| item.size().is_none_or(|s| s > n))
-            {
-                return Ok(());
-            }
-            if let Some(ext) = &q.extension
-                && (!item.regular()
-                    || !Path::new(path)
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| unicase::eq(x, ext.as_str())))
-            {
-                return Ok(());
-            }
-            let hit = if q.text.is_empty() {
-                true
-            } else if path.is_ascii() {
-                ascii.clear();
-                ascii.push_str(path);
-                ascii.make_ascii_lowercase();
-                ascii.contains(&q.text)
-            } else {
-                unicase::UniCase::new(path)
-                    .to_folded_case()
-                    .contains(&q.text)
-            };
-            if !hit {
-                return Ok(());
-            }
-            if !sort_names {
-                return hits.push(i);
-            }
-            // Index matching basenames on the first scan. No sort database for zero hits.
-            let (db, _) = match &names {
-                Some(db) => db,
-                None => {
-                    let cache = self.budget().reserve(super::budget::SQLITE_CACHE)?;
-                    let db = crate::operations::temporary_index()?;
-                    db.execute_batch("BEGIN; CREATE TABLE names(path TEXT, id INTEGER, PRIMARY KEY(path,id)) WITHOUT ROWID")
-                        .map_err(|e| e.to_string())?;
-                    names.insert((db, cache))
+        let names = std::cell::OnceCell::new();
+        if q.text.is_empty() && q.extension.is_none() && q.sort != Some("name") {
+            // Sizes and kinds already live in the immutable outline. Validate
+            // the index without loading paths that the query never uses.
+            for (page, items) in self.outline.chunks(super::storage::PAGE_ROWS).enumerate() {
+                check()?;
+                let start = page * super::storage::PAGE_ROWS;
+                self.check_outline_range(start, items.len())?;
+                for (offset, item) in items.iter().enumerate() {
+                    if q.accepts(item) {
+                        hits.push(start + offset)?;
+                    }
                 }
-            };
-            db.prepare_cached("INSERT INTO names VALUES (?1,?2)")
-                .and_then(|mut insert| {
-                    insert.execute(rusqlite::params![path.rsplit('/').next().unwrap_or_default(), i])
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        })?;
+            }
+        } else {
+            let mut insert = None;
+            let mut ascii = String::new();
+            self.visit_paths(|i, path| {
+                check()?;
+                if !q.accepts(&self.outline[i]) || !q.matches_path(path, &mut ascii) {
+                    return Ok(());
+                }
+                if !sort_names {
+                    return hits.push(i);
+                }
+                // Prepare once on the first hit. Empty queries need no sort database.
+                let statement = match &mut insert {
+                    Some(statement) => statement,
+                    None => {
+                        let cache = self.budget().reserve(super::budget::SQLITE_CACHE)?;
+                        let db = crate::operations::temporary_index()?;
+                        db.execute_batch(
+                            "BEGIN; CREATE TABLE names(path TEXT, id INTEGER,
+                                PRIMARY KEY(path,id)) WITHOUT ROWID",
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let (db, _) = names.get_or_init(|| (db, cache));
+                        let stmt = db
+                            .prepare("INSERT INTO names VALUES (?1,?2)")
+                            .map_err(|e| e.to_string())?;
+                        insert.insert(stmt)
+                    }
+                };
+                let name = path.rsplit('/').next().unwrap_or_default();
+                statement
+                    .execute(rusqlite::params![name, i])
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
         check()?;
         match q.sort {
             Some("size") => hits
@@ -163,7 +195,7 @@ impl Rows {
                 name(a).cmp(name(b)).then(a.cmp(&b))
             }),
             Some("name") => {
-                let Some((db, _)) = &names else {
+                let Some((db, _)) = names.get() else {
                     return Ok(hits);
                 };
                 let mut read = db
@@ -314,6 +346,66 @@ fn sorting_by_basename_preserves_preorder_ties_across_search_pages() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn extension_filter_agrees_with_linux_paths_for_valid_listing_components() {
+    use std::path::Path;
+    for parent in ["", "folder/", "parent.ext/", "папка.β/sub/"] {
+        for name in [
+            "file",
+            ".hidden",
+            ".hidden.txt",
+            "a.b.c",
+            "end.",
+            "...",
+            "..cfg",
+            "α.Β",
+            "a.b\\c",
+            "a\n.b",
+            "a.b\n",
+            "а.ß",
+        ] {
+            let path = format!("{parent}{name}");
+            assert_eq!(
+                extension(&path),
+                Path::new(&path).extension().and_then(|s| s.to_str()),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn metadata_filters_do_not_require_a_spare_sqlite_path_buffer() {
+    use super::budget::{Budget, SQLITE_CACHE};
+    let budget = Budget::new(SQLITE_CACHE + 16 * 1024);
+    let mut rows = Rows::with_budget(budget.clone());
+    rows.spill_at = 0;
+    for (i, size) in [Some(5), None, Some(10), Some(5)].into_iter().enumerate() {
+        rows.put(
+            i,
+            super::Entry {
+                path: format!("{i}.txt").into(),
+                regular: true,
+                size,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    rows.finish().unwrap();
+    // The four row identifiers fit. There is no memory for even one path page.
+    let _pressure = budget
+        .reserve(budget.remaining() - 4 * size_of::<u32>())
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    let hits = rows
+        .search("type:file min:5 max:10 sort:size", &stop)
+        .unwrap();
+    assert_eq!(&hits[..], &[2, 0, 3]);
+    drop(hits);
+    assert!(rows.search("ext:txt", &stop).is_err());
 }
 
 #[test]

@@ -280,6 +280,23 @@ impl Rows {
         self.disk.is_some()
     }
 
+    // An INTEGER PRIMARY KEY can cover this interval only if every ID is
+    // present. Check bounded ranges so the viewport can use the connection.
+    pub(super) fn check_outline_range(&self, start: usize, len: usize) -> Result<(), String> {
+        let Some(db) = &self.disk else { return Ok(()) };
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = guard
+            .prepare_cached("SELECT count(*) FROM tree WHERE id >= ?1 AND id < ?2")
+            .map_err(|e| e.to_string())?;
+        let count = stmt
+            .query_row([start, start + len], |row| row.get::<_, usize>(0))
+            .map_err(|e| e.to_string())?;
+        if count != len {
+            return Err(message(Key::TreeReadFailed).to_owned());
+        }
+        Ok(())
+    }
+
     // Keep path matching and writes to the sort index outside the viewport lock.
     pub fn visit_paths(
         &self,
@@ -304,14 +321,25 @@ impl Rows {
                     .prepare_cached("SELECT path,id FROM tree WHERE id>=?1 ORDER BY id LIMIT ?2")
                     .map_err(|e| e.to_string())?;
                 let mut rows = query.query([i, PAGE_ROWS]).map_err(|e| e.to_string())?;
-                for end in ends.iter_mut().take(self.outline.len() - i) {
-                    let row = next_row(&mut rows, i + count)?;
+                let limit = PAGE_ROWS.min(self.outline.len() - i);
+                for end in &mut ends[..limit] {
+                    let row = rows
+                        .next()
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| message(Key::TreeReadFailed).to_owned())?;
                     let rusqlite::types::ValueRef::Text(path) =
                         row.get_ref(0).map_err(|e| e.to_string())?
                     else {
                         return Err(message(Key::TreeReadFailed).to_owned());
                     };
                     let needed = page.len() + path.len();
+                    // The ordered INTEGER PRIMARY KEY starts at or above i.
+                    // Any gap moves the final ID forward, so checking the end
+                    // validates the whole page before any callback sees it.
+                    let last = count + 1 == limit || needed >= PAGE_PATH_BYTES;
+                    if last && row.get::<_, usize>(1).map_err(|e| e.to_string())? != i + count {
+                        return Err(message(Key::TreeReadFailed).to_owned());
+                    }
                     // A single path longer than a page must still make progress.
                     if count > 0 && needed > PAGE_PATH_BYTES {
                         break;
@@ -323,7 +351,7 @@ impl Rows {
                     page.extend_from_slice(path);
                     *end = page.len();
                     count += 1;
-                    if page.len() >= PAGE_PATH_BYTES {
+                    if last {
                         break;
                     }
                 }
@@ -481,6 +509,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(visited, 256);
+        assert!(rows.search("type:file sort:size", &false.into()).is_err());
         assert!(
             rows.visit(|i, _| {
                 assert!(i < 256);
@@ -498,6 +527,27 @@ mod tests {
         assert!(tree.row(513).unwrap().is_none());
         assert!(tree.properties(513).unwrap().is_none());
         assert!(tree.comparison(&tree, "A".into(), "B".into(), false)(&false.into()).is_err());
+    }
+
+    #[test]
+    fn a_gap_inside_a_byte_limited_search_page_never_publishes_shifted_rows() {
+        let rows = disk_rows();
+        let db = rows.disk.as_ref().unwrap().lock().unwrap();
+        db.execute_batch("PRAGMA query_only=OFF; DELETE FROM tree WHERE id=2;")
+            .unwrap();
+        db.execute(
+            "UPDATE tree SET path=?1 WHERE id=5",
+            ["x".repeat(PAGE_PATH_BYTES)],
+        )
+        .unwrap();
+        drop(db);
+        let mut visited = 0;
+        let result = rows.visit_paths(|_, _| {
+            visited += 1;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(visited, 0);
     }
 
     #[test]

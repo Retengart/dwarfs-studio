@@ -96,12 +96,16 @@ def measure(binary, case, files, pad, tabs):
 
 def summarize(samples):
     opened = [row for row in samples if row["stage"] == "open"]
+    times = {row["stage"]: row["elapsed_us"] / 1000 for row in samples}
     return (
         opened[-1]["disk_tabs"],
         opened[-1]["rss_kib"] / 1024,
         max(row["peak_kib"] for row in samples) / 1024,
         samples[-1]["rss_kib"] / 1024,
         sum(row["elapsed_us"] for row in opened) / 1000,
+        times["search"],
+        times["size"],
+        times["name"],
     )
 
 
@@ -125,9 +129,11 @@ def main():
         f"{files:,} files per tree. Medians of {rounds} runs in separate processes.",
         "RSS is sampled after opening all tabs and after closing them.",
         "Peak is the process VmHWM. Open time excludes fixture generation.",
+        "Each query covers all open tabs. Search filters by extension.",
+        "Size filters by type and sorts by size. Name filters by extension and sorts by basename.",
         "",
-        "| Case | Revision | Disk tabs | Open RSS MiB | Peak MiB | Closed RSS MiB | Open ms |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Case | Revision | Disk tabs | Open RSS MiB | Peak MiB | Closed RSS MiB | Open ms | Search ms | Size ms | Name ms |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
@@ -158,10 +164,12 @@ def main():
                                 writer.writeheader()
                             writer.writerow(row)
                 for variant, values in results.items():
-                    disk, rss, peak, closed, ms = map(statistics.median, zip(*values))
+                    disk, rss, peak, closed, ms, search, size, name = map(
+                        statistics.median, zip(*values)
+                    )
                     summary.append(
                         f"| {case} | {variant} | {disk}/{tabs} | {rss:.1f} | {peak:.1f} "
-                        f"| {closed:.1f} | {ms:.1f} |"
+                        f"| {closed:.1f} | {ms:.1f} | {search:.1f} | {size:.1f} | {name:.1f} |"
                     )
     (out / "summary.md").write_text("\n".join(summary) + "\n")
 
