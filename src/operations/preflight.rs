@@ -79,8 +79,10 @@ impl Inventory {
             row(&mut output, message(key), &value);
         }
         if !target.as_os_str().is_empty() {
-            let free = crate::advanced::destination_space(target)
-                .map_or_else(|| message(Key::SpaceUnavailable).to_owned(), exact);
+            let free = crate::advanced::destination_space(target).map_or_else(
+                |e| format!("{} ({e})", message(Key::SpaceUnavailable)),
+                exact,
+            );
             row(&mut output, message(Key::SpaceFree), &free);
         }
         if self.attributes > 0 || self.special > 0 || self.sparse > 0 {
@@ -92,7 +94,7 @@ impl Inventory {
         }
         Report {
             output,
-            image: None,
+            publication: None,
             details: Some(ReportView::Folder),
             partial: self.errors != 0,
         }
@@ -275,7 +277,7 @@ mod tests {
         let report = scan.report(&root, temp.path());
         assert!(report.output.contains(message(Key::ScanWarning)));
         assert!(report.output.contains(message(Key::SpaceFree)));
-        assert!(report.image.is_none());
+        assert!(report.publication.is_none());
     }
 
     #[test]

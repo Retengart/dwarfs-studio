@@ -1,6 +1,6 @@
 //! A flat search result can rank files across otherwise collapsed subtrees.
-use super::{Key, Rows, message};
-use std::path::Path;
+use super::{Indices, Key, Rows, message};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 struct Query {
@@ -55,7 +55,47 @@ pub fn toolbar_query(input: &str, instruction: &str) -> String {
     query
 }
 
+// The parser already validated every component. Only the last dot of the
+// basename can introduce an extension, and a leading dot alone never does.
+fn extension(path: &str) -> Option<&str> {
+    let (stem, suffix) = path.rsplit_once('.')?;
+    (!stem.is_empty() && !stem.ends_with('/') && !suffix.contains('/')).then_some(suffix)
+}
+
 impl Query {
+    fn accepts(&self, item: &super::Outline) -> bool {
+        (self.extension.is_none() || item.regular())
+            && self.kind.is_none_or(|directory| {
+                if directory {
+                    item.directory()
+                } else {
+                    item.regular()
+                }
+            })
+            && self.min.is_none_or(|n| item.size().is_some_and(|s| s >= n))
+            && self.max.is_none_or(|n| item.size().is_some_and(|s| s <= n))
+    }
+
+    fn matches_path(&self, path: &str, ascii: &mut String) -> bool {
+        if let Some(ext) = &self.extension
+            && !extension(path).is_some_and(|x| unicase::eq(x, ext.as_str()))
+        {
+            return false;
+        }
+        if self.text.is_empty() {
+            true
+        } else if path.is_ascii() {
+            ascii.clear();
+            ascii.push_str(path);
+            ascii.make_ascii_lowercase();
+            ascii.contains(&self.text)
+        } else {
+            unicase::UniCase::new(path)
+                .to_folded_case()
+                .contains(&self.text)
+        }
+    }
+
     fn parse(query: &str) -> Self {
         let folded = unicase::UniCase::new(query).to_folded_case();
         let mut q = Self::default();
@@ -78,88 +118,100 @@ impl Query {
     }
 }
 impl Rows {
-    pub(super) fn search(&self, query: &str) -> Result<Vec<usize>, String> {
-        let q = Query::parse(query);
-        let mut hits = Vec::new();
-        let mut ascii = String::new();
-        self.visit_paths(|i, path| {
-            let item = &self.outline[i];
-            if q.kind
-                .is_some_and(|d| if d { !item.directory } else { !item.regular })
-                || q.min.is_some_and(|n| item.size().is_none_or(|s| s < n))
-                || q.max.is_some_and(|n| item.size().is_none_or(|s| s > n))
-            {
-                return;
-            }
-            if let Some(ext) = &q.extension
-                && (!item.regular
-                    || !Path::new(path)
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| unicase::eq(x, ext.as_str())))
-            {
-                return;
-            }
-            let hit = if q.text.is_empty() {
-                true
-            } else if path.is_ascii() {
-                ascii.clear();
-                ascii.push_str(path);
-                ascii.make_ascii_lowercase();
-                ascii.contains(&q.text)
+    pub(super) fn search(&self, query: &str, stop: &AtomicBool) -> Result<Indices, String> {
+        let check = || {
+            if stop.load(Ordering::Relaxed) {
+                Err(message(Key::Cancelled).to_owned())
             } else {
-                unicase::UniCase::new(path)
-                    .to_folded_case()
-                    .contains(&q.text)
-            };
-            if hit {
-                hits.push(i);
+                Ok(())
             }
-        })?;
+        };
+        check()?;
+        let q = Query::parse(query);
+        let mut hits = Indices::new(self.budget());
+        let sort_names = q.sort == Some("name") && self.on_disk();
+        let names = std::cell::OnceCell::new();
+        if q.text.is_empty() && q.extension.is_none() && q.sort != Some("name") {
+            // Sizes and kinds already live in the immutable outline. Validate
+            // the index without loading paths that the query never uses.
+            for (page, items) in self.outline.chunks(super::storage::PAGE_ROWS).enumerate() {
+                check()?;
+                let start = page * super::storage::PAGE_ROWS;
+                self.check_outline_range(start, items.len())?;
+                for (offset, item) in items.iter().enumerate() {
+                    if q.accepts(item) {
+                        hits.push(start + offset)?;
+                    }
+                }
+            }
+        } else {
+            let mut insert = None;
+            let mut ascii = String::new();
+            self.visit_paths(|i, path| {
+                check()?;
+                if !q.accepts(&self.outline[i]) || !q.matches_path(path, &mut ascii) {
+                    return Ok(());
+                }
+                if !sort_names {
+                    return hits.push(i);
+                }
+                // Prepare once on the first hit. Empty queries need no sort database.
+                let statement = match &mut insert {
+                    Some(statement) => statement,
+                    None => {
+                        let cache = self.budget().reserve(super::budget::SQLITE_CACHE)?;
+                        let db = crate::operations::temporary_index()?;
+                        db.execute_batch(
+                            "BEGIN; CREATE TABLE names(path TEXT, id INTEGER,
+                                PRIMARY KEY(path,id)) WITHOUT ROWID",
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let (db, _) = names.get_or_init(|| (db, cache));
+                        let stmt = db
+                            .prepare("INSERT INTO names VALUES (?1,?2)")
+                            .map_err(|e| e.to_string())?;
+                        insert.insert(stmt)
+                    }
+                };
+                let name = path.rsplit('/').next().unwrap_or_default();
+                statement
+                    .execute(rusqlite::params![name, i])
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
+        check()?;
         match q.sort {
-            Some("size") => {
-                hits.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.outline[i].size()), i))
-            }
+            Some("size") => hits
+                .sort_unstable_by_key(|&i| (std::cmp::Reverse(self.outline[i as usize].size()), i)),
             Some("name") if !self.on_disk() => hits.sort_unstable_by(|&a, &b| {
-                let name = |i: usize| self.memory[i].path.rsplit('/').next().unwrap_or_default();
+                let name = |i: u32| {
+                    self.memory[i as usize]
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                };
                 name(a).cmp(name(b)).then(a.cmp(&b))
             }),
             Some("name") => {
-                // Keep expanded paths off the heap even when every entry matches.
-                let db = crate::operations::temporary_index()?;
-                db.execute_batch("BEGIN; CREATE TABLE names(path TEXT, id INTEGER, PRIMARY KEY(path,id)) WITHOUT ROWID").map_err(|e| e.to_string())?;
-                let mut insert = db
-                    .prepare("INSERT INTO names VALUES (?1,?2)")
-                    .map_err(|e| e.to_string())?;
-                let mut next = hits.iter().copied().peekable();
-                let mut error = None;
-                self.visit_paths(|i, path| {
-                    if next.peek() == Some(&i) && error.is_none() {
-                        next.next();
-                        error = insert
-                            .execute(rusqlite::params![
-                                path.rsplit('/').next().unwrap_or_default(),
-                                i as i64
-                            ])
-                            .err();
-                    }
-                })?;
-                if error.is_some() || next.next().is_some() {
-                    return Err(message(Key::BrowserInvalid).to_owned());
-                }
-                hits.clear();
+                let Some((db, _)) = names.get() else {
+                    return Ok(hits);
+                };
                 let mut read = db
                     .prepare("SELECT id FROM names ORDER BY path,id")
                     .map_err(|e| e.to_string())?;
                 for id in read
-                    .query_map([], |r| r.get::<_, i64>(0))
+                    .query_map([], |r| r.get::<_, usize>(0))
                     .map_err(|e| e.to_string())?
                 {
-                    hits.push(id.map_err(|e| e.to_string())? as usize);
+                    check()?;
+                    hits.push(id.map_err(|e| e.to_string())?)?;
                 }
             }
             _ => {}
         }
+        check()?;
         Ok(hits)
     }
 }
@@ -177,15 +229,15 @@ fn filters_rank_collapsed_descendants_and_count_only_regular_files() {
     ]}}"#;
     for budget in [0, usize::MAX] {
         let mut tree = Browser::parse_with_budget(json.as_slice(), budget).unwrap();
-        let top = tree.row(0).unwrap();
+        let top = tree.row(0).unwrap().unwrap();
         assert_eq!((top.files, top.size), (2, Some(3072)));
         tree.update(Action::Search("type:dir sort:size".into()));
-        assert_eq!(tree.row(1).unwrap().name, "z/nested");
+        assert_eq!(tree.row(1).unwrap().unwrap().name, "z/nested");
         tree.update(Action::Search("type:file sort:name".into()));
-        assert_eq!(tree.row(0).unwrap().name, "z/a.png");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "z/a.png");
         tree.update(Action::Search("ext:png min:1KiB max:2k sort:name".into()));
         assert_eq!(tree.visible_count(), 2);
-        assert_eq!(tree.row(0).unwrap().name, "z/a.png");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "z/a.png");
         tree.update(Action::All);
         assert_eq!(tree.selection_totals().bytes, Some(3072));
         tree.update(Action::Search("ext:png max:1K".into()));
@@ -201,12 +253,12 @@ fn rejected_bulk_selection_cannot_turn_into_whole_image_extraction() {
     let data = serde_json::json!({"root":{"type":"directory","inodes":names}}).to_string();
     let mut tree = Browser::parse(data.as_bytes()).unwrap();
     tree.update(Action::All);
-    assert!(tree.selection_limit);
+    assert_eq!(tree.selection_error, Some(Key::SelectionLimit));
     assert_eq!(tree.selected_count(), 0);
     assert!(tree.patterns().is_err());
     tree.update(Action::Search("0_".into()));
     tree.update(Action::All);
-    assert!(!tree.selection_limit);
+    assert!(tree.selection_error.is_none());
     assert_eq!(tree.patterns().unwrap().len(), 2);
 }
 
@@ -239,8 +291,149 @@ fn directives_and_toolbar_preserve_literal_whitespace_and_unrecognized_prefixes(
             "sort:size",
         )));
         assert_eq!(tree.visible_count(), 1);
-        assert_eq!(tree.row(0).unwrap().name, "one  two.txt");
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "one  two.txt");
     }
+}
+
+#[test]
+fn cancelled_search_does_not_replace_the_last_complete_result() {
+    use crate::browser::{Action, Browser};
+    let data = br#"{"root":{"type":"directory","inodes":[
+        {"name":"old","type":"file","size":1},{"name":"new","type":"file","size":2}
+    ]}}"#;
+    for budget in [0, usize::MAX] {
+        let mut tree = Browser::parse_with_budget(data.as_slice(), budget).unwrap();
+        tree.update(Action::Search("old".into()));
+        tree.update(Action::All);
+        let stop = AtomicBool::new(true);
+        for query in ["new", "sort:size", "sort:name", "missing sort:name"] {
+            assert_eq!(
+                tree.entries.search(query, &stop).err().as_deref(),
+                Some(message(Key::Cancelled))
+            );
+        }
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let search = tree.search_job_with_cancel("new".into(), stop.clone());
+        stop.store(true, Ordering::Relaxed);
+        tree.update(search());
+        assert_eq!(tree.query(), "old");
+        assert_eq!(tree.patterns().unwrap(), [":old"]);
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "old");
+    }
+}
+
+#[test]
+fn sorting_by_basename_preserves_preorder_ties_across_search_pages() {
+    use crate::browser::Browser;
+    let nodes: Vec<_> = (0..513).map(|i| serde_json::json!({
+        "type":"directory", "name":format!("folder-{}", 513-i),
+        "inodes":[{"type":"file", "name":if i % 256 == 0 {"β.dat"} else {"a.dat"}, "size":1}]
+    })).collect();
+    let data = serde_json::json!({"root":{"type":"directory","inodes":nodes}}).to_string();
+    for budget in [0, usize::MAX] {
+        let tree = Browser::parse_with_budget(data.as_bytes(), budget).unwrap();
+        let stop = AtomicBool::new(false);
+        let hits = tree.entries.search("type:file sort:name", &stop).unwrap();
+        assert_eq!(hits.len(), 513);
+        assert_eq!(&hits[510..], &[1, 513, 1025]);
+        assert!(hits[..510].is_sorted());
+        let sparse = tree.entries.search("Β.dat sort:name", &stop).unwrap();
+        assert_eq!(&sparse[..], &[1, 513, 1025]);
+        assert!(
+            tree.entries
+                .search("missing sort:name", &stop)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn extension_filter_agrees_with_linux_paths_for_valid_listing_components() {
+    use std::path::Path;
+    for parent in ["", "folder/", "parent.ext/", "папка.β/sub/"] {
+        for name in [
+            "file",
+            ".hidden",
+            ".hidden.txt",
+            "a.b.c",
+            "end.",
+            "...",
+            "..cfg",
+            "α.Β",
+            "a.b\\c",
+            "a\n.b",
+            "a.b\n",
+            "а.ß",
+        ] {
+            let path = format!("{parent}{name}");
+            assert_eq!(
+                extension(&path),
+                Path::new(&path).extension().and_then(|s| s.to_str()),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn metadata_filters_do_not_require_a_spare_sqlite_path_buffer() {
+    use super::budget::{Budget, SQLITE_CACHE};
+    let budget = Budget::new(SQLITE_CACHE + 16 * 1024);
+    let mut rows = Rows::with_budget(budget.clone());
+    rows.spill_at = 0;
+    for (i, size) in [Some(5), None, Some(10), Some(5)].into_iter().enumerate() {
+        rows.put(
+            i,
+            super::Entry {
+                path: format!("{i}.txt").into(),
+                regular: true,
+                size,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    rows.finish().unwrap();
+    // The four row identifiers fit. There is no memory for even one path page.
+    let _pressure = budget
+        .reserve(budget.remaining() - 4 * size_of::<u32>())
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    let hits = rows
+        .search("type:file min:5 max:10 sort:size", &stop)
+        .unwrap();
+    assert_eq!(&hits[..], &[2, 0, 3]);
+    drop(hits);
+    assert!(rows.search("ext:txt", &stop).is_err());
+}
+
+#[test]
+fn disk_sort_charges_its_cache_only_for_matches_and_releases_the_page_on_error() {
+    use super::budget::{Budget, SQLITE_CACHE};
+    let budget = Budget::new(SQLITE_CACHE + 16 * 1024);
+    let mut rows = Rows::with_budget(budget.clone());
+    rows.spill_at = 0;
+    for (i, path) in ["b", "a"].into_iter().enumerate() {
+        rows.put(
+            i,
+            super::Entry {
+                path: path.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    rows.finish().unwrap();
+    let available = budget.remaining();
+    let stop = AtomicBool::new(false);
+    assert!(rows.search("missing sort:name", &stop).unwrap().is_empty());
+    assert_eq!(
+        rows.search("sort:name", &stop).err().as_deref(),
+        Some(message(Key::TreeLimit))
+    );
+    assert_eq!(budget.remaining(), available);
+    assert_eq!(&rows.search("sort:size", &stop).unwrap()[..], &[0, 1]);
 }
 
 #[test]
@@ -255,12 +448,12 @@ fn failed_sort_keeps_the_last_successful_view_and_selection_usable() {
     tree.update(Action::IndexError(SearchResult {
         entries: tree.entries.clone(),
         query: "sort:name".into(),
-        matches: Vec::new(),
+        matches: Indices::new(tree.entries.budget()).into(),
     }));
     assert!(tree.search_failed && !tree.over_limit);
     assert_eq!(tree.query(), "a");
     assert_eq!(tree.visible_count(), 1);
-    assert_eq!(tree.row(0).unwrap().name, "a");
+    assert_eq!(tree.row(0).unwrap().unwrap().name, "a");
     assert_eq!(tree.patterns().unwrap(), [":a"]);
     tree.update(Action::Search(String::new()));
     assert!(!tree.search_failed);
@@ -279,16 +472,19 @@ fn inversion_budget_applies_to_the_final_selection_even_when_old_hits_sort_last(
     }
     json.push_str("]}}");
     let mut tree = Browser::parse(json.as_bytes()).unwrap();
-    tree.selected.extend(20000..40000);
-    tree.recount();
-    assert!(tree.fits(&tree.selected));
+    let mut selected = super::Selection::new(&tree.entries);
+    for i in 20000..40000 {
+        selected.insert(i).unwrap();
+    }
+    tree.selected = selected.recount(&tree.entries).into();
+    assert!(tree.fits(&tree.selected.roots));
     tree.update(Action::Invert);
-    assert!(!tree.selection_limit);
-    assert!(tree.selected.iter().copied().eq(0..20000));
+    assert!(tree.selection_error.is_none());
+    assert!(tree.selected.roots.iter().copied().eq(0..20000));
     assert_eq!(tree.selection_totals().bytes, Some(20000));
     tree.update(Action::All);
-    assert!(tree.selection_limit);
-    assert!(tree.selected.iter().copied().eq(0..20000));
+    assert_eq!(tree.selection_error, Some(Key::SelectionLimit));
+    assert!(tree.selected.roots.iter().copied().eq(0..20000));
 }
 
 #[test]

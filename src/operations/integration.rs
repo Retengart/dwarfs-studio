@@ -172,14 +172,14 @@ fn cancelled_pack_and_failed_restore_leave_clean_destinations_for_retry()
     if let Some(dir) = &scratch {
         // Prove the filesystem actually hit ENOSPC, then leave room for a partial write.
         let original = fs::read(&image)?;
-        assert_eq!(crate::advanced::space(dir), Some(8 * 1024 * 1024));
+        assert_eq!(crate::advanced::space(dir).unwrap(), 8 * 1024 * 1024);
         let mut file = tempfile::tempfile_in(dir)?;
         let mut bytes = std::io::Read::take(std::io::repeat(1), 9 * 1024 * 1024);
         let error = std::io::copy(&mut bytes, &mut file).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
         file.set_len(7 * 1024 * 1024)?;
         assert!(
-            crate::advanced::space(dir).is_some_and(|free| free > 0 && free < payload.len() as u64)
+            crate::advanced::space(dir).is_ok_and(|free| free > 0 && free < payload.len() as u64)
         );
         extract.clone().run(&tools, &stop, &mut |_| {}).unwrap_err();
         assert!(destination.path().read_dir()?.next().is_none());

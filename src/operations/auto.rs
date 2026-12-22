@@ -136,7 +136,7 @@ pub(crate) fn choose_level(
         level,
         Report {
             output,
-            image: None,
+            publication: None,
             details: Some(super::ReportView::Trials),
             partial: false,
         },

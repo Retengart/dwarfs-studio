@@ -286,7 +286,7 @@ impl State {
             stamp.verify(path.as_ref())?;
             tx.send(tree).map_err(|e| e.to_string())?;
             Ok(Report {
-                image: None,
+                publication: None,
                 details: None,
                 partial: false,
                 output,
@@ -341,6 +341,7 @@ impl State {
         if self.busy() || index >= self.images.len() || index == self.active {
             return;
         }
+        self.browser.trim_inactive_view();
         self.swap_image(self.active);
         self.active = index;
         self.swap_image(index);
@@ -420,11 +421,11 @@ fn changing_effective_offset_discards_old_selections_and_preview() {
     s.browser.update(crate::browser::Action::Select(0));
     assert!(!s.set_image_offset(" 042 ".into()));
     assert_eq!(s.browser.selected_count(), 1);
-    assert!(s.file_preview(0).is_some());
+    assert!(s.file_preview(0).unwrap().is_some());
     assert!(s.set_image_offset("43".into()));
     assert!(!s.browser.is_loaded());
     assert!(s.browser.patterns().unwrap().is_empty());
-    assert!(s.file_preview(0).is_none());
+    assert!(s.file_preview(0).unwrap().is_none());
 }
 
 #[test]

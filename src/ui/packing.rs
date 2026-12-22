@@ -118,15 +118,6 @@ impl Render for PackingProgress {
                             .child(run.destination.clone()),
                     ),
             )
-            .when_some(eta, |col, seconds| {
-                col.child(div().text_xs().text_color(dim).child(format!(
-                    "{} ≈ {:02}:{:02}:{:02}",
-                    l.text(Key::PackRemaining),
-                    seconds / 3600,
-                    seconds / 60 % 60,
-                    seconds % 60
-                )))
-            })
             .child(
                 Progress::new("pack-progress")
                     .loading(percent.is_none())
@@ -157,7 +148,8 @@ impl Render for PackingProgress {
                     ))
                     .child(metric(Key::PackMemory, m.ram.clone())),
             );
-        if let Some(count) = m.duplicate_files {
+        // Keep Cancel in place when the first deduplication counters arrive.
+        if !done || m.duplicate_files.is_some() {
             body = body.child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -165,7 +157,10 @@ impl Render for PackingProgress {
                     .pt(gap)
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(metric(Key::PackDuplicates, count.to_string()))
+                    .child(metric(
+                        Key::PackDuplicates,
+                        m.duplicate_files.map(|n| n.to_string()).unwrap_or_default(),
+                    ))
                     .child(metric(Key::PackDedupSaved, m.dedup_saved.clone()))
                     .child(metric(Key::PackSegmentSaved, m.segment_saved.clone())),
             );
@@ -256,6 +251,15 @@ impl Render for PackingProgress {
                             "{}  {}",
                             l.text(Key::PackSpeed),
                             m.speed
+                        )))
+                    })
+                    .when_some(eta, |r, seconds| {
+                        r.child(div().text_color(dim).child(format!(
+                            "{} ≈ {:02}:{:02}:{:02}",
+                            l.text(Key::PackRemaining),
+                            seconds / 3600,
+                            seconds / 60 % 60,
+                            seconds % 60
                         )))
                     }),
             );

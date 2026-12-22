@@ -35,7 +35,7 @@ pub(super) fn run(
     Ok(Report {
         output,
         details: None,
-        image: None,
+        publication: None,
         partial: false,
     })
 }
@@ -98,7 +98,7 @@ pub(super) fn list_preview(cmd: Command, stop: &AtomicBool) -> Result<Report> {
         details: None,
         partial,
         output,
-        image: None,
+        publication: None,
     })
 }
 
@@ -146,7 +146,7 @@ pub(super) fn save_report(
     Ok(Report {
         details: None,
         partial: false,
-        image: None,
+        publication: None,
         output: with_path(PathKey::Exported, &output),
     })
 }
@@ -264,8 +264,17 @@ pub(super) fn bounded_report(
     stop: &AtomicBool,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>> {
+    bounded_report_until(cmd, stop, max_bytes, None)
+}
+
+pub(super) fn bounded_report_until(
+    cmd: Command,
+    stop: &AtomicBool,
+    max_bytes: usize,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    if process::stream_report(cmd, stop, |chunk| {
+    if process::stream_report_until(cmd, stop, deadline, |chunk| {
         if bytes.len() + chunk.len() > max_bytes {
             return Ok(ControlFlow::Break(()));
         }
@@ -283,6 +292,86 @@ pub(super) fn bounded_report(
 mod tests {
     use super::*;
     use crate::browser::Action;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn optional_report_discards_partial_output_and_reaps_stalled_helpers() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = root.path().join("pid");
+        for script in [
+            r#"echo $$ > "$1"; exec /usr/bin/sleep 3"#,
+            r#"echo $$ > "$1"; printf report; exec 1>&- 2>&-; exec /usr/bin/sleep 3"#,
+        ] {
+            let mut cmd = process::tool("/usr/bin/sh");
+            cmd.args(["-c", script, "report"]).arg(&pid);
+            let stop = AtomicBool::new(false);
+            let start = Instant::now();
+            let result = bounded_report_until(
+                cmd,
+                &stop,
+                64 * 1024,
+                Some(start + Duration::from_millis(350)),
+            );
+            assert_eq!(result, Ok(None));
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(!stop.load(std::sync::atomic::Ordering::Relaxed));
+            let id = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap();
+            assert!(!Path::new(&format!("/proc/{id}")).exists());
+            std::fs::remove_file(&pid).unwrap();
+        }
+    }
+
+    #[test]
+    fn optional_report_deadline_also_applies_to_continuous_diagnostics() {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Independent escape hatch if the deadline regresses.
+            let (done, guard) = std::sync::mpsc::channel::<()>();
+            let cancel = &stop;
+            scope.spawn(move || {
+                if guard.recv_timeout(Duration::from_secs(3)).is_err() {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            let mut cmd = process::tool("/usr/bin/sh");
+            cmd.args(["-c", "exec /usr/bin/yes >&2"]);
+            let deadline = Instant::now() + Duration::from_millis(100);
+            let result = bounded_report_until(cmd, &stop, 64 * 1024, Some(deadline));
+            let _ = done.send(());
+            assert_eq!(result, Ok(None));
+        });
+    }
+
+    #[test]
+    fn optional_report_respects_byte_limit_and_distinguishes_cancellation() {
+        let report = |script: &str, cancelled| {
+            let mut cmd = process::tool("/usr/bin/sh");
+            cmd.args(["-c", script]);
+            bounded_report_until(
+                cmd,
+                &AtomicBool::new(cancelled),
+                64 * 1024,
+                Some(Instant::now() + Duration::from_secs(2)),
+            )
+        };
+        assert_eq!(report("printf valid", false), Ok(Some(b"valid".to_vec())));
+        assert!(matches!(
+            report("exec /usr/bin/head -c 65536 /dev/zero", false),
+            Ok(Some(bytes)) if bytes.len() == 64 * 1024
+        ));
+        assert_eq!(
+            report("exec /usr/bin/head -c 65537 /dev/zero", false),
+            Ok(None)
+        );
+        assert_eq!(
+            report("printf valid", true),
+            Err(message(Key::Cancelled).into())
+        );
+    }
 
     #[test]
     fn tree_stream_keeps_search_and_extraction_beyond_64_mib() {
@@ -299,7 +388,7 @@ mod tests {
         assert_eq!(tree.visible_count(), 1_000_001);
         tree.update(Action::Search("end/last".into()));
         assert_eq!(tree.visible_count(), 1);
-        tree.update(Action::Select(tree.row(0).unwrap().index));
+        tree.update(Action::Select(tree.row(0).unwrap().unwrap().index));
         assert_eq!(tree.patterns().unwrap(), [r":end/last\*"]);
     }
 

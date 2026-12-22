@@ -43,14 +43,46 @@ impl Drop for FileView {
 }
 
 impl Gui {
+    fn file_properties(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::browser::Properties> {
+        self.state
+            .browser()
+            .properties(index)
+            .unwrap_or_else(|error| {
+                self.state.fail(format!(
+                    "{} ({error})",
+                    self.state.language.text(Key::TreeReadFailed)
+                ));
+                cx.notify();
+                None
+            })
+    }
+
     fn view_file(&mut self, index: usize, preview: bool, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        let Some(entry) = self.state.browser().properties(index) else {
+        let Some(entry) = self.file_properties(index, cx) else {
             return;
         };
         let l = self.state.language;
+        let read = if preview {
+            match self.state.file_preview(index) {
+                Ok(Some(read)) => Some(read),
+                Ok(None) => return,
+                Err(error) => {
+                    self.state
+                        .fail(format!("{} ({error})", l.text(Key::TreeReadFailed)));
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let text = if preview {
             l.text(Key::RunningInspect).to_owned()
@@ -79,7 +111,7 @@ impl Gui {
             image: None,
         });
         self.notify_browser(cx);
-        if preview && let Some(read) = self.state.file_preview(index) {
+        if let Some(read) = read {
             let task = cx.background_executor().spawn(async move {
                 let result = read(&stop).map(|preview| match preview {
                     FilePreview::Text(value) => (value, None),
@@ -196,8 +228,8 @@ impl Gui {
             .gap_3()
             .text_color(theme.muted_foreground)
             .text_xs()
-            .when(self.state.browser().selection_limit, |bar| {
-                bar.child(l.text(Key::SelectionLimit))
+            .when_some(self.state.browser().selection_error, |bar, key| {
+                bar.child(l.text(key))
             })
             .child(format!(
                 "{}  {}",
@@ -205,7 +237,7 @@ impl Gui {
                 selected.paths
             ))
             .when(
-                selected.paths > 0 || self.state.browser().selection_limit,
+                selected.paths > 0 || self.state.browser().selection_error.is_some(),
                 |bar| {
                     bar.child(
                         selected
@@ -267,7 +299,22 @@ impl Gui {
     }
 
     fn tree_row(&self, pos: usize, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let row = self.state.browser().row(pos)?;
+        let row = match self.state.browser().row(pos) {
+            Ok(row) => row?,
+            Err(error) => {
+                let label = self.state.language.text(Key::TreeReadFailed);
+                return Some(
+                    div()
+                        .h(px(30.))
+                        .px_4()
+                        .truncate()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(format!("{label} ({error})"))
+                        .into_any_element(),
+                );
+            }
+        };
         let index = row.index;
         let theme = cx.theme();
         let hover = theme.list_hover;
@@ -411,7 +458,7 @@ impl Gui {
                             move |_, _, cx| {
                                 let _ = copy.update(cx, |gui, cx| {
                                     if current(gui)
-                                        && let Some(entry) = gui.state.browser().properties(index)
+                                        && let Some(entry) = gui.file_properties(index, cx)
                                     {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             entry.path.to_owned(),
@@ -433,7 +480,8 @@ impl Gui {
                                     }),
                             )
                         })
-                }),
+                })
+                .into_any_element(),
         )
     }
 }

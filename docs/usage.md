@@ -99,9 +99,15 @@ Right-click a row to inspect properties, copy a path, change selection or previe
 
 ### Large trees
 
-Studio streams JSON without a total input size limit. Individual tokens are limited to 1 MiB and nesting to 127 levels. Above an estimated 128 MiB per tree, paths, inode numbers and permissions move to a temporary SQLite index. The **Disk index** indicator appears. The tree structure, sizes, selections and search results still use RAM.
+Studio streams JSON without a total input size limit. Individual tokens are limited to 1 MiB and nesting to 127 levels. Studio moves paths, inode numbers and permissions to a temporary SQLite index at an estimated 128 MiB per tree or earlier when less memory is available. The **Disk index** indicator appears. The tree structure, sizes, selections and search results still use RAM.
+
+All tabs and background operations in the process share up to 512 MiB for tracked tree allocations. The budget can decrease when Linux or the current cgroup reports less headroom. It does not cover the whole process or child tools. Switching tabs can release excess space in view arrays without changing the selection.
+
+A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. Check that the image is still current before using it. If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
 
 Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
+
+Comparison and duplicate detection reduce their SQLite page cache from 4 MiB to as little as 64 KiB when the shared budget is low. If the scan still cannot fit, close unused image tabs and retry.
 
 ### Compare sources
 
@@ -117,6 +123,8 @@ The selection buttons replace the selection in the chosen image with changed fil
 ## Extract and mount
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files. Empty directories cannot be selected individually.
+
+The extraction report counts device nodes and other special files (FIFOs and sockets) excluded for safety. These counts cover unique inodes across the entire image before any selection or pattern is applied. They do not measure how many selected paths were missing. Studio gives the optional metadata check two seconds. If it times out or the counts are unreliable, Studio marks them unavailable and proceeds with the usual checks before publishing the extracted output. Cancelling the extraction still prevents publication.
 
 Check free space first. Choose an output path in an existing, accessible folder. If Studio cannot measure free space, it explains why and still shows the selection totals. The table counts overlapping selections once and shows both logical size by path and bytes counting hard links once. Directory estimates exclude sparse allocation, filesystem overhead and archive compression. Without a selection the estimate covers the entire image even if a pattern is present.
 
@@ -134,9 +142,11 @@ Save a named profile to reuse settings, including filters. Saving under an exist
 
 Preview arguments in **Command**. Add the current operation to the queue, then change fields for the next job. For a batch, select several folders and one destination, or several images to verify. Each folder name receives a `.dwarfs` suffix. Studio rejects a destination already reserved by a waiting or running job. A conflict rejects the entire batch. Batch verification detects each image offset automatically. To use a manual offset, add the verification job from its image tab instead. Start the queue explicitly.
 
-The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
+The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Each successful extraction keeps its exclusion counts or an unavailable notice under its job number even when later diagnostics fill the 24 KiB log. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
 
 Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. Studio upgrades older queues on load. Older releases that expect a list of jobs cannot read the versioned format. They cannot silently remove verification settings from pending jobs. Do not edit the file to downgrade it. If the first running job would exceed the size limit, Studio leaves the original queue on disk and disables Start. Record the settings of some waiting jobs, remove them, then add them later. The reduced queue is migrated on save. Until then, an older version could still read the legacy queue and drop verification settings. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. If saving completion fails after publication, check the operation result and destination before retrying. The completion warning concerns the queue record and the output may already exist. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Each attempt has its own identifier. Refresh the queue before recovery if another window has changed it. Retrying starts from the beginning.
+
+If Studio is forcibly closed during creation, a private `.dwarfs-gui-*` directory can remain beside the destination. It may contain an incomplete image, or it may be empty because Studio already moved the image into place. Check the final image with **Verify** before discarding the interrupted job. If the destination is missing, return the job to the queue and start it manually. Remove leftover files only after confirming that no job or tool still uses them. These recovery steps cover a stopped process. A power failure can also affect data the filesystem has yet to write.
 
 ## Local attributes and diagnostics
 

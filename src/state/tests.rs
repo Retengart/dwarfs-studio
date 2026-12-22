@@ -54,7 +54,7 @@ fn only_successful_publication_replaces_the_selected_image() {
         Ok(Report {
             details: None,
             partial: false,
-            image: Some("new.dwarfs".into()),
+            publication: Some(operations::Publication::Image("new.dwarfs".into())),
             output: "done".into(),
         })
     });
@@ -315,6 +315,45 @@ fn inspect_requires_an_open_image_without_breaking_large_image_export() {
 }
 
 #[test]
+fn failed_reload_at_a_different_offset_cannot_reuse_old_patterns() {
+    let container = tempfile::NamedTempFile::new().unwrap();
+    let mut state = State::new(Some(container.path().display().to_string()));
+    assert!(state.set_image_offset("42".into()));
+    state.browser = crate::browser::Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"old","type":"file"}]}}"#,
+    )
+    .unwrap();
+    state.browser.image_stamp = Some(operations::ImageStamp::from_metadata(
+        &container.as_file().metadata().unwrap(),
+    ));
+    state.update_browser(crate::browser::Action::Select(0));
+    assert_eq!(state.browser.patterns().unwrap(), [":old"]);
+    assert!(state.set_image_offset("43".into()));
+    state.load_tree();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert!(!state.browser.is_loaded());
+    let op = state.operation(Action::Extract).unwrap();
+    let tools = state.for_operation(&op).unwrap();
+    assert!(tools.patterns.is_empty());
+    assert!(tools.selected_image.is_none());
+}
+
+#[test]
+fn rejected_reload_cannot_turn_a_selection_into_whole_image_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(Some(dir.path().join("gone.dwarfs").display().to_string()));
+    state.browser = crate::browser::Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"keep","type":"file"},{"name":"skip","type":"file"}]}}"#,
+    ).unwrap();
+    state.update_browser(crate::browser::Action::Select(0));
+    state.load_tree();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.browser.patterns().unwrap(), [":keep"]);
+}
+
+#[test]
 fn small_images_keep_final_packing_metrics_even_if_no_intermediate_frame_was_seen() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("input");
@@ -535,7 +574,11 @@ fn packing_space_check_needs_a_destination_and_never_uses_an_unrelated_disk() {
     state.check_space();
     wait(&mut state);
     assert_eq!(state.status, Status::Failed);
-    assert_eq!(state.output, state.language.text(Key::SpaceUnavailable));
+    let cause = missing.metadata().unwrap_err();
+    assert_eq!(
+        state.output,
+        format!("{} ({cause})", state.language.text(Key::SpaceUnavailable))
+    );
     assert!(!missing.exists());
 
     std::fs::create_dir(&missing).unwrap();
@@ -794,7 +837,7 @@ fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
         state.start(Key::RunningInspect, true, move |_, _| {
             ready.send(()).unwrap();
             Ok(Report {
-                image: None,
+                publication: None,
                 details,
                 output: "stale".into(),
                 partial: false,

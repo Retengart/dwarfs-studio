@@ -119,7 +119,7 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
         paths::trusted_directory(shm, true)
             .ok()
             .and_then(|_| paths::staging(&shm.join("probe")).ok())
-            .and_then(|_| crate::advanced::space(shm))
+            .and_then(|_| crate::advanced::space(shm).ok())
             .map(exact),
     );
     add(
@@ -128,7 +128,7 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
             .ok()
             .filter(index_writable)
             .and_then(|_| paths::cache_directory().ok())
-            .and_then(|p| crate::advanced::space(&p))
+            .and_then(|p| crate::advanced::space(&p).ok())
             .map(exact),
     );
     if let Some((device, software)) = gpu {
@@ -145,7 +145,7 @@ pub(crate) fn run(tools: &Tools, gpu: Option<(String, bool)>, stop: &AtomicBool)
         return Err(message(Key::Cancelled).into());
     }
     Ok(Report {
-        image: None,
+        publication: None,
         details: Some(ReportView::Diagnostics),
         output,
         partial,

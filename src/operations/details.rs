@@ -116,7 +116,7 @@ impl DetailSection {
         };
         Ok(Report {
             partial: false,
-            image: None,
+            publication: None,
             output,
             details: Some(super::ReportView::Image(self)),
         })
@@ -233,12 +233,13 @@ fn text_rows(text: &str) -> String {
         } else if let Some((key, value)) = line.split_once(": ") {
             row(&mut out, key, value);
         } else if let Some((left, right)) = line.split_once(" bytes")
-            && let Some(i) = left.rfind(|c: char| !c.is_ascii_digit())
+            && let Some((i, separator)) = left.char_indices().rfind(|(_, c)| !c.is_ascii_digit())
+            && i + separator.len_utf8() < left.len()
         {
-            let (field, n) = left.split_at(i + 1);
+            let (field, n) = left.split_at(i + separator.len_utf8());
             row(
                 &mut out,
-                field.trim_end_matches(['.', ' ']),
+                field.trim_end_matches(|c: char| c == '.' || c.is_whitespace()),
                 &format!("{n} B  {}", right.trim()),
             );
         } else {
@@ -406,5 +407,6 @@ mod tests {
         assert!(rows.contains("offset=64"));
         assert!(rows.contains("metadata_root\t253 B  5.0%"));
         assert!(rows.contains("future field"));
+        assert_eq!(text_rows("概要　123 bytes  5%"), "概要\t123 B  5%");
     }
 }

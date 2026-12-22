@@ -1,6 +1,7 @@
 //! Worker startup, cancellation, progress and completion.
 use super::*;
 use crate::operations::Update;
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
@@ -165,13 +166,15 @@ impl State {
         }
         self.percent = None;
 
+        let mut publication = None;
         match result {
             Ok(report) => {
-                if let Some(image) = report.image
-                    && let Ok(path) = image.into_os_string().into_string()
+                publication = report.publication;
+                if let Some(operations::Publication::Image(image)) = &publication
+                    && let Some(path) = image.to_str()
                 {
-                    self.used_image = Some(path.clone());
-                    self.open_image(path);
+                    self.used_image = Some(path.to_owned());
+                    self.open_image(path.to_owned());
                 }
                 if !self.draining {
                     self.details = report.details;
@@ -208,7 +211,7 @@ impl State {
         }
         let used = self.used_image.take().filter(|_| success);
         if self.draining {
-            self.queue_outcome();
+            self.queue_outcome(publication);
             if !stopped
                 && success
                 && self.unfinished_job().is_none()
@@ -329,14 +332,17 @@ impl Drop for Job {
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
             self.stop.store(true, Ordering::SeqCst);
-            eprintln!("DwarFS worker did not stop within the shutdown grace period");
+            let _ = writeln!(
+                std::io::stderr(),
+                "DwarFS worker did not stop within the shutdown grace period"
+            );
             return;
         }
         if let Some(handle) = self.handle.take()
             && handle.is_finished()
             && handle.join().is_err()
         {
-            eprintln!("DwarFS worker panicked");
+            let _ = writeln!(std::io::stderr(), "DwarFS worker panicked");
         }
     }
 }

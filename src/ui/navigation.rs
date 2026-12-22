@@ -1,4 +1,19 @@
 use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+pub(super) struct TreeSearch {
+    stop: Arc<AtomicBool>,
+    _task: gpui_kit::Task<()>,
+}
+
+impl Drop for TreeSearch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
 
 impl Gui {
     pub(super) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -81,8 +96,12 @@ impl Gui {
     }
 
     pub(super) fn search_tree(&mut self, query: String, cx: &mut Context<Self>) {
-        // Dropping the previous GPUI task cancels its debounce and delivery.
+        // Also stop a synchronous scan that has already passed the debounce.
         self.tree_search = None;
+        if self.state.loading_tree() {
+            return;
+        }
+        self.notify_browser(cx);
         if query == self.state.browser().query() && !self.state.browser().search_failed {
             return;
         }
@@ -92,17 +111,28 @@ impl Gui {
             self.notify_browser(cx);
             return;
         }
-        let job = self.state.browser().search_job(query);
+        let stop = Arc::new(AtomicBool::new(false));
+        let job = self
+            .state
+            .browser()
+            .search_job_with_cancel(query, stop.clone());
         let executor = cx.background_executor().clone();
-        self.tree_search = Some(cx.spawn(async move |weak, cx| {
+        let active = stop.clone();
+        let task = cx.spawn(async move |weak, cx| {
             executor.timer(Duration::from_millis(130)).await;
             let result = executor.spawn(async move { job() }).await;
             let _ = weak.update(cx, |gui, cx| {
+                if active.load(Ordering::Relaxed) {
+                    return;
+                }
+                if matches!(result, browser::Action::ApplySearch(_)) {
+                    gui.tree_scroll = Default::default();
+                }
                 gui.state.update_browser(result);
-                gui.tree_scroll = Default::default();
                 gui.notify_browser(cx);
             });
-        }));
+        });
+        self.tree_search = Some(TreeSearch { stop, _task: task });
     }
 
     pub(super) fn reset_tree_view(&mut self) {
@@ -166,7 +196,6 @@ impl Gui {
         }
         self.reset_tree_view();
         self.extract_tree = self.state.page == Page::Extract;
-        self.search.update(cx, |s, cx| s.set_value("", window, cx));
         self.start(window, cx, State::load_tree);
         self.log = self.state.status == Status::Failed;
     }

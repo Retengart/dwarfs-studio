@@ -1,11 +1,20 @@
 //! Browse the structured tree, never split a --list listing on newlines.
 use crate::locale::{Key, message};
+pub(crate) mod budget;
 mod compare;
 mod parser;
 mod query;
 pub use query::toolbar_query;
 mod storage;
-use std::{collections::BTreeSet, sync::Arc};
+mod unique;
+use budget::{Indices, Reservation};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use storage::{Outline, Rows};
 
 #[derive(Clone, Debug)]
@@ -37,7 +46,7 @@ struct Entry {
 pub struct SearchResult {
     entries: Arc<Rows>,
     query: String,
-    matches: Vec<usize>,
+    matches: Arc<Indices>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,28 +90,38 @@ fn selected_entries<'a>(
             }
             let entry = &entries[next];
             next += 1;
-            if entry.selectable && !entry.directory {
+            if entry.selectable() && !entry.directory() {
                 return Some(next - 1);
             }
         }
     })
 }
 
-#[derive(Debug, Default, Clone)]
+// Share the exact selection with a space-check worker, even if the UI clears
+// it before the worker finishes. Root and range counts are bounded by argv.
+#[derive(Debug, Default)]
+struct Selection {
+    roots: BTreeSet<usize>,
+    folders: Vec<std::ops::Range<usize>>,
+    totals: SelectionTotals,
+    charge: Reservation,
+}
+
+#[derive(Debug, Default)]
 pub struct Browser {
     pub(crate) image_stamp: Option<crate::operations::ImageStamp>,
     loaded: bool,
     pub over_limit: bool,
     entries: Arc<Rows>,
     expanded: BTreeSet<usize>,
-    selected: BTreeSet<usize>,
-    selected_folders: Vec<std::ops::Range<usize>>,
-    totals: SelectionTotals,
-    pub selection_limit: bool,
+    selected: Arc<Selection>,
+    pub selection_error: Option<Key>,
     pub search_failed: bool,
+    pub expansion_failed: bool,
     query: String,
-    visible: Vec<usize>,
-    matches: Vec<usize>,
+    visible: Indices,
+    matches: Arc<Indices>,
+    expansion_charge: Reservation,
 }
 
 impl Browser {
@@ -123,59 +142,54 @@ impl Browser {
         self.loaded
     }
 
+    pub(crate) fn trim_inactive_view(&mut self) {
+        self.visible.trim();
+        if let Some(matches) = Arc::get_mut(&mut self.matches) {
+            matches.trim();
+        }
+    }
+
     pub fn selected_count(&self) -> usize {
-        self.selected.len()
+        self.selected.roots.len()
     }
 
     pub fn selection_totals(&self) -> SelectionTotals {
-        self.totals
+        self.selected.totals
     }
 
-    // Only the explicit space check allocates an inode set, off the UI thread.
-    pub(crate) fn unique_size_job(
-        &self,
-    ) -> impl FnOnce(&std::sync::atomic::AtomicBool) -> Result<Option<u64>, String> + use<> {
-        let entries = self.entries.clone();
-        let selected = self.selected.clone();
-        move |stop| {
-            let mut inodes = std::collections::HashSet::new();
-            let mut bytes = Some(0u64);
-            let cancelled = || stop.load(std::sync::atomic::Ordering::Relaxed);
-            for i in selected_entries(&entries.outline, &selected, cancelled) {
-                let entry = entries.get(i)?;
-                if entry.regular && entry.inode.is_none_or(|inode| inodes.insert(inode)) {
-                    bytes = bytes.and_then(|total| total.checked_add(entry.size?));
-                }
-            }
-            if cancelled() {
-                return Err(message(Key::Cancelled).into());
-            }
-            Ok(bytes)
-        }
-    }
     pub(crate) fn patterns(&self) -> Result<Vec<String>, String> {
         // An oversized bulk selection must never fall back to extracting everything.
-        if self.selection_limit {
-            return Err(message(Key::SelectionLimit).into());
+        if let Some(error) = self.selection_error {
+            return Err(message(error).into());
         }
-        if self.over_limit && !self.selected.is_empty() {
+        if self.over_limit && !self.selected.roots.is_empty() {
             return Err(message(Key::BrowserInvalid).to_owned());
         }
-        self.selected.iter().map(|&i| self.pattern(i)).collect()
+        self.selected
+            .roots
+            .iter()
+            .map(|&i| self.pattern(i))
+            .collect()
     }
     pub fn query(&self) -> &str {
         &self.query
     }
-    pub fn properties(&self, index: usize) -> Option<Properties> {
-        self.entries.outline.get(index)?;
-        let entry = self.entries.get(index).ok()?;
-        Some(Properties {
+    /// Returns `None` if this index is outside the current tree.
+    ///
+    /// # Errors
+    /// Returns the storage error if an existing entry cannot be read.
+    pub fn properties(&self, index: usize) -> Result<Option<Properties>, String> {
+        let Some(info) = self.entries.outline.get(index) else {
+            return Ok(None);
+        };
+        let entry = self.entries.get(index)?;
+        Ok(Some(Properties {
             path: entry.path.into_string(),
             inode: entry.inode,
-            size: self.entries.outline[index].size(),
+            size: info.size(),
             mode: entry.modestring.map(String::from),
             regular: entry.regular,
-        })
+        }))
     }
     pub(crate) fn pattern(&self, index: usize) -> Result<String, String> {
         let entry = self.entries.get(index)?;
@@ -193,21 +207,23 @@ impl Browser {
         Ok(glob)
     }
 
-    fn refresh(&mut self) {
-        self.visible.clear();
+    fn refresh(&mut self) -> Result<(), String> {
+        let mut visible = Indices::new(self.entries.budget());
         let mut depth = 0;
         for (i, entry) in self.entries.outline.iter().enumerate() {
             if entry.depth > depth {
                 continue;
             }
             depth = entry.depth + u8::from(self.expanded.contains(&i));
-            self.visible.push(i);
+            visible.push(i)?;
         }
+        self.visible = visible;
+        Ok(())
     }
 
     fn checked(&self, i: usize) -> bool {
-        let folders = &self.selected_folders;
-        self.selected.contains(&i)
+        let folders = &self.selected.folders;
+        self.selected.roots.contains(&i)
             || folders
                 .get(folders.partition_point(|range| range.end <= i))
                 .is_some_and(|range| range.contains(&i))
@@ -216,19 +232,23 @@ impl Browser {
     // Merge the old roots and the requested rows in preorder. Each folder
     // covers one interval, even if a search also lists some of its children.
     // Descend only where an inversion cuts a hole in a covered interval.
-    fn revised_selection(&self, hits: &[usize], invert: bool) -> Option<BTreeSet<usize>> {
+    fn revised_selection(&self, hits: &[u32], invert: bool) -> Result<Selection, Key> {
         let rows = &self.entries.outline;
-        let mut hits = std::borrow::Cow::Borrowed(hits);
-        if !hits.is_sorted() {
-            hits.to_mut().sort_unstable();
-        }
+        let mut ordered = Indices::new(self.entries.budget());
+        let hits = if hits.is_sorted() {
+            hits
+        } else {
+            ordered.copy_from(hits).map_err(|_| Key::TreeLimit)?;
+            ordered.sort_unstable();
+            &ordered
+        };
         let mut edits = hits
             .iter()
-            .copied()
-            .filter(|&i| rows[i].selectable)
+            .map(|&i| i as usize)
+            .filter(|&i| rows[i].selectable())
             .peekable();
-        let mut old = self.selected.iter().copied().peekable();
-        let mut selected = BTreeSet::new();
+        let mut old = self.selected.roots.iter().copied().peekable();
+        let mut selected = Selection::new(&self.entries);
         let (mut i, mut old_end, mut edit_end) = (0, 0, 0);
         loop {
             if i >= old_end && i >= edit_end {
@@ -246,7 +266,9 @@ impl Browser {
                 // Inverting a displayed folder selects it as a whole. Only
                 // displayed marks can make holes in that new folder pattern.
                 while old
-                    .next_if(|&child| child < end && hits.binary_search(&child).is_err())
+                    .next_if(|&child| {
+                        child < end && hits.binary_search_by_key(&child, |&i| i as usize).is_err()
+                    })
                     .is_some()
                 {}
             }
@@ -263,42 +285,52 @@ impl Browser {
                 i += 1;
                 continue;
             }
-            if rows[i].selectable && (!invert || (i < old_end) != (i < edit_end)) {
+            if rows[i].selectable() && (!invert || (i < old_end) != (i < edit_end)) {
                 // Every pattern costs at least 32 bytes. Bound temporary storage
                 // by the command budget, counting only the final roots.
-                if selected.len() >= 32768 {
-                    return None;
-                }
-                selected.insert(i);
+                selected.insert(i)?;
             }
             i = end;
         }
-        self.fits(&selected).then_some(selected)
+        self.fits(&selected.roots)
+            .then_some(selected)
+            .ok_or(Key::SelectionLimit)
     }
 
     /// The worker shares only immutable paths. UI selection and expansion stay local.
     pub fn search_job(&self, query: String) -> impl FnOnce() -> Action + Send + use<> {
+        self.search_job_with_cancel(query, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn search_job_with_cancel(
+        &self,
+        query: String,
+        stop: Arc<AtomicBool>,
+    ) -> impl FnOnce() -> Action + Send + use<> {
         let entries = self.entries.clone();
         move || {
-            let matches = if query.is_empty() {
-                Vec::new()
+            // Clearing must not wait on a worker that is still unwinding.
+            let result = if query.is_empty() {
+                Ok(Indices::new(entries.budget()))
             } else {
-                match entries.search(&query) {
-                    Ok(matches) => matches,
-                    Err(_) => {
-                        return Action::IndexError(SearchResult {
-                            entries,
-                            query,
-                            matches: Vec::new(),
-                        });
-                    }
-                }
+                let _scan = entries
+                    .search_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                entries.budget().refresh();
+                entries.search(&query, &stop)
             };
-            Action::ApplySearch(SearchResult {
+            let success = result.is_ok() && !stop.load(Ordering::Relaxed);
+            let result = SearchResult {
+                matches: Arc::new(result.unwrap_or_default()),
                 entries,
                 query,
-                matches,
-            })
+            };
+            if success {
+                Action::ApplySearch(result)
+            } else {
+                Action::IndexError(result)
+            }
         }
     }
 
@@ -319,11 +351,8 @@ impl Browser {
                 }
             }
             Action::Expand(i) => {
-                if self.entries.outline.get(i).is_some_and(|e| e.directory) {
-                    if !self.expanded.remove(&i) {
-                        self.expanded.insert(i);
-                    }
-                    self.refresh();
+                if self.entries.outline.get(i).is_some_and(|e| e.directory()) {
+                    self.expansion_failed = self.toggle_folder(i).is_err();
                 }
             }
             Action::Select(_) | Action::All | Action::Invert => {
@@ -333,28 +362,53 @@ impl Browser {
                             .entries
                             .outline
                             .get(i)
-                            .is_some_and(|row| row.selectable)
+                            .is_some_and(|row| row.selectable())
                         {
                             return;
                         }
-                        self.revised_selection(&[i], self.checked(i))
+                        u32::try_from(i)
+                            .map_err(|_| Key::TreeLimit)
+                            .and_then(|id| self.revised_selection(&[id], self.checked(i)))
                     }
                     _ => self.revised_selection(self.rows(), matches!(action, Action::Invert)),
                 };
-                let Some(selected) = selection else {
-                    self.selection_limit = true;
-                    return;
-                };
-                self.selected = selected;
-                self.recount();
+                match selection {
+                    Ok(selected) => {
+                        self.selected = Arc::new(selected.recount(&self.entries));
+                        self.selection_error = None;
+                    }
+                    Err(key) => self.selection_error = Some(key),
+                }
             }
             Action::Clear => {
-                self.selected.clear();
-                self.selected_folders.clear();
-                self.selection_limit = false;
-                self.totals = SelectionTotals::default();
+                self.selected = Arc::default();
+                self.selection_error = None;
             }
         }
+    }
+
+    fn toggle_folder(&mut self, i: usize) -> Result<(), String> {
+        // Estimate node overhead for sparse expansion marks. If the replacement
+        // view cannot fit, both the old rows and the expander must stay intact.
+        const MARK: usize = 64;
+        let closing = self.expanded.remove(&i);
+        if !closing {
+            self.expansion_charge.grow(MARK)?;
+            self.expanded.insert(i);
+        }
+        let result = self.refresh();
+        match (closing, &result) {
+            (true, Ok(())) => self.expansion_charge.release(MARK),
+            (true, Err(_)) => {
+                self.expanded.insert(i);
+            }
+            (false, Err(_)) => {
+                self.expanded.remove(&i);
+                self.expansion_charge.release(MARK);
+            }
+            (false, Ok(())) => {}
+        }
+        result
     }
 
     pub(crate) fn apply_selection(&mut self, change: Self) -> Result<(), String> {
@@ -364,9 +418,7 @@ impl Browser {
         // The worker computes only selection. Leave the live tab's search,
         // scroll/expansion and any in-flight search results intact.
         self.selected = change.selected;
-        self.selected_folders = change.selected_folders;
-        self.totals = change.totals;
-        self.selection_limit = false;
+        self.selection_error = None;
         Ok(())
     }
 
@@ -380,30 +432,28 @@ impl Browser {
     + use<> {
         let entries = self.entries.clone();
         move |mut paths, stop| {
-            let mut selected = BTreeSet::new();
+            let mut selected = Selection::new(&entries);
             entries.visit(|i, row| {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(message(Key::Cancelled).into());
                 }
                 if !row.directory && row.selectable && paths.remove(row.path.as_bytes()) {
-                    selected.insert(i);
+                    selected.insert(i).map_err(|key| message(key).to_owned())?;
                 }
                 Ok(())
             })?;
-            if !paths.is_empty() || selected.is_empty() {
+            if !paths.is_empty() || selected.roots.is_empty() {
                 return Err(message(Key::ComparisonChanged).into());
             }
-            let mut tree = Self {
+            let tree = Self {
                 loaded: true,
+                selected: Arc::new(selected.recount(&entries)),
                 entries,
-                selected,
                 ..Self::default()
             };
-            if !tree.fits(&tree.selected) {
+            if !tree.fits(&tree.selected.roots) {
                 return Err(message(Key::DiffSelectionLimit).into());
             }
-            tree.refresh();
-            tree.recount();
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(message(Key::Cancelled).into());
             }
@@ -415,7 +465,7 @@ impl Browser {
         // Allow for escaping every byte, option prefixes and argv pointers.
         let mut budget = 1024 * 1024;
         for &i in selected {
-            let cost = self.entries.outline[i].cost;
+            let cost = self.entries.outline[i].cost();
             if cost > 128 * 1024 || cost > budget {
                 return false;
             }
@@ -424,31 +474,7 @@ impl Browser {
         true
     }
 
-    fn recount(&mut self) {
-        self.selection_limit = false;
-        // Cache only selected directory ranges, so viewport rows never need
-        // to walk the tree or query the disk index to resolve inherited marks.
-        self.selected_folders = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|&i| self.entries.outline[i].directory)
-            .map(|i| i..self.entries.subtree_end(i))
-            .collect();
-        let mut totals = SelectionTotals::default();
-        for i in selected_entries(&self.entries.outline, &self.selected, || false) {
-            let entry = &self.entries.outline[i];
-            totals.paths += 1;
-            if entry.regular {
-                totals.bytes = totals
-                    .bytes
-                    .and_then(|total| total.checked_add(entry.size()?));
-            }
-        }
-        self.totals = totals;
-    }
-
-    fn rows(&self) -> &[usize] {
+    fn rows(&self) -> &[u32] {
         if self.query.is_empty() {
             &self.visible
         } else {
@@ -459,16 +485,23 @@ impl Browser {
     pub fn visible_count(&self) -> usize {
         self.rows().len()
     }
-    pub fn row(&self, position: usize) -> Option<Row> {
-        let index = *self.rows().get(position)?;
-        let entry = self.entries.get(index).ok()?;
+    /// Returns `None` outside the current filtered or expanded view.
+    ///
+    /// # Errors
+    /// Returns the storage error if a visible row cannot be read.
+    pub fn row(&self, position: usize) -> Result<Option<Row>, String> {
+        let Some(&index) = self.rows().get(position) else {
+            return Ok(None);
+        };
+        let index = index as usize;
+        let entry = self.entries.get(index)?;
         let searching = !self.query.is_empty();
-        Some(Row {
+        Ok(Some(Row {
             index,
             name: if searching {
                 entry.path.into_string()
             } else {
-                entry.path.rsplit('/').next()?.to_owned()
+                entry.path.rsplit('/').next().unwrap_or_default().to_owned()
             },
             depth: if searching {
                 0
@@ -490,7 +523,51 @@ impl Browser {
             size: self.entries.outline[index].size(),
             files: self.entries.outline[index].files,
             mode: entry.modestring.map(String::from),
-        })
+        }))
+    }
+}
+
+impl Selection {
+    fn new(rows: &Rows) -> Self {
+        Self {
+            charge: Reservation::new(rows.budget()),
+            ..Self::default()
+        }
+    }
+
+    fn insert(&mut self, index: usize) -> Result<(), Key> {
+        if self.roots.len() >= 32768 {
+            return Err(Key::SelectionLimit);
+        }
+        // Estimate both the sparse tree node and its cached directory range.
+        if self.roots.len().is_multiple_of(64) {
+            self.charge.grow(64 * 64).map_err(|_| Key::TreeLimit)?;
+        }
+        self.roots.insert(index);
+        Ok(())
+    }
+
+    fn recount(mut self, rows: &Rows) -> Self {
+        // Cache directory ranges so the viewport never walks the tree to
+        // resolve inherited marks.
+        self.folders = self
+            .roots
+            .iter()
+            .copied()
+            .filter(|&i| rows.outline[i].directory())
+            .map(|i| i..rows.subtree_end(i))
+            .collect();
+        for i in selected_entries(&rows.outline, &self.roots, || false) {
+            let entry = &rows.outline[i];
+            self.totals.paths += 1;
+            if entry.regular() {
+                self.totals.bytes = self
+                    .totals
+                    .bytes
+                    .and_then(|total| total.checked_add(entry.size()?));
+            }
+        }
+        self
     }
 }
 
@@ -560,10 +637,10 @@ mod tests {
             let mut tree = Browser::parse_with_budget(json.as_slice(), budget).unwrap();
             tree.update(Action::Select(0));
             tree.update(Action::Search("omit".into()));
-            let child = tree.row(0).unwrap();
+            let child = tree.row(0).unwrap().unwrap();
             assert!(child.selected);
             tree.update(Action::Select(child.index));
-            assert!(!tree.row(0).unwrap().selected);
+            assert!(!tree.row(0).unwrap().unwrap().selected);
             assert_eq!(tree.patterns().unwrap(), [r":A/B/keep\*", ":A/C/**"]);
             assert_eq!(tree.selection_totals().paths, 2);
             assert_eq!(tree.selection_totals().bytes, Some(11));
@@ -591,9 +668,9 @@ mod tests {
         assert_eq!(tree.patterns().unwrap(), [":A/**"]);
         tree.update(Action::Select(2));
         assert_eq!(tree.patterns().unwrap(), [":A/a"]);
-        assert!(!tree.row(0).unwrap().selected);
-        assert!(tree.row(1).unwrap().selected);
-        assert!(!tree.row(2).unwrap().selected);
+        assert!(!tree.row(0).unwrap().unwrap().selected);
+        assert!(tree.row(1).unwrap().unwrap().selected);
+        assert!(!tree.row(2).unwrap().unwrap().selected);
         tree.update(Action::Invert);
         assert_eq!(tree.patterns().unwrap(), [":A/b"]);
         assert_eq!(tree.selection_totals().bytes, Some(2));
@@ -614,9 +691,9 @@ mod tests {
         tree.update(Action::Expand(0));
         tree.update(Action::Invert);
         assert_eq!(tree.selection_totals().paths, 3);
-        assert!(tree.row(0).unwrap().selected);
+        assert!(tree.row(0).unwrap().unwrap().selected);
         tree.update(Action::Expand(0));
-        assert!(tree.row(1).unwrap().selected);
+        assert!(tree.row(1).unwrap().unwrap().selected);
     }
 
     #[test]
@@ -630,10 +707,10 @@ mod tests {
         let mut tree = Browser::parse(json.as_bytes()).unwrap();
         tree.update(Action::Select(0));
         tree.update(Action::Select(1));
-        assert!(tree.selection_limit);
+        assert_eq!(tree.selection_error, Some(Key::SelectionLimit));
         assert!(tree.patterns().is_err());
         assert_eq!(tree.selection_totals().paths, 12);
-        assert!(tree.row(0).unwrap().selected);
+        assert!(tree.row(0).unwrap().unwrap().selected);
     }
 
     #[test]
@@ -677,7 +754,7 @@ mod tests {
         assert_eq!(other.visible_count(), 0);
         let mut first = first;
         first.update(result);
-        assert_eq!(first.row(0).unwrap().name, "ΟΣ");
+        assert_eq!(first.row(0).unwrap().unwrap().name, "ΟΣ");
     }
 
     #[test]
@@ -694,10 +771,10 @@ mod tests {
             assert_eq!(tree.disk_backed(), budget == 0);
             tree.update(Action::Expand(0));
             for (pos, expected) in [false, true, false, false].into_iter().enumerate() {
-                assert_eq!(tree.row(pos).unwrap().previewable, expected);
+                assert_eq!(tree.row(pos).unwrap().unwrap().previewable, expected);
             }
             tree.update(Action::Search("empty".into()));
-            assert!(tree.row(0).unwrap().previewable);
+            assert!(tree.row(0).unwrap().unwrap().previewable);
         }
     }
 
@@ -713,7 +790,7 @@ mod tests {
         tree.update(Action::Expand(0));
         assert_eq!(tree.visible_count(), 2);
         tree.update(Action::Search("a/b".into()));
-        let index = tree.row(0).unwrap().index;
+        let index = tree.row(0).unwrap().unwrap().index;
         tree.update(Action::Select(index));
         assert_eq!(tree.patterns().unwrap(), [":a/b"]);
         let invalid = br#"{"root":{"type":"directory","inodes":[{"name":"..","type":"file"}]}}"#;
@@ -728,7 +805,7 @@ mod tests {
         ],"name":"folder","type":"directory"}],"type":"directory"}}"#;
         let mut tree = Browser::parse_with_budget(&json[..], 0).unwrap();
         assert!(tree.disk_backed());
-        let properties = tree.properties(1).unwrap();
+        let properties = tree.properties(1).unwrap().unwrap();
         assert_eq!(properties.inode, Some(u64::MAX));
         assert_eq!(properties.mode.as_deref(), Some("-rw-------"));
         tree.update(Action::Select(0));
@@ -768,10 +845,10 @@ mod tests {
         assert!(listing.len() > 24 * 1024);
         let mut tree = Browser::parse(listing.as_bytes()).unwrap();
         assert_eq!(tree.visible_count(), 1000);
-        assert_eq!(tree.row(40).unwrap().name, "entry-40");
+        assert_eq!(tree.row(40).unwrap().unwrap().name, "entry-40");
         tree.update(Action::Search("entry-999".into()));
-        assert_eq!(tree.row(0).unwrap().name, "entry-999");
-        assert!(tree.row(1).is_none());
+        assert_eq!(tree.row(0).unwrap().unwrap().name, "entry-999");
+        assert!(tree.row(1).unwrap().is_none());
         assert_eq!(tree.rows(), [999]);
     }
 
@@ -820,7 +897,7 @@ mod tests {
             .iter()
             .position(|e| e.path.as_ref() == "test.png")
             .unwrap();
-        let properties = tree.properties(index).unwrap();
+        let properties = tree.properties(index).unwrap().unwrap();
         assert!(properties.regular && properties.inode.is_some());
         let preview = crate::operations::read_file(
             &tools,
@@ -858,7 +935,7 @@ mod tests {
             tree.update(Action::Select(index));
         }
         tree.update(Action::Search("folder/deep/omit".into()));
-        tree.update(Action::Select(tree.row(0).unwrap().index));
+        tree.update(Action::Select(tree.row(0).unwrap().unwrap().index));
         tools.patterns = tree.patterns().unwrap();
         Operation::Extract {
             image,

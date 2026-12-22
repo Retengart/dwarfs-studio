@@ -55,7 +55,7 @@ impl Gui {
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small())
                         .aria_label(l.text(Key::BrowserSearch))
-                        .disabled(self.state.browser().over_limit),
+                        .disabled(self.state.browser().over_limit || self.state.loading_tree()),
                 ),
             )
             .child(
@@ -92,6 +92,7 @@ impl Gui {
                         Button::new(id)
                             .xsmall()
                             .ghost()
+                            .disabled(self.state.loading_tree())
                             .label(l.text(key))
                             .tooltip(l.text(Key::TreeQuery))
                             .on_click(cx.listener(move |g, _, w, cx| {
@@ -114,7 +115,12 @@ impl Gui {
                             .xsmall()
                             .outline()
                             .label(l.text(key))
-                            .disabled(self.locked())
+                            .disabled(
+                                self.locked()
+                                    || self.state.browser().search_failed
+                                    || self.search.read(cx).value().as_str()
+                                        != self.state.browser().query(),
+                            )
                             .on_click(
                                 cx.listener(move |g, _, _, cx| g.tree_action(action.clone(), cx)),
                             ),
@@ -122,6 +128,15 @@ impl Gui {
                 }
                 area = area
                     .child(scrolling_row("tree-tools", tools, cx))
+                    .when(self.state.browser().expansion_failed, |area| {
+                        area.child(
+                            div()
+                                .px_3()
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(l.text(Key::TreeLimit)),
+                        )
+                    })
                     .when(self.state.browser().search_failed, |area| {
                         area.child(
                             div()

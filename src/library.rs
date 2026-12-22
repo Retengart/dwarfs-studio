@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -72,8 +72,14 @@ impl Drop for ConfigLock {
     fn drop(&mut self) {
         // A concurrent fork may keep a duplicate descriptor until exec.
         // Closing our descriptor alone would leave the next transaction locked.
-        let _ = self.0.unlock();
-        let _ = self.1.unlock();
+        unlock(&self.0);
+        unlock(&self.1);
+    }
+}
+
+pub(crate) fn unlock(file: &fs::File) {
+    if let Err(error) = file.unlock() {
+        let _ = writeln!(io::stderr(), "DwarFS Studio lock release failed: {error}");
     }
 }
 
