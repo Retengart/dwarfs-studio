@@ -7,7 +7,7 @@ This first release candidate for 1.0 changes how Studio handles large images and
 - When the engine reports that no files match an extraction pattern, Studio leaves the destination untouched. The queue counts these jobs separately and continues with the next job.
 - Extraction reports show how many device and special file inodes Studio excludes across the entire image, even for a partial restore. If the optional check takes more than two seconds or the counts are unreliable, Studio marks them unavailable. Each queued extraction keeps its own report.
 - Image tabs and background operations now share a memory budget of up to 512 MiB for tracked tree allocations. Studio can move an index to disk earlier, which can slow searches and sorting across many large tabs. The limit excludes other application memory and external tools.
-- If a search or reload fails, Studio keeps the previous results or tree visible. After replacing an image on disk, reload it successfully before using an existing selection.
+- If a search or reload fails, Studio keeps the previous results or tree visible. After replacing an image on disk, reload it and wait for the new tree to appear. A successful reload clears the selection. Select the files again before extracting. With no selection or pattern, the button reads **Extract all**.
 - System and Bundled release builds now use separate profile-guided optimizations trained on desktop browsing and search.
 
 ### Download or upgrade

@@ -103,7 +103,9 @@ Studio streams JSON without a total input size limit. Individual tokens are limi
 
 All tabs and background operations in the process share up to 512 MiB for tracked tree allocations. The budget can decrease when Linux or the current cgroup reports less headroom. It does not cover the whole process or child tools. Switching tabs can release excess space in view arrays without changing the selection.
 
-A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. Check that the image is still current before using it. If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
+A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. If you replaced the image on disk, wait for a successful reload. The new tree starts with no selection. Select the files again and check that the button reads **Extract selection** before restoring them.
+
+If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.
 
 Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
 
