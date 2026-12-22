@@ -107,6 +107,8 @@ A failed search leaves the previous results visible. Change or clear the search 
 
 Each index uses up to 4 GiB on the filesystem holding `$XDG_CACHE_HOME` or `~/.cache`. The database is unlinked before inserting data. Space is released after the last tab or worker releases its handle. If the tree cannot load, export the full file list and extract by pattern.
 
+Comparison and duplicate detection reduce their SQLite page cache from 4 MiB to as little as 64 KiB when the shared budget is low. If the scan still cannot fit, close unused image tabs and retry.
+
 ### Compare sources
 
 The active image is the first source. The other image or local folder is the second source.

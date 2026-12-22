@@ -315,6 +315,31 @@ fn inspect_requires_an_open_image_without_breaking_large_image_export() {
 }
 
 #[test]
+fn failed_reload_at_a_different_offset_cannot_reuse_old_patterns() {
+    let container = tempfile::NamedTempFile::new().unwrap();
+    let mut state = State::new(Some(container.path().display().to_string()));
+    assert!(state.set_image_offset("42".into()));
+    state.browser = crate::browser::Browser::parse(
+        br#"{"root":{"type":"directory","inodes":[{"name":"old","type":"file"}]}}"#,
+    )
+    .unwrap();
+    state.browser.image_stamp = Some(operations::ImageStamp::from_metadata(
+        &container.as_file().metadata().unwrap(),
+    ));
+    state.update_browser(crate::browser::Action::Select(0));
+    assert_eq!(state.browser.patterns().unwrap(), [":old"]);
+    assert!(state.set_image_offset("43".into()));
+    state.load_tree();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert!(!state.browser.is_loaded());
+    let op = state.operation(Action::Extract).unwrap();
+    let tools = state.for_operation(&op).unwrap();
+    assert!(tools.patterns.is_empty());
+    assert!(tools.selected_image.is_none());
+}
+
+#[test]
 fn rejected_reload_cannot_turn_a_selection_into_whole_image_extraction() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = State::new(Some(dir.path().join("gone.dwarfs").display().to_string()));

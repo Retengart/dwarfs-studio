@@ -17,7 +17,7 @@ struct Usage {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Budget(Arc<Mutex<Usage>>);
+pub(crate) struct Budget(Arc<Mutex<Usage>>);
 
 impl Default for Budget {
     fn default() -> Self {
@@ -76,11 +76,11 @@ fn headroom() -> Option<usize> {
 }
 
 impl Budget {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Self(Arc::new(Mutex::new(Usage { used: 0, limit })))
     }
 
-    pub(super) fn shared() -> Self {
+    pub(crate) fn shared() -> Self {
         SHARED.refresh();
         SHARED.clone()
     }
@@ -98,7 +98,7 @@ impl Budget {
         });
     }
 
-    pub(super) fn remaining(&self) -> usize {
+    pub(crate) fn remaining(&self) -> usize {
         let usage = self.0.lock().unwrap_or_else(|e| e.into_inner());
         usage.limit.saturating_sub(usage.used)
     }
@@ -107,6 +107,14 @@ impl Budget {
         let mut reservation = Reservation::new(self);
         reservation.grow(bytes)?;
         Ok(reservation)
+    }
+
+    pub(crate) fn index_cache(&self) -> Result<Reservation, String> {
+        // Leave room for scans of the source trees. Keep at least 16 pages
+        // for the private comparison index and fail if even those cannot fit.
+        const PAGE: usize = 4096;
+        let pages = (self.remaining() / 2 / PAGE).clamp(16, SQLITE_CACHE / PAGE);
+        self.reserve(pages * PAGE)
     }
 }
 
@@ -117,10 +125,6 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
-    pub(crate) fn for_index() -> Result<Self, String> {
-        Budget::shared().reserve(SQLITE_CACHE)
-    }
-
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
             budget: budget.clone(),
@@ -132,7 +136,7 @@ impl Reservation {
         &self.budget
     }
 
-    pub(super) fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
 

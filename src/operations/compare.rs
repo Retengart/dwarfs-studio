@@ -4,6 +4,7 @@ use super::{
     DWARFSEXTRACT, ImageStamp, Key, Report, Result, Tools, local_compare, message, process,
     sandbox_with_identity,
 };
+use crate::browser::budget::{Budget, Reservation};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
@@ -51,7 +52,7 @@ fn format_size(n: Option<u64>) -> String {
 pub(crate) struct Files {
     pub(crate) stamps: [Option<ImageStamp>; 2],
     pub(super) db: rusqlite::Connection,
-    _cache: crate::browser::budget::Reservation,
+    _cache: Reservation,
     pub(crate) right: bool,
 }
 
@@ -79,8 +80,15 @@ fn invalid() -> String {
 
 impl Files {
     pub(crate) fn new() -> Result<Self> {
-        let cache = crate::browser::budget::Reservation::for_index()?;
+        Self::with_budget(&Budget::shared())
+    }
+
+    fn with_budget(budget: &Budget) -> Result<Self> {
+        let cache = budget.index_cache()?;
         let db = super::temporary_index()?;
+        let kib = i64::try_from(cache.bytes() / 1024).map_err(|e| e.to_string())?;
+        db.pragma_update(None, "cache_size", -kib)
+            .map_err(|e| e.to_string())?;
         db.execute_batch(
             "BEGIN; CREATE TABLE files(path BLOB PRIMARY KEY, a BLOB, b BLOB, sa INTEGER, sb INTEGER, hard INTEGER DEFAULT 0) WITHOUT ROWID;",
         )
@@ -502,6 +510,24 @@ mod tests {
     use super::*;
     use crate::operations::Operation;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn comparison_cache_fits_remaining_memory_and_returns_it_on_close() {
+        let budget = Budget::new(2 * 1024 * 1024);
+        let files = Files::with_budget(&budget).unwrap();
+        let cache_kib: i64 = files
+            .db
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_kib, -1024);
+        assert_eq!(budget.remaining(), 1024 * 1024);
+        files
+            .insert_sized(Path::new("one"), [0; 32], Some(1))
+            .unwrap();
+        drop(files);
+        assert_eq!(budget.remaining(), 2 * 1024 * 1024);
+        assert!(Files::with_budget(&Budget::new(0)).is_err());
+    }
 
     #[test]
     fn content_compare_detects_same_size_edits_and_handles_hardlinks_and_newlines()
