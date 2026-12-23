@@ -58,6 +58,27 @@ class Desktop:
 
         self.wait(drawn, description)
 
+    def extract_selection(self):
+        # The primary action wraps to the left on a second row with wider fonts.
+        # Check its light fill above the text and wait for the checked row too.
+        previous = None
+
+        def ready():
+            nonlocal previous
+            def filled(x, y):
+                data = self.window.get_image(x, y, 4, 4, X.ZPixmap, 0xFFFFFFFF).data
+                return min(data[::4]) > 140
+
+            if not filled(229, 267):
+                return False
+            matches = [x for x in (1060, 285) if filled(x, 671)]
+            stable = matches == previous
+            previous = matches
+            return stable and len(matches) == 1
+
+        self.wait(ready, "checked file and Extract selection button")
+        self.click(previous[0], 683)
+
     def click(self, x, y):
         # Deliver motion and button events separately so GPUI sees the hover.
         run(
@@ -217,8 +238,7 @@ def flows(binary, work):
         ui.click(545, 590)
         ui.control(289, 265, 85, 19, "second file")
         ui.click(235, 274)
-        ui.control(410, 629, 110, 18, "Clear selection")
-        ui.click(1060, 683)
+        ui.extract_selection()
         ui.control(310, 478, 240, 20, "selection summary")
         ui.field(430, 370, restored)
         ui.click(365, 536)
