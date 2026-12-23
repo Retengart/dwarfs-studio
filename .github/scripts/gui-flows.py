@@ -45,15 +45,33 @@ class Desktop:
         raise TimeoutError(f"Studio did not show {description}")
 
     def control(self, x, y, width, height, description):
-        # Wait for glyphs in a region that was blank before the previous action.
+        # A transitional frame can show the new text before the new hit
+        # targets are active. Require the same glyphs across consecutive polls.
+        previous = None
+
         def drawn():
+            nonlocal previous
             pixels = self.window.get_image(x, y, width, height, X.ZPixmap, 0xFFFFFFFF)
-            return len(set(pixels.data[::4])) > 8
+            stable = pixels.data == previous
+            previous = pixels.data
+            return stable and len(set(pixels.data[::4])) > 8
 
         self.wait(drawn, description)
 
     def click(self, x, y):
-        run("xdotool", "mousemove", "--window", self.wid, x, y, "click", 1)
+        # Deliver motion and button events separately so GPUI sees the hover.
+        run(
+            "xdotool",
+            "mousemove",
+            "--window",
+            self.wid,
+            x,
+            y,
+            "sleep",
+            "0.1",
+            "click",
+            1,
+        )
 
     def field(self, x, y, value):
         self.click(x, y)
@@ -73,6 +91,8 @@ def studio(binary, work):
     env = dict(
         os.environ,
         HOME=str(work),
+        TMPDIR=str(work),
+        XDG_CACHE_HOME=str(work),
         XDG_CONFIG_HOME=str(work),
         XDG_RUNTIME_DIR=str(work),
         LANG="C.UTF-8",
@@ -144,6 +164,9 @@ def cancel_and_retry(binary, work):
             if packer() != pid:
                 raise RuntimeError("Packer changed before cancellation")
             signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            # The previous form's Privacy label overlaps Cancel. First wait
+            # for a progress-only label in an otherwise blank region.
+            ui.control(791, 314, 105, 18, "Memory usage")
             ui.control(320, 478, 43, 16, "Cancel button")
             ui.click(343, 487)
             ui.wait(
@@ -189,10 +212,12 @@ def flows(binary, work):
         ui.create(work / "a", image)
         ui.wait(image.is_file, "published image")
         run("/usr/bin/dwarfsck", "-i", image, "--check-integrity")
+        ui.control(940, 149, 83, 29, "100% on the completed image")
         ui.control(510, 580, 68, 20, "Inspect result")
         ui.click(545, 590)
         ui.control(289, 265, 85, 19, "second file")
         ui.click(235, 274)
+        ui.control(410, 629, 110, 18, "Clear selection")
         ui.click(1060, 683)
         ui.control(310, 478, 240, 20, "selection summary")
         ui.field(430, 370, restored)
@@ -203,8 +228,10 @@ def flows(binary, work):
             raise RuntimeError("Selection restored unexpected paths or content")
         print("Created and verified image, restored only the selected file", flush=True)
 
+        ui.control(240, 623, 180, 22, "extraction output")
         ui.click(64, 378)  # Profiles and recent images
-        ui.control(925, 314, 54, 22, "second recent image")
+        ui.control(806, 85, 184, 20, "Profiles and recent images")
+        ui.control(935, 314, 42, 22, "second recent image")
         ui.click(955, 325)
         ui.wait(
             lambda: (
@@ -214,6 +241,7 @@ def flows(binary, work):
             "second loaded image",
         )
         ui.control(303, 48, 57, 19, "SHA-256 comparison")
+        ui.control(289, 265, 85, 19, "second image rows")
         ui.click(331, 58)
         ui.control(497, 594, 120, 22, "last comparison row")
         ui.click(1000, 64)  # Copy the current report
@@ -221,7 +249,13 @@ def flows(binary, work):
         print("Verified SHA-256 comparison totals and all differences", flush=True)
 
 
+def terminate(signum, _frame):
+    # Unwind the Studio process and both private directories on CI timeout.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()

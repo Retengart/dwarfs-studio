@@ -92,7 +92,7 @@ See [performance checks](docs/performance.md) for the measurement protocol and t
 The X11 job runs both packaged executables in separate Xvfb sessions. To repeat a flow on a trusted Linux build, install the desktop test prerequisites plus `python3-xlib` and `xclip`. Run from the checkout with a private X server and clipboard.
 
 ```sh
-timeout -k 10 180 .github/scripts/run-xvfb.sh 1280x900 /usr/bin/python3 -B .github/scripts/gui-flows.py /path/to/studio.bin
+.github/scripts/run-xvfb.sh 1280x900 timeout -k 10 180 /usr/bin/python3 -B .github/scripts/gui-flows.py /path/to/studio.bin
 ```
 
 The driver uses the English 1120×744 layout. It creates an image through Studio, verifies it with dwarfsck, selects one file, checks the exact extracted paths and bytes and compares two images using the copied SHA-256 report. A separate run pauses the test process's own packer via a Linux pidfd so the user can click Cancel before publication. The driver checks staging cleanup and retries from the same form without re-entering either path. The restored file must match the generated input. Keep the runner isolated from real user sessions and use only synthetic data.

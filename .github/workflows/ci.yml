@@ -341,7 +341,7 @@ jobs:
             [[ ${#files[@]} == 1 && -s ${files[0]} ]]
             chmod +x "${files[0]}"
             echo "Testing $edition GUI"
-            timeout -k 10 180 .github/scripts/run-xvfb.sh 1280x900 \
+            .github/scripts/run-xvfb.sh 1280x900 timeout -k 10 180 \
               /usr/bin/python3 -B .github/scripts/gui-flows.py "${files[0]}"
           done
 
