@@ -399,6 +399,9 @@ impl Gui {
                     .child(Input::new(&self.value).disabled(self.locked())),
             );
         }
+        if p == Page::Extract && !options.archive.is_empty() && s.browser().selected_count() > 0 {
+            form = form.child(div().text_xs().child(l.text(Key::ExtractArchiveWarning)));
+        }
         if p == Page::Extract && s.browser().selected_count() > 0 {
             let selected = s.browser().selection_totals();
             form = form.child(div().text_color(cx.theme().primary).child(format!(
@@ -410,12 +413,104 @@ impl Gui {
             )));
         }
         form = form.child(self.actions(cx));
+        if p == Page::Pack {
+            form = form
+                .child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .flex_wrap()
+                        .gap_2()
+                        .when(!self.state.options().recompress, |r| {
+                            r.child(
+                                Button::new("compression-lab")
+                                    .small()
+                                    .map(|b| {
+                                        if self.lab_open {
+                                            b.primary()
+                                        } else {
+                                            b.outline()
+                                        }
+                                    })
+                                    .label(l.text(Key::AutoTitle))
+                                    .disabled(self.locked())
+                                    .on_click(cx.listener(|g, _, _, cx| {
+                                        g.lab_open = !g.lab_open;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("measure-image")
+                                .small()
+                                .outline()
+                                .label(l.text(Key::TrialBuild))
+                                .tooltip(l.text(Key::TrialHint))
+                                .disabled(self.locked() || !self.state.can_run(Action::Pack))
+                                .on_click(cx.listener(|g, _, w, cx| {
+                                    g.start(w, cx, |s| s.trial_pack(false))
+                                })),
+                        )
+                        .when(!self.state.options().recompress, |r| {
+                            r.child(
+                                Button::new("verify-source")
+                                    .small()
+                                    .outline()
+                                    .label(format!("{} + SHA-256", l.text(Key::TrialBuild)))
+                                    .tooltip(l.text(Key::TrialHint))
+                                    .disabled(
+                                        self.locked()
+                                            || !self.state.can_run(Action::Pack)
+                                            || !self.state.options().input_list.is_empty(),
+                                    )
+                                    .on_click(cx.listener(|g, _, w, cx| {
+                                        g.start(w, cx, |s| s.trial_pack(true))
+                                    })),
+                            )
+                        }),
+                )
+                .when(self.lab_open && !self.state.options().recompress, |r| {
+                    r.child(self.compression_lab(cx))
+                });
+        }
         if p == Page::Mount {
             form = form.child(
                 h_flex()
                     .flex_row_dir(cx)
                     .gap_2()
-                    .child(l.text(Key::MountedList))
+                    .flex_wrap()
+                    .child(format!("{} ({})", l.text(Key::MountedList), s.mounts.len()))
+                    .child(
+                        Switch::new("tray")
+                            .small()
+                            .label(l.text(Key::TrayIcon))
+                            .checked(self.tray.is_some())
+                            .on_change(cx.listener(|g, on: &bool, w, cx| g.set_tray(*on, w, cx))),
+                    )
+                    .when(!s.selected_mounts.is_empty(), |r| {
+                        r.child(
+                            Button::new("mount-activity")
+                                .small()
+                                .outline()
+                                .disabled(self.locked())
+                                .label(l.text(Key::OpenDescriptors))
+                                .on_click(
+                                    cx.listener(|g, _, w, cx| {
+                                        g.start(w, cx, State::mount_activity)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("unmount-selected")
+                                .small()
+                                .danger()
+                                .disabled(self.locked())
+                                .label(l.text(Key::UnmountSelected))
+                                .on_click(cx.listener(|g, _, _, cx| {
+                                    g.confirm = Some(Edit::Unmount);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("refresh")
                             .ghost()
@@ -435,10 +530,21 @@ impl Gui {
             for (i, (path, source)) in s.mounts.iter().enumerate() {
                 let mount = path.clone();
                 let open = path.clone();
+                let selected = path.clone();
                 form = form.child(
                     h_flex()
                         .flex_row_dir(cx)
                         .gap_1()
+                        .child(
+                            Switch::new(("choose-mount", i))
+                                .small()
+                                .checked(s.selected_mounts.contains_key(path))
+                                .disabled(self.locked())
+                                .on_change(cx.listener(move |g, on: &bool, _, cx| {
+                                    g.state.select_mount(selected.clone(), *on);
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             Button::new(("open-mount", i))
                                 .ghost()
@@ -629,6 +735,13 @@ impl Render for Gui {
                 )
             })
             .child(center);
+        if self.photo_fullscreen() {
+            main = h_flex().size_full().child(
+                self.image_browser
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            );
+        }
         if let Some(edit) = self.confirm {
             main = h_flex()
                 .flex_row_dir(cx)
@@ -679,7 +792,7 @@ impl Render for Gui {
                 ),
             )
             .on_drop(cx.listener(|g, paths: &ExternalPaths, w, cx| {
-                if g.locked() {
+                if g.locked() || g.photo_fullscreen() {
                     return;
                 }
                 if let Some(path) = paths.paths().first() {

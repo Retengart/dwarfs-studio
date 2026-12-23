@@ -258,6 +258,18 @@ pub(super) fn read_command(
         if stop.load(Ordering::Relaxed) {
             return Err(message(Key::Cancelled).into());
         }
+        if let Some(peak) = pack.as_mut().and_then(|p| p.sample_peak_kib.as_mut())
+            && let Ok(status) = std::fs::read_to_string(format!("/proc/{}/status", child.0.id()))
+            && let Some(kib) = status.lines().find_map(|line| {
+                line.strip_prefix("VmHWM:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        {
+            *peak = (*peak).max(kib);
+        }
         let mut finished = child.0.try_wait().map_err(|e| e.to_string())?;
         let mut has_data = false;
         let mut eof = false;

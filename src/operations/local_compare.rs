@@ -40,10 +40,19 @@ fn stable(before: &Stat, after: &Stat) -> bool {
 fn walk(
     root: &Path,
     stop: &AtomicBool,
+    record: impl FnMut(&Path, [u8; 32], u64) -> Result<()>,
+) -> Result<()> {
+    walk_selected(root, stop, |_, _| Ok(true), record)
+}
+
+pub(super) fn walk_selected(
+    root: &Path,
+    stop: &AtomicBool,
+    mut include: impl FnMut(&Path, &Stat) -> Result<bool>,
     mut record: impl FnMut(&Path, [u8; 32], u64) -> Result<()>,
 ) -> Result<()> {
     walk_entries(root, stop, |path, stat, pinned| {
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || !include(path, stat)? {
             return Ok(());
         }
 
@@ -74,7 +83,16 @@ fn walk(
 pub(super) fn walk_entries(
     root: &Path,
     stop: &AtomicBool,
+    visit: impl FnMut(&Path, &Stat, &std::os::fd::OwnedFd) -> Result<()>,
+) -> Result<()> {
+    walk_with_directories(root, stop, visit, |_| Ok(()))
+}
+
+pub(super) fn walk_with_directories(
+    root: &Path,
+    stop: &AtomicBool,
     mut visit: impl FnMut(&Path, &Stat, &std::os::fd::OwnedFd) -> Result<()>,
+    mut finish: impl FnMut(std::os::fd::BorrowedFd<'_>) -> Result<()>,
 ) -> Result<()> {
     let root = openat2(
         CWD,
@@ -95,6 +113,7 @@ pub(super) fn walk_entries(
             if !stable(before, &dir.stat().map_err(|e| e.to_string())?) {
                 return Err(changed(&path));
             }
+            finish(dir.fd().map_err(|e| e.to_string())?)?;
             stack.pop();
             path.pop();
             continue;

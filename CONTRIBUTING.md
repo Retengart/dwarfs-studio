@@ -4,7 +4,7 @@ DwarFS Studio is a Rust library and a Linux desktop executable in one package. T
 
 ## Local setup
 
-Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.14, a C compiler and the system packages in the [CI setup](.github/actions/setup/action.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
+Install a Rust toolchain compatible with [Cargo.toml](Cargo.toml), mise 2026.12.16, a C compiler and the system packages in the [CI setup](.github/actions/setup/action.yml). Review mise.toml, mise.lock and the scripts before trusting a checkout.
 
 ```sh
 rustup component add clippy rustfmt llvm-tools-preview

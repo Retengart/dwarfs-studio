@@ -5,7 +5,7 @@ Run from the repo root after cargo fetch --locked for each revision:
 
 Requires rustup, Xvfb, xauth, xdotool, ImageMagick, Vulkan and system DwarFS.
 Close competing loads. All instrumentation, image data and builds are temporary.
-Coordinates target the English 1120 x 744 UI and gpui-fast 0.1.23. Revalidate
+Coordinates target the English 1120 x 744 UI and gpui-fast 0.1.24. Revalidate
 them after layout changes. Never ship these binaries: a fake compression
 producer streams ten updates a second with a diagnostic every 2.5 seconds.
 
@@ -34,7 +34,7 @@ def build(source, work):
         registry = (
             Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
         )
-        shutil.copytree(next(registry.glob("*/gpui-fast-0.1.23")), gpui)
+        shutil.copytree(next(registry.glob("*/gpui-fast-0.1.24")), gpui)
         path = gpui / "src/fast/stats.rs"
         gate = '#[cfg(any(test, feature = "test-support"))]'
         head, tail = path.read_text().split("impl TaffyLayoutEngine {", 1)

@@ -1,4 +1,13 @@
 //! Consume mkdwarfs ASCII redraws incrementally, before they can evict diagnostics.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SourceChecks {
+    pub regular_files: u64,
+    pub mode_differences: u64,
+    pub uid_differences: u64,
+    pub gid_differences: u64,
+    pub mtime_differences: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PackMetrics {
     pub original: String,
@@ -14,6 +23,9 @@ pub struct PackMetrics {
     pub speed: String,
     pub image_bytes: Option<u64>,
     pub(super) published: Option<std::sync::Arc<(std::path::PathBuf, super::ImageStamp)>>,
+    pub(super) trial: Option<std::sync::Arc<super::trial::Trial>>,
+    pub source_checks: Option<SourceChecks>,
+    pub checking_source: bool,
     pub verify: bool,
     pub pack_time: std::time::Duration,
 }
@@ -41,6 +53,7 @@ impl PackMetrics {
 #[derive(Default)]
 pub(super) struct PackProgress {
     pub metrics: PackMetrics,
+    pub sample_peak_kib: Option<u64>,
     pub percent: Option<u8>,
     pending: Vec<u8>,
     screen: bool,

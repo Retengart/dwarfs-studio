@@ -177,6 +177,15 @@ impl Gui {
                             })),
                     );
                 }
+                body = body.child(
+                    Button::new("verify-manifest")
+                        .outline()
+                        .label(l.text(Key::VerifyManifest))
+                        .disabled(self.locked())
+                        .on_click(
+                            cx.listener(|g, _, w, cx| g.pick(picker::Target::Manifest, w, cx)),
+                        ),
+                );
             }
             Panel::Preview => {
                 body = body.child(
@@ -292,14 +301,30 @@ impl Gui {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(l.text(if edit == Edit::Set {
+                    .child(l.text(if edit == Edit::Unmount {
+                        Key::UnmountSelected
+                    } else if edit == Edit::Set {
                         Key::ConfirmWrite
                     } else {
                         Key::ConfirmDelete
                     })),
             )
-            .child(self.state.field(Field::LocalPath).to_owned())
-            .child(self.state.field(Field::Attribute).to_owned())
+            .when(edit == Edit::Unmount, |r| {
+                r.child(
+                    div().max_h(px(240.)).overflow_y_scrollbar().child(
+                        self.state
+                            .selected_mounts
+                            .keys()
+                            .map(|p| format!("{p:?}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                )
+            })
+            .when(edit != Edit::Unmount, |r| {
+                r.child(self.state.field(Field::LocalPath).to_owned())
+                    .child(self.state.field(Field::Attribute).to_owned())
+            })
             .child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -320,6 +345,10 @@ impl Gui {
                             .label(l.text(Key::Confirm))
                             .on_click(cx.listener(|g, _, w, cx| {
                                 if let Some(edit) = g.confirm.take() {
+                                    if edit == Edit::Unmount {
+                                        g.start(w, cx, State::unmount_selected);
+                                        return;
+                                    }
                                     let value = (edit == Edit::Set)
                                         .then(|| g.value.read(cx).value().to_string());
                                     g.start(w, cx, |s| s.edit_attribute(value));

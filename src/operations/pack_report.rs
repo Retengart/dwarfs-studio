@@ -52,6 +52,8 @@ impl PackMetrics {
             serde_json::to_writer_pretty(report, &serde_json::json!({
                 "image_sha256": hash, "image_bytes": self.image_bytes,
                 "integrity_check_passed": self.verify.then_some(true),
+                "regular_file_sha256_check_passed": self.source_checks.as_ref().filter(|c| c.regular_files > 0).map(|_| true),
+                "source_checks": self.source_checks,
                 "pack_seconds": self.pack_time.as_secs_f64(), "elapsed_seconds": elapsed.as_secs_f64(),
                 "source_size": self.original, "files": self.files, "blocks": self.blocks,
                 "duplicate_files": self.duplicate_files, "dedup_saved": self.dedup_saved,

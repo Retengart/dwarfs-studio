@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-dwarfs;
+X-KDE-RequiredNumberOfUrls=2
+X-KDE-Protocol=file
+Actions=Compare;
+
+[Desktop Action Compare]
+Name=Compare in DwarFS Studio
+Name[ru]=Сравнить в DwarFS Studio
+Exec=dwarfs-studio --compare %F

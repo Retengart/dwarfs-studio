@@ -243,7 +243,7 @@ def flows(binary, work):
         ui.control(303, 48, 57, 19, "SHA-256 comparison")
         ui.control(289, 265, 85, 19, "second image rows")
         ui.click(331, 58)
-        ui.control(497, 594, 120, 22, "last comparison row")
+        ui.control(667, 135, 120, 22, "comparison summary")
         ui.click(1000, 64)  # Copy the current report
         check_report(run("xclip", "-o", "-selection", "clipboard"), other, image)
         print("Verified SHA-256 comparison totals and all differences", flush=True)

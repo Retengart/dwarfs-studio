@@ -12,7 +12,7 @@ The AppImage contains the same notices under `usr/share/doc/dwarfs-studio/` insi
 
 The Linux binary archive includes `DEPENDENCY_LICENSES.txt` under `share/doc/dwarfs-studio/`. It is generated from the locked Linux dependency graph using cargo-about and [about.toml](https://github.com/Retengart/dwarfs-studio/blob/main/about.toml). The source archive includes Cargo.lock and the configuration used to generate those notices.
 
-[GPUI Kit](https://crates.io/crates/gpui-kit/1.0.0) and [GPUI Fast](https://crates.io/crates/gpui-fast/0.1.23) are distributed under Apache-2.0. See `GPUI-FAST-LICENSE` for the upstream Zed Industries and Longbridge notices. The bundled GPUI Kit icon set includes Lucide and Feather icons. See `LICENSE-LUCIDE` for the ISC and MIT notices.
+[GPUI Kit](https://crates.io/crates/gpui-kit/1.1.0) and [GPUI Fast](https://crates.io/crates/gpui-fast/0.1.24) are distributed under Apache-2.0. See `GPUI-FAST-LICENSE` for the upstream Zed Industries and Longbridge notices. The bundled GPUI Kit icon set includes Lucide and Feather icons. See `LICENSE-LUCIDE` for the ISC and MIT notices.
 
 To obtain the corresponding source of the Rust dependencies, extract the matching source archive and run `cargo vendor --locked vendor` from its root. This downloads dependency sources at the revisions specified by Cargo.lock. The packaged license notices and upstream license terms remain applicable.
 

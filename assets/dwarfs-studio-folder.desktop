@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+X-KDE-Submenu=DwarFS Studio
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Protocol=file
+Actions=Create;Profile;Analyze;
+
+[Desktop Action Create]
+Name=Create image…
+Name[ru]=Создать образ…
+Icon=io.github.Retengart.DwarfsStudio
+Exec=dwarfs-studio --create %f
+
+[Desktop Action Profile]
+Name=Create with last profile…
+Name[ru]=Создать с последним профилем…
+Exec=dwarfs-studio --profile %f
+
+[Desktop Action Analyze]
+Name=Analyze folder
+Name[ru]=Анализировать каталог
+Exec=dwarfs-studio --analyze %f

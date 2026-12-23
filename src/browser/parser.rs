@@ -157,8 +157,8 @@ struct Node<'a, 's> {
 }
 
 impl<'de> DeserializeSeed<'de> for Node<'_, '_> {
-    type Value = bool;
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_map(self)
     }
 }
@@ -181,11 +181,11 @@ enum Field {
 }
 
 impl<'de> Visitor<'de> for Node<'_, '_> {
-    type Value = bool;
+    type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("DwarFS inode")
     }
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<bool, M::Error> {
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         let index = self.index;
         let start = index.rows.outline.len();
         let mut seen = 0u16;
@@ -198,7 +198,7 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
         let mut gid: Option<u64> = None;
         let mut mtime: Option<serde_json::Number> = None;
         let mut target: Option<String> = None;
-        let mut children = None;
+        let mut has_children = false;
         while let Some(field) = map.next_key::<Field>()? {
             if matches!(field, Field::Other) {
                 map.next_value::<IgnoredAny>()?;
@@ -223,28 +223,29 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
                     if self.depth > 0 {
                         index.put(start, Entry::default())?;
                     }
-                    children = Some(map.next_value_seed(Children(Node {
+                    has_children = true;
+                    map.next_value_seed(Children(Node {
                         index,
                         depth: self.depth + 1,
-                    }))?);
+                    }))?;
                 }
                 Field::Other => unreachable!(),
             }
         }
         let kind = kind.ok_or_else(|| Error::missing_field("type"))?;
         let directory = kind == "directory";
-        if directory != children.is_some() || (self.depth == 0 && !directory) {
+        if directory != has_children || (self.depth == 0 && !directory) {
             return Err(Error::custom("invalid directory"));
         }
         if self.depth == 0 {
-            return Ok(false);
+            return Ok(());
         }
         if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0', '\u{fffd}']) {
             return Err(Error::custom("invalid path component"));
         }
         let modestring = mode.filter(|m| m.len() <= 16 && m.bytes().all(|c| c.is_ascii_graphic()));
-        // Pattern extraction skips empty directories.
-        let selectable = children.unwrap_or(matches!(kind.as_str(), "file" | "link"));
+        // Studio restores selected directories that the pattern engine omits.
+        let selectable = directory || matches!(kind.as_str(), "file" | "link");
         let extra = if uid.is_some() || gid.is_some() || mtime.is_some() || target.is_some() {
             use sha2::{Digest, Sha256};
             Some(Box::new(
@@ -269,32 +270,32 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
             modestring: modestring.map(String::into_boxed_str),
         };
         index.put(start, entry)?;
-        Ok(selectable)
+        Ok(())
     }
 }
 
 struct Children<'a, 's>(Node<'a, 's>);
 
 impl<'de> DeserializeSeed<'de> for Children<'_, '_> {
-    type Value = bool;
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_seq(self)
     }
 }
 impl<'de> Visitor<'de> for Children<'_, '_> {
-    type Value = bool;
+    type Value = ();
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("inode array")
     }
-    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<bool, S::Error> {
-        let mut any = false;
-        while let Some(selectable) = seq.next_element_seed(Node {
-            index: self.0.index,
-            depth: self.0.depth,
-        })? {
-            any |= selectable;
-        }
-        Ok(any)
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+        while seq
+            .next_element_seed(Node {
+                index: self.0.index,
+                depth: self.0.depth,
+            })?
+            .is_some()
+        {}
+        Ok(())
     }
 }
 

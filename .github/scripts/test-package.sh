@@ -80,6 +80,11 @@ for suffix in '' -bundled; do
     fi
     cmp "$root/assets/io.github.Retengart.DwarfsStudio.xml" "$binary/share/mime/packages/io.github.Retengart.DwarfsStudio.xml"
     desktop-file-validate "$binary/share/applications/io.github.Retengart.DwarfsStudio.desktop"
+    for menu in folder image compare; do
+        file=dwarfs-studio-$menu.desktop
+        test -x "$binary/share/kio/servicemenus/$file"
+        cmp "$root/assets/$file" "$binary/share/kio/servicemenus/$file"
+    done
     upx -t "$binary/bin/dwarfs-studio"
     edition=system
     if [[ -n $suffix ]]; then edition=bundled; fi

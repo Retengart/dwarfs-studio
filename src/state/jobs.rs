@@ -72,6 +72,7 @@ impl State {
             }
         }
         if !job.editing_queue
+            && job.pack_report.is_none()
             && let Some(pack) = &mut self.packing
         {
             pack.elapsed = pack.started.elapsed();
@@ -101,7 +102,15 @@ impl State {
         // and this poll. Never reinterpret errors or already published outputs.
         if stopped
             && let Ok(report) = &result
-            && (job.filter_only
+            && (self
+                .packing
+                .as_ref()
+                .is_some_and(|run| run.metrics.is_trial())
+                || matches!(
+                    report.details,
+                    Some(operations::ReportView::Trials | operations::ReportView::Lab { .. })
+                )
+                || job.filter_only
                 || matches!(report.publication, Some(operations::Publication::NoMatches))
                 || self.tree.is_some()
                 || self.pending_comparison.is_some()
@@ -111,6 +120,7 @@ impl State {
                         operations::ReportView::Diagnostics
                             | operations::ReportView::Duplicates
                             | operations::ReportView::Space
+                            | operations::ReportView::Usage
                             | operations::ReportView::Folder
                             | operations::ReportView::Filters
                     )
@@ -212,7 +222,9 @@ impl State {
         if !success {
             self.packing = None;
         }
-        if let Some(run) = report {
+        if let Some(run) = report
+            && !(success && run.metrics.is_trial())
+        {
             self.packing = Some(*run);
         }
         let used = self.used_image.take().filter(|_| success);

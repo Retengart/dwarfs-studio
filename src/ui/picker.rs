@@ -4,8 +4,12 @@ use gpui_kit::PathPromptOptions;
 
 #[derive(Clone)]
 pub(super) enum Target {
+    Preview(usize, String),
     OpenImage,
     CompareFolder,
+    Manifest,
+    ManifestFolder(String),
+    CompareHtml,
     CompareExport(bool),
     Field(Field),
     Report(Export),
@@ -39,15 +43,21 @@ impl Gui {
         let field = match &target {
             Target::OpenImage => Some(Field::Image),
             Target::Field(f) => Some(*f),
-            Target::CompareExport(_)
+            Target::Preview(..)
+            | Target::CompareExport(_)
+            | Target::CompareHtml
             | Target::FilterReport
             | Target::Report(_)
             | Target::PackReport
             | Target::Setting(_)
+            | Target::Manifest
+            | Target::ManifestFolder(_)
             | Target::CompareFolder => None,
         };
         let suggested = match &target {
+            Target::Preview(_, name) => name,
             Target::PackReport => "packing.json",
+            Target::CompareHtml => "comparison.html",
             Target::CompareExport(true) => "comparison.json",
             Target::CompareExport(false) => "comparison.csv",
             Target::FilterReport => "filters.jsonl",
@@ -57,18 +67,23 @@ impl Gui {
             Target::Report(Export::Sha256) => "checksums.txt",
             Target::OpenImage => self.state.field(Field::Image),
             Target::Field(f) => self.state.field(*f),
-            Target::Setting(_) | Target::CompareFolder => "",
+            Target::Setting(_)
+            | Target::Manifest
+            | Target::ManifestFolder(_)
+            | Target::CompareFolder => "",
         };
         let initial = PathBuf::from(suggested);
         let save = matches!(
             target,
-            Target::CompareExport(_)
+            Target::Preview(..)
+                | Target::CompareExport(_)
+                | Target::CompareHtml
                 | Target::FilterReport
                 | Target::PackReport
                 | Target::Report(_)
                 | Target::Field(Field::Archive | Field::Destination)
         );
-        let folder = matches!(target, Target::CompareFolder)
+        let folder = matches!(target, Target::CompareFolder | Target::ManifestFolder(_))
             || matches!(field, Some(Field::Mountpoint))
             || (field == Some(Field::Source) && !self.state.options().recompress);
         self.picking = true;
@@ -107,12 +122,22 @@ impl Gui {
                         gui.sync_output(window, cx);
                     }
                     Ok(Some(path)) => match target {
+                        Target::Preview(index, _) => {
+                            gui.start(window, cx, |s| s.export_preview(index, path))
+                        }
+                        Target::CompareHtml => gui.start(window, cx, |s| {
+                            s.comparison_view(ComparisonView::Html(path))
+                        }),
                         Target::CompareExport(json) => gui.start(window, cx, |s| {
                             s.filter_comparison(None, Some((path, json)))
                         }),
                         Target::PackReport => gui.start(window, cx, |s| s.export_pack(path)),
                         Target::FilterReport => {
                             gui.start(window, cx, |s| s.preview_filters(Some(path)))
+                        }
+                        Target::Manifest => gui.pick(Target::ManifestFolder(path), window, cx),
+                        Target::ManifestFolder(list) => {
+                            gui.start(window, cx, |s| s.verify_manifest(list, path))
                         }
                         Target::CompareFolder => gui.start(window, cx, |s| s.compare_folder(path)),
                         Target::Report(kind) => gui.start(window, cx, |s| s.export(kind, path)),

@@ -5,11 +5,15 @@ mod auto;
 pub(crate) mod diagnostics;
 pub(crate) mod duplicates;
 pub(crate) mod filters;
-pub(crate) use auto::choose_level;
+pub use auto::Goal;
+pub(crate) use auto::{benchmark, choose_level};
 pub(crate) mod compare;
+mod compare_views;
+pub(crate) use compare_views::text_changes;
 mod local_compare;
 pub(crate) use compare::compare_content;
 mod extract;
+pub(crate) use extract::verify_manifest;
 mod inspect;
 mod mount;
 mod pack;
@@ -25,12 +29,13 @@ pub use details::{DetailSection, size};
 pub(crate) use details::{exact, row};
 mod pack_progress;
 mod pack_report;
+pub(crate) mod trial;
 pub use pack_progress::PackMetrics;
 mod paths;
 pub(crate) use paths::{batch_image, batch_output, temporary_index, temporary_sort_file};
 mod preview;
 pub use preview::FilePreview;
-pub(crate) use preview::read_file;
+pub(crate) use preview::{MAX_FILE, export_file, read_file};
 mod process;
 mod tools;
 pub(crate) use tools::Tools;
@@ -118,20 +123,30 @@ pub enum ReportView {
     Diagnostics,
     Queue,
     Duplicates,
+    Usage,
     Filters,
     Comparison {
         filter: Option<u8>,
         selectable: [bool; 2],
+        counts: [u64; 4],
     },
     Trials,
+    Lab {
+        recommended: Option<Goal>,
+    },
     Space,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Publication {
     Image(PathBuf),
-    // None means extraction succeeded but the engine could not supply counts.
-    Extraction(Option<(u64, u64)>),
+    Extraction {
+        // None means extraction succeeded but the engine could not supply counts.
+        skipped: Option<(u64, u64)>,
+        restored: u64,
+        verified: Option<u64>,
+        archive_warning: bool,
+    },
     NoMatches,
 }
 
@@ -350,6 +365,28 @@ impl Operation {
             } => {
                 let mut cmd = Command::new("dwarfsextract");
                 extract::extract_args(&mut cmd, tools, pattern, image, output)?;
+                if tools.options.archive.is_empty() {
+                    let o = &tools.options;
+                    if o.directories_only {
+                        return Ok(format!(
+                            "{}: {image:?} → {output:?} {:?}",
+                            message(Key::ExtractDirectoriesOnly),
+                            tools.patterns
+                        ));
+                    }
+                    let mut preview = format!("{cmd:?}");
+                    for (enabled, key) in [
+                        (o.verify_extract, Key::ExtractVerify),
+                        (o.private_extract, Key::ExtractPrivate),
+                        (o.reset_times, Key::ExtractResetTimes),
+                    ] {
+                        if enabled {
+                            preview.push('\n');
+                            preview.push_str(message(key));
+                        }
+                    }
+                    return Ok(preview);
+                }
                 cmd
             }
             Self::Mount { image, mountpoint } => {

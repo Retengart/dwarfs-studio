@@ -116,7 +116,7 @@ impl Settings {
 impl Gui {
     fn update_offset(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.set_image_offset(value) {
-            self.reset_tree_view();
+            self.reset_tree_view(cx);
             self.search
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.sync_output(window, cx);
@@ -130,7 +130,7 @@ impl Gui {
             }
         });
         if changed {
-            self.reset_tree_view();
+            self.reset_tree_view(cx);
             self.search
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.sync_output(window, cx);
@@ -206,15 +206,27 @@ impl Gui {
                 }
             }
             Page::Inspect => choices.push((Key::AdvChecksum, CHECKSUMS, o.checksum.as_str())),
-            Page::Extract => choices.push((
-                Key::AdvFormat,
-                FORMATS,
+            Page::Extract => {
                 if o.archive.is_empty() {
-                    FORMATS[0]
-                } else {
-                    &o.archive
-                },
-            )),
+                    switches.push((Key::ExtractDirectoriesOnly, o.directories_only));
+                    if !o.directories_only {
+                        switches.push((Key::ExtractVerify, o.verify_extract));
+                        switches.push((Key::ExtractPrivate, o.private_extract));
+                        switches.push((Key::ExtractResetTimes, o.reset_times));
+                    }
+                }
+                if !o.directories_only || !o.archive.is_empty() {
+                    choices.push((
+                        Key::AdvFormat,
+                        FORMATS,
+                        if o.archive.is_empty() {
+                            FORMATS[0]
+                        } else {
+                            &o.archive
+                        },
+                    ));
+                }
+            }
             Page::Mount => {
                 choices.push((Key::AdvMlock, MLOCK, o.mlock.as_str()));
                 choices.push((Key::AdvTidy, TIDY, o.tidy_strategy.as_str()));
@@ -293,6 +305,10 @@ impl Gui {
                     .disabled(busy)
                     .on_change(cx.listener(move |gui, on: &bool, _, cx| {
                         gui.state.edit_options(|o| match key {
+                            Key::ExtractDirectoriesOnly => o.directories_only = *on,
+                            Key::ExtractVerify => o.verify_extract = *on,
+                            Key::ExtractPrivate => o.private_extract = *on,
+                            Key::ExtractResetTimes => o.reset_times = *on,
                             Key::AdvRemoveHeader => o.remove_header = *on,
                             Key::AdvRebuild => o.rebuild_metadata = *on,
                             Key::AdvChangeBlock => o.change_block_size = *on,
@@ -331,7 +347,9 @@ impl Gui {
                 | Key::AdvMountUid
                 | Key::AdvMountGid
                 | Key::AdvMountBlock => state.page == Page::Mount,
-                Key::AdvDiskWriters => state.page == Page::Extract && o.archive.is_empty(),
+                Key::AdvDiskWriters => {
+                    state.page == Page::Extract && o.archive.is_empty() && !o.directories_only
+                }
                 Key::AdvArchiveFilter | Key::AdvArchiveLevel => {
                     state.page == Page::Extract && !o.archive.is_empty()
                 }
@@ -503,6 +521,9 @@ impl Gui {
                                     gui.state.options().profile(),
                                 );
                                 gui.save_library(window, cx, move |lib| {
+                                    if !profile.1.recompress {
+                                        lib.last_profile = Some(name.clone());
+                                    }
                                     lib.profiles.insert(name, profile);
                                 });
                             })),
@@ -543,6 +564,12 @@ impl Gui {
                                 if let Some((level, options)) =
                                     gui.library.profiles.get(&load).cloned()
                                 {
+                                    if !options.recompress {
+                                        let name = load.clone();
+                                        gui.save_library(window, cx, move |lib| {
+                                            lib.last_profile = Some(name)
+                                        });
+                                    }
                                     gui.set_profile(load.clone(), level, options, window, cx);
                                 }
                             })),
@@ -557,6 +584,9 @@ impl Gui {
                                 let delete = delete.clone();
                                 gui.save_library(window, cx, move |lib| {
                                     lib.profiles.remove(&delete);
+                                    if lib.last_profile.as_ref() == Some(&delete) {
+                                        lib.last_profile = None;
+                                    }
                                 });
                             })),
                     ),

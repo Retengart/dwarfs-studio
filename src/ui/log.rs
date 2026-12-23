@@ -2,17 +2,36 @@ use super::*;
 use crate::operations::{DetailSection, ReportView};
 use gpui_kit::{ClipboardItem, component::progress::Progress};
 
+#[cfg(test)]
 pub(super) fn filtered(output: &str, query: &str) -> SharedString {
+    filter_rows(output, query, false)
+}
+
+fn filter_rows(output: &str, query: &str, usage: bool) -> SharedString {
     if query.is_empty() {
         return output.to_owned().into();
     }
     let needle = unicase::UniCase::new(query).to_folded_case();
     let mut matched = String::new();
-    for line in output
-        .lines()
-        .filter(|s| unicase::UniCase::new(s).to_folded_case().contains(&needle))
-    {
+    // Usage headings distinguish extension, directory and filename search actions.
+    let mut heading = None;
+    for line in output.lines() {
+        if usage && line.ends_with('\t') {
+            heading = Some(line);
+        }
+        if !unicase::UniCase::new(line)
+            .to_folded_case()
+            .contains(&needle)
+        {
+            continue;
+        }
         if !matched.is_empty() {
+            matched.push('\n');
+        }
+        if let Some(header) = heading.take()
+            && header != line
+        {
+            matched.push_str(header);
             matched.push('\n');
         }
         matched.push_str(line);
@@ -119,11 +138,12 @@ impl OutputPanel {
         self.query.clone_from(&query);
         let source = self.report_source.clone();
         let json = self.details == Some(ReportView::Image(DetailSection::Json));
+        let usage = self.details == Some(ReportView::Usage);
         if source.len() <= PAGE_BYTES {
             let shown = if query.is_empty() {
                 source
             } else {
-                filtered(&source, &query)
+                filter_rows(&source, &query, usage)
             };
             self.set_report(shown, vec![], window, cx);
             return;
@@ -139,7 +159,7 @@ impl OutputPanel {
                     let shown = if query.is_empty() {
                         source
                     } else {
-                        filtered(&source, &query)
+                        filter_rows(&source, &query, usage)
                     };
                     let ranges = pages(&shown, json);
                     (shown, ranges)
@@ -219,7 +239,40 @@ impl Render for OutputPanel {
         });
         let body = if details && self.details != Some(ReportView::Image(DetailSection::Json)) {
             let mut rows = v_flex().w_full();
+            if self.details == Some(ReportView::Usage)
+                && self.query.is_empty()
+                && self.report_page == 0
+            {
+                rows = rows.child(treemap::chart(self.report_text(), &owner, window, cx));
+            }
+            if let Some(ReportView::Comparison { counts, .. }) = self.details {
+                let total = counts.iter().sum::<u64>().max(1) as f32;
+                let mut summary = h_flex().flex_wrap().gap_3().p_3();
+                for (i, key) in [
+                    Key::DiffRight,
+                    Key::DiffLeft,
+                    Key::DiffModified,
+                    Key::DiffSame,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    summary = summary.child(
+                        v_flex()
+                            .gap_1()
+                            .min_w(px(120.))
+                            .flex_1()
+                            .child(format!("{}  {}", l.text(key), counts[i]))
+                            .child(
+                                Progress::new(("diff-bar", i))
+                                    .value(100. * counts[i] as f32 / total),
+                            ),
+                    );
+                }
+                rows = rows.child(summary);
+            }
             let mut last_parent = "";
+            let mut group = "";
             for (position, line) in self.report_text().lines().enumerate() {
                 let (key, value) = line.split_once('\t').unwrap_or(("", line));
                 // Keep full paths in the searchable and copyable report. Only group
@@ -260,11 +313,58 @@ impl Render for OutputPanel {
                     last_parent = "";
                     value
                 };
+                if comparison
+                    && self.query.is_empty()
+                    && [
+                        Key::DiffRight,
+                        Key::DiffLeft,
+                        Key::DiffModified,
+                        Key::DiffSame,
+                    ]
+                    .into_iter()
+                    .any(|k| key == l.text(k))
+                    && value.parse::<u64>().is_ok()
+                {
+                    continue;
+                }
+                let changed = if comparison && key == l.text(Key::DiffModified) {
+                    value
+                        .rsplit_once("  [")
+                        .filter(|(name, _)| gui.state.comparison_text(name))
+                        .map(|(name, _)| name.to_string())
+                } else {
+                    None
+                };
+                if value.is_empty() {
+                    group = key;
+                }
+                let entry = if self.details == Some(ReportView::Usage) && key.ends_with('%') {
+                    serde_json::from_str::<String>(value)
+                        .ok()
+                        .filter(|v| !v.is_empty() && v != "/")
+                        .map(|name| {
+                            if group == l.text(Key::UsageType) {
+                                format!("ext:{name}")
+                            } else if group == l.text(Key::TreeLargestFolders) {
+                                format!("{name}/")
+                            } else {
+                                name
+                            }
+                        })
+                } else {
+                    None
+                };
                 let emphasis = match self.details {
                     Some(ReportView::Comparison { .. }) => {
                         key == l.text(Key::DiffResult) || key == l.text(Key::DiffStatus)
                     }
-                    Some(ReportView::Trials) => key == l.text(Key::AutoSelected),
+                    Some(ReportView::Trials | ReportView::Lab { .. }) => {
+                        key == l.text(Key::AutoSelected)
+                            || key == l.text(Key::LabPick)
+                            || operations::Goal::ALL
+                                .iter()
+                                .any(|goal| key == l.text(goal.key()))
+                    }
                     _ => false,
                 };
                 rows = rows.child(
@@ -295,14 +395,44 @@ impl Render for OutputPanel {
                                     FontWeight::MEDIUM
                                 })
                                 .child(value.to_owned()),
-                        ),
+                        )
+                        .when_some(changed, |r, name| {
+                            r.child(
+                                Button::new(("diff-text", position))
+                                    .xsmall()
+                                    .label(l.text(Key::DiffText))
+                                    .disabled(gui.locked())
+                                    .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                        g.start(w, cx, |s| {
+                                            s.comparison_view(ComparisonView::Text(name.clone()))
+                                        })
+                                    })),
+                            )
+                        })
+                        .when_some(entry, |r, name| {
+                            r.child(
+                                Button::new(("usage-path", position))
+                                    .xsmall()
+                                    .icon(IconName::Search)
+                                    .disabled(gui.locked())
+                                    .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                        g.show_usage_path(name.clone(), w, cx)
+                                    })),
+                            )
+                        }),
                 );
             }
             if self.displayed.is_empty() {
                 rows = rows.child(div().p_3().child(l.text(Key::DetailEmpty)));
             }
             div()
-                .h(body_h)
+                .map(|r| {
+                    if comparison {
+                        r.flex_1().min_h_0()
+                    } else {
+                        r.h(body_h)
+                    }
+                })
                 .bg(cx.theme().background)
                 .overflow_y_scrollbar()
                 .child(rows)
@@ -346,14 +476,36 @@ impl Render for OutputPanel {
                                 Some(ReportView::Diagnostics) => Key::Diagnostics,
                                 Some(ReportView::Queue) => Key::Queue,
                                 Some(ReportView::Duplicates) => Key::Duplicates,
+                                Some(ReportView::Usage) => Key::UsageTitle,
                                 Some(ReportView::Filters) => Key::FilterPreview,
                                 Some(ReportView::Comparison{..}) => Key::DiffTitle,
-                                Some(ReportView::Trials) => Key::AutoTitle,
+                                Some(ReportView::Trials | ReportView::Lab { .. }) => Key::AutoTitle,
                                 Some(ReportView::Space) => Key::SpaceTitle,
                                 Some(ReportView::Image(_)) => Key::ActionInfo,
                                 None => Key::Output,
                             })),
                     )
+                    .when_some(match gui.state.details {
+                        Some(ReportView::Lab { recommended }) if gui.state.page == Page::Pack
+                            && !gui.state.options().recompress && gui.state.details == self.details => recommended,
+                        _ => None,
+                    }, |r, goal| r.child(
+                        Button::new("apply-recommended")
+                            .small()
+                            .primary()
+                            .disabled(gui.locked())
+                            .label(l.text(Key::LabApply))
+                            .tooltip(l.text(goal.key()))
+                            .on_click(window.listener_for(&owner, move |g, _, w, cx| {
+                                if g.state.details != Some(ReportView::Lab { recommended: Some(goal) }) {
+                                    return;
+                                }
+                                g.apply_goal(goal, w, cx);
+                                g.expanded = false;
+                                g.log = false;
+                                cx.notify();
+                            }))
+                    ))
                     .when(self.report_ranges.len() > 1, |r| {
                         r.child(
                             Button::new("report-prev")
@@ -468,7 +620,11 @@ impl Render for OutputPanel {
             )
             .when(comparison, |panel| {
                 let mut actions = h_flex()
-                    .h(px(38.))
+                    .flex_row_dir(cx)
+                    .w_full()
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .py_2()
                     .gap_1();
                 for (id, key, filter) in [
                     ("diff-all", Key::DiffChanges, None),
@@ -490,6 +646,28 @@ impl Render for OutputPanel {
                             })),
                     );
                 }
+                if gui.state.comparison_content() {
+                    actions = actions.child(
+                        Button::new("renames")
+                            .xsmall()
+                            .outline()
+                            .label(l.text(Key::DiffRenames))
+                            .disabled(gui.locked())
+                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                g.start(w, cx, |s| s.comparison_view(ComparisonView::Renames))
+                            })),
+                    );
+                }
+                actions = actions.child(
+                    Button::new("html")
+                        .xsmall()
+                        .outline()
+                        .label("HTML")
+                        .disabled(gui.locked())
+                        .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                            g.pick(picker::Target::CompareHtml, w, cx)
+                        })),
+                );
                 for (id, json) in [("CSV", false), ("JSON", true)] {
                     actions = actions.child(
                         Button::new(id)
@@ -520,7 +698,7 @@ impl Render for OutputPanel {
                         );
                     }
                 }
-                panel.child(scrolling_row("comparison-actions", actions, cx))
+                panel.child(actions)
             })
             .when_some(section, |panel, active| {
                 let mut tabs = h_flex()
@@ -667,6 +845,15 @@ impl Gui {
                     })),
             )
     }
+}
+
+#[test]
+fn filtering_usage_retains_the_search_kind_for_each_matching_row() {
+    let expected =
+        "Types\t\n2 B  66%\t\"jpg\"\nFiles\t\n2 B  66%\t\"photo.jpg\"\n1 B  33%\t\"jpg_notes.txt\"";
+    let rows = format!("Folders\t\n3 B  100%\t\"/\"\n{expected}");
+    assert_eq!(filter_rows(&rows, "jpg", true).as_str(), expected);
+    assert_eq!(filter_rows(&rows, "Types", true).as_str(), "Types\t");
 }
 
 #[test]

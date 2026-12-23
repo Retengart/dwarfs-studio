@@ -23,7 +23,7 @@ impl Gui {
         if !self.tabs.contains(&page) {
             self.tabs.push(page);
         }
-        self.file_view = None;
+        self.clear_file(cx);
         self.state.packing = None;
         self.state.page = page;
         self.extract_tree = false;
@@ -65,7 +65,11 @@ impl Gui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.state.details;
         self.state.set_field(f, path);
+        if previous != self.state.details {
+            self.sync_output(window, cx);
+        }
         if f == Field::Source
             && let Some(image) = self.state.apply_archive_suggestion()
         {
@@ -96,6 +100,7 @@ impl Gui {
     }
 
     pub(super) fn search_tree(&mut self, query: String, cx: &mut Context<Self>) {
+        self.clear_file(cx);
         // Also stop a synchronous scan that has already passed the debounce.
         self.tree_search = None;
         if self.state.loading_tree() {
@@ -126,6 +131,7 @@ impl Gui {
                     return;
                 }
                 if matches!(result, browser::Action::ApplySearch(_)) {
+                    gui.clear_file(cx);
                     gui.tree_scroll = Default::default();
                 }
                 gui.state.update_browser(result);
@@ -135,10 +141,10 @@ impl Gui {
         self.tree_search = Some(TreeSearch { stop, _task: task });
     }
 
-    pub(super) fn reset_tree_view(&mut self) {
+    pub(super) fn reset_tree_view(&mut self, cx: &mut Context<Self>) {
         self.tree_search = None;
         self.tree_revision = self.tree_revision.wrapping_add(1);
-        self.file_view = None;
+        self.clear_file(cx);
         self.tree_scroll = Default::default();
     }
 
@@ -161,7 +167,7 @@ impl Gui {
         self.search.update(cx, |input, cx| {
             input.set_value(self.state.browser().query().to_owned(), window, cx)
         });
-        self.reset_tree_view();
+        self.reset_tree_view(cx);
     }
 
     pub(super) fn activate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,7 +200,7 @@ impl Gui {
         if self.locked() || !self.state.has_image() {
             return;
         }
-        self.reset_tree_view();
+        self.reset_tree_view(cx);
         self.extract_tree = self.state.page == Page::Extract;
         self.start(window, cx, State::load_tree);
         self.log = self.state.status == Status::Failed;

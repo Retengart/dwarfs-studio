@@ -4,6 +4,7 @@ pub(crate) mod budget;
 mod compare;
 mod parser;
 mod query;
+mod usage;
 pub use query::toolbar_query;
 mod storage;
 mod unique;
@@ -119,7 +120,7 @@ pub struct Browser {
     pub search_failed: bool,
     pub expansion_failed: bool,
     query: String,
-    visible: Indices,
+    visible: Arc<Indices>,
     matches: Arc<Indices>,
     expansion_charge: Reservation,
 }
@@ -143,7 +144,9 @@ impl Browser {
     }
 
     pub(crate) fn trim_inactive_view(&mut self) {
-        self.visible.trim();
+        if let Some(visible) = Arc::get_mut(&mut self.visible) {
+            visible.trim();
+        }
         if let Some(matches) = Arc::get_mut(&mut self.matches) {
             matches.trim();
         }
@@ -171,6 +174,43 @@ impl Browser {
             .map(|&i| self.pattern(i))
             .collect()
     }
+    /// Replay literal tree selections against the pinned image, including queued jobs.
+    pub(crate) fn visit_directories(
+        &self,
+        patterns: &[String],
+        stop: &AtomicBool,
+        mut visit: impl FnMut(&std::path::Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.over_limit {
+            return Err(message(Key::TreeLimit).to_owned());
+        }
+        let mut roots: BTreeSet<_> = patterns.iter().filter(|p| p.ends_with("/**")).collect();
+        let mut end = if patterns.is_empty() {
+            self.entries.outline.len()
+        } else {
+            0
+        };
+        for (index, row) in self.entries.outline.iter().enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(message(Key::Cancelled).into());
+            }
+            if !row.directory() {
+                continue;
+            }
+            if !roots.is_empty() && roots.remove(&self.pattern(index)?) {
+                end = end.max(self.entries.subtree_end(index));
+            }
+            if index < end {
+                visit(std::path::Path::new(&*self.entries.get(index)?.path))?;
+            } else if roots.is_empty() {
+                break;
+            }
+        }
+        if !roots.is_empty() {
+            return Err(message(Key::ComparisonChanged).into());
+        }
+        Ok(())
+    }
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -193,18 +233,22 @@ impl Browser {
     }
     pub(crate) fn pattern(&self, index: usize) -> Result<String, String> {
         let entry = self.entries.get(index)?;
+        Ok(Self::literal_pattern(&entry.path, entry.directory))
+    }
+
+    pub(crate) fn literal_pattern(path: &str, directory: bool) -> String {
         // Leading ':' prevents 'i:' in a filename enabling case-insensitive matching.
         let mut glob = String::from(":");
-        for c in entry.path.chars() {
+        for c in path.chars() {
             if matches!(c, '\\' | '*' | '?' | '[' | ']' | '{' | '}') {
                 glob.push('\\');
             }
             glob.push(c);
         }
-        if entry.directory {
+        if directory {
             glob.push_str("/**");
         }
-        Ok(glob)
+        glob
     }
 
     fn refresh(&mut self) -> Result<(), String> {
@@ -217,7 +261,7 @@ impl Browser {
             depth = entry.depth + u8::from(self.expanded.contains(&i));
             visible.push(i)?;
         }
-        self.visible = visible;
+        self.visible = Arc::new(visible);
         Ok(())
     }
 
@@ -485,6 +529,63 @@ impl Browser {
     pub fn visible_count(&self) -> usize {
         self.rows().len()
     }
+
+    /// Walk the current result order off the UI thread, sharing the charged index.
+    /// A reverse page ends just before `start`. Results always follow display order.
+    pub fn gallery_job(
+        &self,
+        start: usize,
+        reverse: bool,
+        limit: usize,
+        photos: bool,
+    ) -> impl FnOnce(&AtomicBool) -> Result<Vec<(usize, usize)>, String> + Send + use<> {
+        let rows = if self.query.is_empty() {
+            self.visible.clone()
+        } else {
+            self.matches.clone()
+        };
+        let entries = self.entries.clone();
+        move |stop| {
+            let mut result = Vec::new();
+            let mut cursor = start.min(rows.len());
+            while result.len() < limit && !stop.load(Ordering::Relaxed) {
+                if reverse {
+                    if cursor == 0 {
+                        break;
+                    }
+                    cursor -= 1;
+                }
+                let Some(&index) = rows.get(cursor) else {
+                    break;
+                };
+                let entry = entries.get(index as usize)?;
+                if entry.regular
+                    && entry
+                        .size
+                        .is_some_and(|size| size <= crate::operations::MAX_FILE)
+                    && (!photos
+                        || entry.path.rsplit_once('.').is_some_and(|(_, ext)| {
+                            ["png", "jpg", "jpeg", "webp", "gif"]
+                                .iter()
+                                .any(|e| ext.eq_ignore_ascii_case(e))
+                        }))
+                {
+                    result.push((cursor, index as usize));
+                }
+                if !reverse {
+                    cursor += 1;
+                }
+            }
+            if reverse {
+                result.reverse();
+            }
+            Ok(result)
+        }
+    }
+
+    pub fn is_selected(&self, index: usize) -> bool {
+        index < self.entries.outline.len() && self.checked(index)
+    }
     /// Returns `None` outside the current filtered or expanded view.
     ///
     /// # Errors
@@ -598,6 +699,18 @@ pub struct Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_only_must_not_report_an_unavailable_tree_as_empty() {
+        let stop = AtomicBool::new(false);
+        let empty = Browser::parse(br#"{"root":{"type":"directory","inodes":[]}}"#).unwrap();
+        let visit = |_: &std::path::Path| panic!("unexpected directory");
+        empty.visit_directories(&[], &stop, visit).unwrap();
+        assert_eq!(
+            Browser::limited().visit_directories(&[], &stop, visit),
+            Err(message(Key::TreeLimit).to_owned())
+        );
+    }
 
     #[test]
     fn cancellation_stops_inside_a_run_of_empty_directories() {
@@ -739,7 +852,7 @@ mod tests {
         tree.update(Action::Clear);
         tree.update(Action::Select(0));
         tree.update(Action::Select(3));
-        assert_eq!(tree.patterns().unwrap(), [":i:Dir/**"]);
+        assert_eq!(tree.patterns().unwrap(), [":i:Dir/**", ":empty/**"]);
     }
 
     #[test]
@@ -755,6 +868,46 @@ mod tests {
         let mut first = first;
         first.update(result);
         assert_eq!(first.row(0).unwrap().unwrap().name, "ΟΣ");
+    }
+
+    #[test]
+    fn gallery_follows_visible_search_order_and_skips_links_and_oversized_photos() {
+        let listing = br#"{"root":{"type":"directory","inodes":[
+            {"type":"directory","name":"dir","inodes":[
+                {"type":"file","name":"a.JPG","size":50},
+                {"type":"link","name":"b.jpg","size":20},
+                {"type":"file","name":"c.png","size":8388609},
+                {"type":"file","name":"d.txt","size":15},
+                {"type":"file","name":"e.webp","size":80}
+            ]},
+            {"type":"file","name":"f.gif","size":70}
+        ]}}"#;
+        for budget in [usize::MAX, 0] {
+            let mut tree = Browser::parse_with_budget(&listing[..], budget).unwrap();
+            let stop = AtomicBool::new(false);
+            assert_eq!(
+                tree.gallery_job(0, false, 6, true)(&stop).unwrap(),
+                [(1, 6)]
+            );
+            tree.update(Action::Search("type:file sort:size".into()));
+            let hits = tree.gallery_job(0, false, 2, true)(&stop).unwrap();
+            assert_eq!(hits, [(1, 5), (2, 6)]);
+            assert_eq!(
+                tree.gallery_job(3, false, 1, true)(&stop).unwrap(),
+                [(3, 1)]
+            );
+            assert_eq!(tree.gallery_job(3, true, 2, true)(&stop).unwrap(), hits);
+            assert_eq!(
+                tree.gallery_job(4, false, 1, false)(&stop).unwrap(),
+                [(4, 4)]
+            );
+            stop.store(true, Ordering::Relaxed);
+            assert!(
+                tree.gallery_job(0, false, 6, true)(&stop)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
@@ -884,6 +1037,7 @@ mod tests {
         }
         let png = image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255]));
         png.save(source.join("test.png"))?;
+        let original = fs::read(source.join("test.png"))?;
         Operation::Pack {
             source,
             output: image.clone(),
@@ -908,6 +1062,30 @@ mod tests {
             &stop,
         )?;
         assert!(matches!(preview, crate::operations::FilePreview::Image(pixels) if pixels == png));
+        // The gallery saves original bytes, never a texture or a re-encoded image.
+        // Replacing an image at the same path must invalidate an old preview.
+        let path = root.path().join("photo.png");
+        let mut export_tools = tools.clone();
+        export_tools.selected_image = tree.image_stamp;
+        let export = |source: &std::path::Path, output: &std::path::Path| {
+            crate::operations::export_file(
+                &export_tools,
+                source,
+                &properties.path,
+                &tree.pattern(index).unwrap(),
+                properties.size.unwrap(),
+                output,
+                &stop,
+            )
+        };
+        export(&image, &path)?;
+        assert_eq!(fs::read(&path)?, original);
+        assert!(export(&image, &path).is_err());
+        let copy = root.path().join("copy.dwarfs");
+        fs::copy(&image, &copy)?;
+        let stale = root.path().join("stale.png");
+        assert!(export(&copy, &stale).is_err());
+        assert!(!stale.exists());
         for path in ["folder/deep/ok", "*", "i:test"] {
             let index = tree
                 .entries

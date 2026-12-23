@@ -99,6 +99,37 @@ fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
             message(Key::ListPartial),
         );
     }
+    // The full archive stream includes timestamps that the JSON tree may omit.
+    let mut years = std::collections::BTreeMap::<String, u128>::new();
+    let mut dates=db.prepare("SELECT strftime('%Y',mtime,'unixepoch'),sa FROM files WHERE mtime IS NOT NULL AND sa IS NOT NULL").map_err(|e|e.to_string())?;
+    let mut data = dates.query([]).map_err(|e| e.to_string())?;
+    while let Some(item) = data.next().map_err(|e| e.to_string())? {
+        super::compare::check(stop)?;
+        if let Some(year) = item
+            .get::<_, Option<String>>(0)
+            .map_err(|e| e.to_string())?
+        {
+            *years.entry(year).or_default() +=
+                u128::from(item.get::<_, i64>(1).map_err(|e| e.to_string())? as u64);
+        }
+    }
+    if !years.is_empty() {
+        row(
+            &mut output,
+            message(Key::UsageYear),
+            message(Key::SpaceLogical),
+        );
+        if years.len() > 32 {
+            row(
+                &mut output,
+                message(Key::ScanCaution),
+                message(Key::ListPartial),
+            );
+        }
+        for (year, size) in years.iter().rev().take(32) {
+            row(&mut output, year, &format!("{size} B"));
+        }
+    }
     output.push_str(&lines);
     Ok(Report {
         publication: None,
@@ -142,4 +173,18 @@ fn shared_inodes_are_not_independent_duplicates() {
     let second = report(&files, &stop).unwrap();
     assert!(second.output.contains("Additional independent files\t1"));
     assert!(second.output.contains("Repeated logical data\t5 B"));
+}
+
+#[test]
+fn utc_year_totals_include_link_paths_and_skip_unknown_dates() {
+    let files = Files::new().unwrap();
+    files
+        .db
+        .execute_batch(
+            "INSERT INTO files(path,a,sa,hard,mtime) VALUES
+        (x'61',zeroblob(32),5,0,0),(x'62',zeroblob(32),5,1,1),(x'63',zeroblob(32),7,0,NULL)",
+        )
+        .unwrap();
+    let r = report(&files, &AtomicBool::new(false)).unwrap();
+    assert!(r.output.contains("1970\t10 B"));
 }
