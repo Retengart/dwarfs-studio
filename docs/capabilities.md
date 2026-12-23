@@ -13,7 +13,9 @@ This matrix covers Linux x86-64 with DwarFS 0.15.10. See the [user guide](usage.
 | Clean copy | Tested an image with a prefix. Studio preserved the original, removed the prefix, history and creation time, and checked integrity before publication |
 | Browse | Search and sort across collapsed folders. Tested both memory and disk indexes, including a synthetic million-file tree |
 | Duplicates | SHA-256 for regular files. Hard links are counted separately. Logical duplicate bytes do not predict physical space savings |
-| Compare | Regular file contents, symlink targets and available metadata. UID, GID and timestamps are compared only when the engine supplies them |
+| Compare | Image tree comparison covers symlink targets and available metadata. SHA-256 comparison with a folder or another image checks regular file contents by path, including hard link paths. It excludes directories, symlinks and metadata |
+| Restore | Full directory extraction after removing the source checks bytes, empty subdirectories, hard links, symlinks, mode and modification time. Selecting a parent can omit empty subdirectories. Unmatched patterns leave the destination free in directory, pax, gnutar, zip and 7zip modes |
+| Attributes | Read and edit local user attributes. Tests reject symlink targets and writes outside the user namespace. Image restoration can lose extended attributes and ACLs |
 | Export | CSV and JSON include all statuses. Tests cover special characters, formula prefixes, cancellation and existing files |
 | Extract changes | Tested a new hard link and a changed file with a literal asterisk. Selection requires a loaded image tree. The compared local folder remains unchanged |
 | Queue | Batch creation and verification, target conflicts, stopping on error, reopening and manual recovery of interrupted jobs |
