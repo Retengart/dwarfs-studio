@@ -15,7 +15,7 @@ Choose **Bundled** for the included DwarFS Universal 0.15.10 engine. Choose **Sy
 
 [Verify your download](docs/verification.md) before installing. The native packages install the same paths, so install only one edition.
 
-For **1.0.0-rc.1**, see the [release notes](docs/release-notes.md) and check [all releases](https://github.com/Retengart/dwarfs-studio/releases) for test builds. When upgrading, close Studio, update the same edition and review your [saved jobs](docs/usage.md#profiles-and-queue) before starting the queue.
+See the [1.0.0 release notes](docs/release-notes.md) for changes since 0.1.2 and RC1. When upgrading, close Studio, update the same edition and review your [saved jobs](docs/usage.md#profiles-and-queue) before starting the queue.
 
 | System or use case | File | How to start |
 | --- | --- | --- |

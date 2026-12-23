@@ -87,23 +87,35 @@ for edition in system bundled; do
     sleep 1
     install_package "${package[0]}"
     [[ $(installed_version "$name") == "$expected" ]]
-    sleep 1
-    remove_package "$name"
-    test ! -e "$binary"
-    sleep 1
-    install_package "/previous/$name-$previous-linux-x86_64.$ext"
-    [[ $(installed_version "$name") == "$previous-1" ]]
-    mkdir -p "$config"
-    install -m600 /fixtures/{library,queue}.json "$config/"
-    sha256sum "$config"/{library,queue}.json >/tmp/settings.sha256
-    sleep 1
-    install_package "${package[0]}"
-    [[ $(installed_version "$name") == "$expected" ]]
-    sha256sum --check /tmp/settings.sha256
-    for file in "$config"/{library,queue}.json; do
-        [[ $(stat -c %a "$file") == 600 ]]
+    for dir in /previous /previous/rc; do
+        from=$previous
+        installed="$previous-1"
+        if [[ $dir == /previous/rc ]]; then
+            [[ -d $dir ]] || continue
+            from=$(<"$dir/VERSION")
+            [[ -z $rc && $from =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.([1-9][0-9]*)$ ]]
+            [[ ${BASH_REMATCH[1]} == "$final" ]]
+            installed="$final~rc.${BASH_REMATCH[2]}-1"
+            if [[ $format == arch ]]; then installed="${final}rc${BASH_REMATCH[2]}-1"; fi
+        fi
+        sleep 1
+        remove_package "$name"
+        test ! -e "$binary"
+        sleep 1
+        install_package "$dir/$name-$from-linux-x86_64.$ext"
+        [[ $(installed_version "$name") == "$installed" ]]
+        mkdir -p "$config"
+        install -m600 /fixtures/{library,queue}.json "$config/"
+        sha256sum "$config"/{library,queue}.json >/tmp/settings.sha256
+        sleep 1
+        install_package "${package[0]}"
+        [[ $(installed_version "$name") == "$expected" ]]
+        sha256sum --check /tmp/settings.sha256
+        for file in "$config"/{library,queue}.json; do
+            [[ $(stat -c %a "$file") == 600 ]]
+        done
+        echo "Verified $name upgrade from $from to $version with profile and pending jobs intact"
     done
-    echo "Verified $name upgrade from $previous to $version with profile and pending jobs intact"
     case "$format" in
         deb) conflict=(apt-get --simulate --no-remove install "${rival[0]}") ;;
         rpm) conflict=(rpm --test -i "${rival[0]}") ;;

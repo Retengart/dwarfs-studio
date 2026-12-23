@@ -1,13 +1,13 @@
 # Verify a release
 
-Obtain Cosign 3.1.7 from a trusted source. Determine the repository owner, repository name and tag independently of the download. This example verifies the System archive for v1.0.0-rc.1. For a different download, set the tag and file name to match it.
+Obtain Cosign 3.1.7 from a trusted source. Determine the repository owner, repository name and tag independently of the download. This example verifies the System archive for v1.0.0. For a different download, set the tag and file name to match it.
 
 Download the desired file and the adjacent file ending in `.sigstore.json`. Run the following in Bash from the download directory.
 
 ```bash
 set -euo pipefail
 REPO=Retengart/dwarfs-studio
-tag=v1.0.0-rc.1
+tag=v1.0.0
 file="dwarfs-studio-${tag#v}-linux-x86_64.tar.gz"
 cosign verify-blob "$file" \
   --bundle "$file.sigstore.json" \
