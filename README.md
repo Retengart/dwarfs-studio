@@ -48,7 +48,11 @@ For the self-contained DwarFS toolchain use `mise run build:bundled` and start `
 
 ## Working with images
 
-See the [capability and compatibility matrix](docs/capabilities.md) for verified scenarios and limits.
+Open an image in **Inspect** to browse it without mounting. Expand a folder, check the files you want and choose **Extract selection**. Studio restores their original paths in a new directory.
+
+![DwarFS Studio with the docs folder expanded, capabilities.md and usage.md selected, and the Extract selection button visible](docs/screenshots/selection-en.png)
+
+See the [guide to selective extraction](docs/usage.md#extract-and-mount) and the [capability and compatibility matrix](docs/capabilities.md) for verified scenarios and limits.
 
 - **Create** writes to a new owner-only file (0600). During packing, the progress view shows elapsed time and live mkdwarfs counters. **Analyze folder** scans the entire source before filters, without following symbolic links. Its searchable table shows logical and allocated sizes, potential metadata loss and read errors. Copy exports the filtered rows as tab-separated text. **Verify integrity before saving** is optional for both creation and recompression. Failure prevents publication. The final screen estimates savings and speed from rounded tool counters. **Save JSON with SHA-256** hashes the published image in Studio and writes a new private report without paths or command logs. Use **Log** for diagnostic messages. Privacy is on by default and omits command history, image creation time and metadata version history. With privacy off, new images still omit the command line. Recompression always removes inherited command history. File names, ownership, file times and contents can still identify people.
 - **Auto** tests levels 1, 4 and 7 on the same sample (up to 8 MiB from 32 files, one worker, private staging in `/dev/shm`). It applies the fastest level within 3% of the smallest sample image. Full results may differ. The default stays 7. Levels 8 and 9 remain manual. Use a directory with automatic compression and no filters, input list, hotness list, categories or header.
