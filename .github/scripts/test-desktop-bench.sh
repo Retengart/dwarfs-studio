@@ -7,7 +7,7 @@ mode=${2:-quick}
 scripts=$(realpath "$(dirname "$0")")
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
-unset WAYLAND_DISPLAY UPX
+unset WAYLAND_DISPLAY UPX LC_ALL LC_MESSAGES
 export XDG_RUNTIME_DIR="$work" HOME="$work" LANG=C.UTF-8
 if [[ -z ${VK_DRIVER_FILES:-} ]]; then
     for driver in /usr/share/vulkan/icd.d/lvp_icd{,.x86_64}.json; do

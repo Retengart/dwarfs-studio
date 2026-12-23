@@ -443,7 +443,9 @@ jobs:
         with:
           desktop: 'true'
       - run: bash .github/scripts/test-performance.sh release previous
+      # Tagged signing depends on the stable comparison, not exploratory measurements.
       - name: Compare UPX startup and measure scrolling in both editions
+        if: ${{ !inputs.package }}
         env:
           MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'quick' }}
         run: |
@@ -451,6 +453,7 @@ jobs:
           mise exec -- .github/scripts/test-desktop-bench.sh release "$MODE"
           mise exec -- scripts/scan-secrets.sh fs upx.json viewport-system.json viewport-bundled.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.package }}
         with:
           name: desktop-measurements
           path: |

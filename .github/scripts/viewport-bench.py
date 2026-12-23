@@ -111,7 +111,9 @@ def main():
     }
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        os.environ.pop("WAYLAND_DISPLAY", None)
+        # Fixed filename strips assume the English left-to-right layout.
+        for key in ("WAYLAND_DISPLAY", "LC_ALL", "LC_MESSAGES"):
+            os.environ.pop(key, None)
         os.environ.update(HOME=tmp, XDG_RUNTIME_DIR=tmp, LANG="C.UTF-8")
         tree = work / "tree"
         tree.mkdir()

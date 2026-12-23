@@ -25,7 +25,7 @@ bash .github/scripts/test-performance.sh /path/to/candidate-downloads previous
 
 ## UPX cost, scrolling and memory over time
 
-The CI performance job also publishes `desktop-measurements`. Use the same desktop environment as above with system Python, `python3-xlib` and the pinned UPX. Run from a writable directory with verified System and Bundled downloads.
+Outside tagged releases, the CI performance job also publishes `desktop-measurements` after a successful scan. Tagged releases retain the mandatory stable comparison and skip these exploratory runs. Use the same desktop environment as above with system Python, `python3-xlib` and the pinned UPX. Run from the checkout with verified System and Bundled downloads.
 
 ```sh
 mise exec -- .github/scripts/test-desktop-bench.sh /path/to/candidate-downloads quick
