@@ -23,7 +23,8 @@ The package task fetches the locked dependencies for all targets because cargo-a
 | `mise run build:bundled` | Verify Universal and build the compressed bundled executable |
 | `mise run test:bundled` | Run Clippy and Nextest with the embedded payload |
 | `mise run fmt` | Format the Rust sources |
-| `mise run secrets` | Scan tracked and non-ignored files with Betterleaks v2, with redaction and no provider validation |
+| `mise run secrets` | Check the Betterleaks policy and scan tracked and non-ignored files with redaction and no provider validation |
+| `mise run secrets:history` | Scan history reachable from HEAD, including merge patches and commit messages, in a full checkout |
 | `mise run lint` | Check formatting, compilation, Clippy, dependency usage, desktop entry, shell scripts and workflows |
 | `mise run test` | Run every test with Nextest |
 | `mise run test:unit` | Run without the DwarFS integration group |
@@ -51,6 +52,12 @@ The default `desktop` feature enables GPUI Kit with GPUI Fast. Run `cargo test -
 Use `uv run --no-project python scripts/benchmark-ui.py 043620c HEAD` on Linux to compare two trusted, committed revisions. The script documents dependencies and prints JSON Lines. Its temporary builds instrument GPUI Fast and replace the packer with a timed trace. Only the benchmark uses these binaries. Validate image creation separately with real DwarFS tools.
 
 Packing progress, file browsing and output have separate GPUI entities. The workspace holds the model and notifies the relevant view for local changes. Keep cached panel bounds explicit. Recheck the counts for the sidebar, tabs and status bar when changing the layout. The CPU draw timer does not measure GPU presentation.
+
+## Secret scanning
+
+The [project policy](.betterleaks.toml) extends the rules bundled with the pinned Betterleaks version. It checks home directories, literal credentials in settings and private filenames. Use `scripts/scan-secrets.sh fs PATH` to check a specific file, including an ignored file. The wrapper selects the config explicitly, disables inline allow markers and clears provider validation, analysis and ignore-file overrides. Keep real credentials out of fixtures and reports. The tests in the TOML file use synthetic values.
+
+CI checks the working tree, Git history, diagnostic reports and Studio downloads. Upstream source archives use a separate scan with built-in rules, pinned input digests and an exact list of expected finding locations. Never exempt the entire archive or a test directory to silence a finding.
 
 ## Before submitting
 

@@ -88,7 +88,7 @@ description = "Scan tracked and non-ignored project files with Betterleaks v2"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-unset BETTERLEAKS_VALIDATE BETTERLEAKS_ANALYZE
+scripts/scan-secrets.sh check
 if [[ $(git rev-parse --show-toplevel 2>/dev/null || true) == "$PWD" ]]; then
     git ls-files --cached --others --exclude-standard -z |
         while IFS= read -r -d "" path; do
@@ -97,5 +97,9 @@ if [[ $(git rev-parse --show-toplevel 2>/dev/null || true) == "$PWD" ]]; then
 else
     find . -mindepth 1 -maxdepth 1 ! -name target ! -name dist ! -name .git -print0
 fi |
-    xargs -0 -r betterleaks fs --redact --no-banner --no-color --jobs 3 --
+    xargs -0 -r scripts/scan-secrets.sh fs
 '''
+
+[tasks."secrets:history"]
+description = "Scan the complete history reachable from HEAD, including merge patches"
+run = "scripts/scan-secrets.sh history"

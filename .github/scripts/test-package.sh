@@ -2,6 +2,7 @@
 # Verify what users download, including the contents of both AppImages.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+scanner="$PWD/scripts/scan-secrets.sh"
 meta=$(cargo metadata --locked --format-version 1 --no-deps)
 version=$(jq -er '.packages[0].version' <<<"$meta")
 stage=$(mktemp -d)
@@ -16,7 +17,7 @@ release=$PWD
 root="dwarfs-studio-$version"
 shipped=("$root-source.tar.gz" "$root-linux-x86_64.tar.gz" "$root-linux-x86_64-bundled.tar.gz")
 # Every Studio-controlled byte is scanned, including the embedded executable.
-betterleaks fs "${shipped[@]}" ./*.{bin,AppImage,deb,rpm,pkg.tar.zst} SHA256SUMS --redact --no-banner --jobs 3
+"$scanner" fs "${shipped[@]}" ./*.{bin,AppImage,deb,rpm,pkg.tar.zst} SHA256SUMS
 for file in "${shipped[@]}" "$root-dwarfs-sources.tar.gz"; do
     tar -xmzf "$file" -C "$stage"
 done
@@ -31,6 +32,8 @@ cmp "$root/packaging/dwarfs.lock" "$vendor/dwarfs.lock"
     awk '$2 !~ /^dwarfs-universal-/ { print $1 "  " $2 }' dwarfs.lock | sha256sum --quiet --check -
     # Compare redacted finding locations only after every input hash matches.
     # Default rules still run on the entire vendor tree. Never upload this report.
+    unset BETTERLEAKS_VALIDATE BETTERLEAKS_ANALYZE BETTERLEAKS_IGNORE_FILE
+    unset BETTERLEAKS_CONFIG BETTERLEAKS_CONFIG_TOML
     report="$stage/vendor.json"
     rc=0
     betterleaks fs . --jobs 3 --silent --redact --output "$report" || rc=$?

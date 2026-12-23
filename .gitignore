@@ -1,8 +1,21 @@
 /target
 /dist
 
-/.env
-/.env.local
+.env
+.env.local
+.env.production
+.env.staging
+.env.development
+.env.test
+.env.*.local
+.npmrc
+.pypirc
+id_rsa
+id_ed25519
+id_ecdsa
+*.p12
+*.pfx
+*.key
 /mise.local.toml
 /coverage.lcov
 
