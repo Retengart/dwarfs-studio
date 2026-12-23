@@ -1,0 +1,43 @@
+name: Studio operations
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 6 * * 1'
+  pull_request:
+    paths:
+      - src/operations.rs
+      - src/operations/**
+      - src/advanced.rs
+      - .github/scripts/operations-bench.*
+      - .github/workflows/operations.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: operations-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          desktop: 'true'
+      - name: Verify round trips, content comparison and duplicate groups
+        run: |
+          rustfmt --edition 2024 --check .github/scripts/operations-bench.rs
+          python3 .github/scripts/operations-bench.py --full
+          mise exec -- scripts/scan-secrets.sh fs operations-bench
+          cat operations-bench/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operations-bench
+          path: operations-bench/
+          if-no-files-found: error
+          retention-days: 30

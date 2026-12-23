@@ -87,6 +87,9 @@ fn restoring_without_the_source_preserves_links_mode_and_modification_time()
     let image = root.path().join("backup.dwarfs");
     let output = root.path().join("restored");
     fs::create_dir(&source)?;
+    // A full restore must recover the directory layout even where no file
+    // would cause the extractor to recreate the parent directories.
+    fs::create_dir_all(source.join("nested/empty"))?;
     let file = source.join("program");
     fs::write(&file, b"binary\0payload")?;
     fs::hard_link(&file, source.join("alias"))?;
@@ -110,6 +113,7 @@ fn restoring_without_the_source_preserves_links_mode_and_modification_time()
     .run(&tools, &stop, &mut |_| {})?;
 
     let restored = output.join("program");
+    assert!(output.join("nested/empty").is_dir());
     let metadata = fs::symlink_metadata(&restored)?;
     let alias = fs::symlink_metadata(output.join("alias"))?;
     assert!(metadata.is_file() && alias.is_file());

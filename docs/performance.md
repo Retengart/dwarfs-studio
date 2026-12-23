@@ -23,6 +23,28 @@ Use an isolated Linux x86-64 runner with the [desktop test environment](../.gith
 bash .github/scripts/test-performance.sh /path/to/candidate-downloads previous
 ```
 
+## UPX cost, scrolling and memory over time
+
+Outside tagged releases, the CI performance job also publishes `desktop-measurements` after a successful scan. Tagged releases retain the mandatory stable comparison and skip these exploratory runs. Use the same desktop environment as above with system Python, `python3-xlib` and the pinned UPX. Run from the checkout with verified System and Bundled downloads.
+
+```sh
+mise exec -- .github/scripts/test-desktop-bench.sh /path/to/candidate-downloads quick
+```
+
+- `upx.json` compares the packed download with a copy unpacked by `upx -d`. Both variants have the same compiler options and PGO training. The test records file sizes, hashes, five alternating launches per variant after warmup and the same startup and RSS metrics as the release comparison. The unpacked copy is a benchmark input only.
+- `viewport-system.json` and `viewport-bundled.json` record the time from a synthetic wheel event until two strips of filename pixels change. Every pass scrolls down and back to the original rows. A missing update or an incorrect return position fails the run. The median and p95 include X11 communication and polling at roughly 2 ms intervals. They do not measure physical display latency or frame rate.
+- Each pass samples Studio RSS and proportional set size (PSS) after settling. Growth is the last sample minus a warmup pass. Shared memory, caches and allocator behavior can affect these values. Inspect the series before attributing growth to a leak.
+
+Quick runs use 10,000 files and three passes of 24 events. Scheduled and manual CI use `full` with 100,000 files and twenty passes of 120 events per edition. These comparisons report observations without applying the stable-release thresholds to UPX or scrolling.
+
+## Creation, restoration and content checks
+
+[Studio operations](../.github/workflows/operations.yml) runs a private benchmark module against the committed Rust library and system DwarFS. It uses a temporary export of HEAD and the release profile without GPUI, UPX or desktop PGO. The runner needs the pinned Rust toolchain, system DwarFS and working Bubblewrap. Run `python3 .github/scripts/operations-bench.py --full` for five rounds on 8,192 files or omit `--full` for two rounds on 512 files.
+
+The generated tree mixes random data, independent duplicate copies and repetitive text. Each round creates a level 1 image with integrity verification, extracts it, verifies the restored paths and bytes, then checks an equal-size edit, a removal and an addition by SHA-256. The duplicate scan verifies group, copy and byte totals. A wrong result fails the benchmark even if the command succeeded.
+
+The `operations-bench` artifact contains a summary and raw samples. Logical MiB/s divides the size of the original tree by elapsed operation time, even for comparisons that read two sources. It is not disk bandwidth. The sampler adds RSS across the Rust test process and its descendants using Linux `/proc` about every 5 ms plus sampling overhead. Shared pages may count twice and short peaks can be missed. Check the number of runs with observed child processes.
+
 ## Desktop profile-guided optimization
 
 Release packaging enables PGO on top of ThinLTO for System and Bundled. Run [Desktop PGO](../.github/workflows/pgo.yml) on a branch to compare portable binaries with and without PGO from the same commit. The workflow also runs on pull requests that change the PGO build or training scripts.

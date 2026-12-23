@@ -124,7 +124,9 @@ The selection buttons replace the selection in the chosen image with changed fil
 
 ## Extract and mount
 
-Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files. Empty directories cannot be selected individually.
+Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files.
+
+**Use Extract all to restore empty directories.** With DwarFS 0.15.10, selecting a parent folder or filtering by pattern can omit its empty subdirectories even when extraction succeeds. Check the directory layout before deleting the original.
 
 If the engine reports no matches for a pattern, Studio leaves the destination untouched. No folder or archive is created. The queue counts these jobs separately and continues. Check the pattern against the image tree before trying again.
 

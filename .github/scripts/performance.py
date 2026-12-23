@@ -106,8 +106,17 @@ def compare(edition, samples, tag):
     return failures
 
 
-def benchmark(work, tag, image, files, output):
-    report = {"baseline": tag, "files": files, "limits": LIMITS, "failures": []}
+def benchmark(work, tag, image, files, output, *, upx=False):
+    # Comparing a binary to its unpacked copy is observational. Release
+    # regression thresholds only apply to comparisons between builds.
+    report = {
+        "baseline": tag,
+        "files": files,
+        "limits": {} if upx else LIMITS,
+        "failures": [],
+    }
+    if upx:
+        report["candidate"] = "UPX"
     for edition in ("system", "bundled"):
         samples = {}
         for variant in ("baseline", "candidate"):
@@ -128,18 +137,23 @@ def benchmark(work, tag, image, files, output):
                 for key in LIMITS
             }
         report[edition] = samples
-        report["failures"].extend(compare(edition, samples, tag))
+        if not upx:
+            report["failures"].extend(compare(edition, samples, tag))
     Path(output).write_text(json.dumps(report, indent=2) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a") as out:
-            print(f"### Opening an image with {files:,} files", file=out)
+            title = "UPX startup cost" if upx else "Opening an image"
+            print(f"### {title} with {files:,} files", file=out)
             print(f"Median of {ROUNDS} measured runs after warmup.", file=out)
-            print(f"| Edition | Metric | {tag} | Candidate | Change |", file=out)
+            label = report.get("candidate", "Candidate")
+            print(f"| Edition | Metric | {tag} | {label} | Change |", file=out)
             print("|---|---|---:|---:|---:|", file=out)
             for edition in ("system", "bundled"):
-                for key in LIMITS:
-                    baseline = report[edition]["baseline"]["median"][key]
-                    candidate = report[edition]["candidate"]["median"][key]
+                for key in (*LIMITS, "bytes"):
+                    before = report[edition]["baseline"]
+                    after = report[edition]["candidate"]
+                    baseline = before[key] if key == "bytes" else before["median"][key]
+                    candidate = after[key] if key == "bytes" else after["median"][key]
                     delta = (candidate / baseline - 1) * 100
                     print(
                         f"| {edition} | {key} | {baseline:.2f} | {candidate:.2f} | {delta:+.1f}% |",
@@ -155,5 +169,8 @@ def check_regressions(failures):
 
 if __name__ == "__main__":
     work = Path(sys.argv[1])
-    failures = benchmark(work, sys.argv[2], fixture(work), 4096, "performance.json")
-    check_regressions(failures)
+    if sys.argv[2] == "--upx":
+        benchmark(work, "Unpacked", fixture(work), 4096, "upx.json", upx=True)
+    else:
+        failures = benchmark(work, sys.argv[2], fixture(work), 4096, "performance.json")
+        check_regressions(failures)
