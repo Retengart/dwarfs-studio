@@ -48,7 +48,7 @@ For the self-contained DwarFS toolchain use `mise run build:bundled` and start `
 
 ## Working with images
 
-Open an image in **Inspect** to browse it without mounting. Expand a folder, check the files you want and choose **Extract selection**. Studio restores their original paths in a new directory.
+Open an image in **Inspect** to browse it without mounting. Expand a folder, check the files you want and click **Extract selection** to open the **Extract** form. Enter a new destination folder and click **Extract selection** again to restore the files with their original relative paths.
 
 ![DwarFS Studio with the docs folder expanded, capabilities.md and usage.md selected, and the Extract selection button visible](docs/screenshots/selection-en.png)
 
