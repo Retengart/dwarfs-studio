@@ -1,0 +1,64 @@
+title = "DwarFS Studio"
+minVersion = "2.0.3"
+
+[extend]
+useDefault = true
+
+# Check for developer home directories in code, logs and build outputs.
+# Keep the UI's /home/user/ example and the GitHub-hosted runner path usable.
+[[rules]]
+id = "studio-home-directory"
+description = "Personal home directory in a distributed file"
+regex = '''/(?:home|Users)/([A-Za-z0-9._-]+)/'''
+keywords = ["/home/", "/Users/"]
+filter = '''finding["secret"] in ["user", "runner"]'''
+
+[[rules.tests]]
+name = "local build path"
+# Split the synthetic path so scanning this file does not flag the fixture.
+input = """/home/\
+local-builder/project"""
+expect = [{ secret = "local-builder" }]
+
+[[rules.tests]]
+name = "portable example and hosted runner"
+input = "/home/user/list.txt /home/runner/work/repo"
+expect = []
+
+# Catch literal credentials in settings, including low-entropy values.
+[[rules]]
+id = "studio-config-credential"
+description = "Literal credential in a configuration file"
+path = '''(?i)(?:\.(?:json|toml|ini|ya?ml)|(?:^|/)\.env(?:\.[^/]*)?)$'''
+regex = '''(?im)(?:^|[{,])[ \t]*["']?(?:password|passphrase|api[_-]?key|access[_-]?token|client[_-]?secret)["']?[ \t]*[:=][ \t]*["']?([^"'\s$#{}]+)'''
+keywords = ["password", "passphrase", "api", "access", "client"]
+
+[[rules.tests]]
+name = "literal in saved settings"
+input = '"password": "short"'
+attributes = { path = "profile.json" }
+expect = [{ secret = "short" }]
+
+[[rules.tests]]
+name = "environment reference"
+input = 'password = "$PASSWORD"'
+attributes = { path = "settings.toml" }
+expect = []
+
+# Block accidentally staged local files even when their contents look harmless.
+[[rules]]
+id = "studio-private-file"
+description = "Local environment or private key file"
+path = '''(?:^|[/!])(?:\.env(?:\.(?:local|production|staging|development|test)(?:\.local)?)?|id_(?:rsa|ed25519|ecdsa)|\.npmrc|\.pypirc|[^/!]+\.(?:p12|pfx|key))$'''
+
+[[rules.tests]]
+name = "public key is allowed"
+input = "public"
+attributes = { path = "id_ed25519.pub" }
+expect = []
+
+[[rules.tests]]
+name = "deployment file"
+input = "debug=false"
+attributes = { path = "config/.env.production" }
+expect = [{ secret = "" }]
