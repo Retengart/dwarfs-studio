@@ -26,14 +26,15 @@ pub(super) fn restore(
     let root = File::open(data).map_err(|e| e.to_string())?;
     let mut created = 0;
     tree.visit_directories(&tools.patterns, stop, |path| {
-        created += ensure_directory(&root, path).map_err(|e| e.to_string())?;
+        created += ensure_directory(&root, path, tools.options.private_extract)
+            .map_err(|e| e.to_string())?;
         Ok(())
     })?;
     Ok(created)
 }
 
 // Never follow an extracted symlink, including at intermediate components.
-fn ensure_directory(root: &File, path: &Path) -> std::io::Result<u64> {
+fn ensure_directory(root: &File, path: &Path, private: bool) -> std::io::Result<u64> {
     let mut parent = root.try_clone()?;
     let mut created = 0;
     for component in path.components() {
@@ -41,12 +42,23 @@ fn ensure_directory(root: &File, path: &Path) -> std::io::Result<u64> {
             return Err(std::io::ErrorKind::InvalidInput.into());
         };
         let open = || {
-            openat(
-                &parent,
-                name,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
+            let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            if !private {
+                return openat(&parent, name, flags | OFlags::RDONLY, Mode::empty());
+            }
+            // The engine can leave a search-only directory. Pin it without
+            // read access and apply the requested owner mode before traversal.
+            let pinned = openat(&parent, name, flags | OFlags::PATH, Mode::empty())?;
+            if rustix::fs::fstat(&pinned)?.st_mode & 0o700 != 0o700 {
+                let path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+                rustix::fs::chmodat(
+                    rustix::fs::CWD,
+                    path,
+                    Mode::RWXU,
+                    rustix::fs::AtFlags::empty(),
+                )?;
+            }
+            openat(pinned, ".", flags | OFlags::RDONLY, Mode::empty())
         };
         let child = match open() {
             Err(rustix::io::Errno::NOENT) => {
@@ -204,7 +216,7 @@ mod tests {
         dir.set_permissions(Permissions::from_mode(0o555)).unwrap();
         let root = File::open(tmp.path()).unwrap();
         assert_eq!(
-            ensure_directory(&root, Path::new("readonly/empty")).unwrap(),
+            ensure_directory(&root, Path::new("readonly/empty"), false).unwrap(),
             1
         );
         assert!(parent.join("empty").is_dir());
@@ -264,7 +276,9 @@ mod tests {
         std::os::unix::fs::symlink("..", data.join("escape")).unwrap();
         let root = File::open(&data).unwrap();
         for path in ["escape/new", "../new", "/new"] {
-            assert!(ensure_directory(&root, Path::new(path)).is_err());
+            for private in [false, true] {
+                assert!(ensure_directory(&root, Path::new(path), private).is_err());
+            }
         }
         assert!(!tmp.path().join("new").exists());
     }

@@ -277,6 +277,45 @@ mod tests {
     }
 
     #[test]
+    fn private_selection_restores_an_empty_child_below_a_search_only_folder()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("input");
+        fs::create_dir_all(source.join("a/empty"))?;
+        fs::write(source.join("a/file"), b"keep")?;
+        let list = root.path().join("list");
+        fs::write(&list, "a\na/file\na/empty\n")?;
+        let image = root.path().join("image.dwarfs");
+        let stop = AtomicBool::new(false);
+        let mut tools = Tools::default();
+        let mut cmd = tools.command(crate::operations::MKDWARFS)?;
+        cmd.arg("-i")
+            .arg(&source)
+            .arg("-o")
+            .arg(&image)
+            .arg("--input-list")
+            .arg(list);
+        fs::set_permissions(source.join("a"), fs::Permissions::from_mode(0o111))?;
+        let packed = checked(cmd, &stop, false, &mut |_| {});
+        fs::set_permissions(source.join("a"), fs::Permissions::from_mode(0o700))?;
+        packed?;
+        tools.options.private_extract = true;
+        tools.options.verify_extract = true;
+        tools.patterns = vec![":a/**".into()];
+        let dest = root.path().join("restored");
+        run(&tools, &image, &dest, "", &stop, &mut |_| {})?;
+        assert_eq!(fs::read(dest.join("a/file"))?, b"keep");
+        for name in ["a", "a/empty"] {
+            assert_eq!(
+                dest.join(name).metadata()?.permissions().mode() & 0o7777,
+                0o700
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn verified_selection_preserves_empty_children_and_detects_same_size_edits()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
