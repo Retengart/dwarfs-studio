@@ -113,6 +113,15 @@ fn prepare_cache(cache: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn temporary_sort_file() -> Result<fs::File> {
+    let cache = cache_directory()?;
+    prepare_cache(&cache)?;
+    let dir = staging(&cache.join("sort"))?;
+    let file = tempfile::tempfile_in(dir.path()).map_err(|e| e.to_string())?;
+    dir.close().map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 pub(crate) fn temporary_index() -> Result<rusqlite::Connection> {
     let cache = cache_directory()?;
     prepare_cache(&cache)?;

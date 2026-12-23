@@ -62,3 +62,11 @@ mise exec -- scripts/build.sh bundled --pgo
 Each edition trains its own instrumented executable on 8,192 generated files under Xvfb. Use a trusted checkout on an isolated runner because training executes the program on the host. PGO builds sharing a Cargo target directory use `flock` to serialize training and publication. The driver opens the tree, scrolls, sends a search and closes the window normally so LLVM can write the profile. The second build uses that profile before the usual ABI and UPX checks. Profiles stay on the build runner.
 
 The comparison uses the 4,096-file fixture and a separate image with 65,536 paths longer than 2 KiB to exercise the SQLite index. The `pgo-measurements` artifact contains timings, memory, byte counts and hashes for each pair. The existing regression limits apply to these comparisons. Passing them alone does not establish a speedup.
+
+## Tree name sorting
+
+[Browser tree memory](../.github/workflows/tree-memory.yml) compares with the pre-optimization commit `b4d35f4`. Run `python3 .github/scripts/tree-memory.py --full` in a checkout with that ancestor, or omit `--full` for a 1,024-file smoke test. Both revisions use the same test driver and alternate execution order. Each full scenario uses one million files per tree, three runs and a fresh process for each sample.
+
+The name query includes filtering by extension, visiting disk paths and sorting by basename across all tabs. The shuffled scenario uses 16 directories with repeated names in different orders. Every result ID is checked, including ties. An ordered input alone would miss the cost of sorting unordered paths.
+
+The driver resets its own Linux RSS high-water mark immediately before the name query. The summary distinguishes the peak during the query, the increase over the preceding size query and the maximum over all stages. A full run fails if the median peak during name sorting grows by more than both 16 MiB and 10% relative to the baseline. This is a regression check on the process, separate from the shared tree budget. The driver writes raw samples and the comparison table before reporting a memory regression.

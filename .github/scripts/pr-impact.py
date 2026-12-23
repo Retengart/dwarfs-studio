@@ -60,6 +60,7 @@ def build_key():
         ".github/scripts/test-performance.sh",
         ".github/scripts/test-desktop.sh",
         ".github/scripts/test-smoke.sh",
+        ".github/scripts/gui-flows.py",
     }
     digest = hashlib.sha256()
     for entry in subprocess.check_output(["git", "ls-files", "--stage", "-z"]).split(b"\0"):

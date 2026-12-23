@@ -27,7 +27,7 @@ mod pack_progress;
 mod pack_report;
 pub use pack_progress::PackMetrics;
 mod paths;
-pub(crate) use paths::{batch_image, batch_output, temporary_index};
+pub(crate) use paths::{batch_image, batch_output, temporary_index, temporary_sort_file};
 mod preview;
 pub use preview::FilePreview;
 pub(crate) use preview::read_file;

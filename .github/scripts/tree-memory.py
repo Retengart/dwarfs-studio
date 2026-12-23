@@ -11,13 +11,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BASELINE = "70da5b33ab0816ffd14e304b82905b2568b8d441"
+BASELINE = "b4d35f42dd14c038e73993cc49966e879297c3e8"
 SOURCES = ("Cargo.toml", "Cargo.lock", "build.rs", "src", "tests", "locales")
 # Additional filename bytes and number of simultaneously open trees.
 CASES = {
     "short": (0, 1),
     "boundary": (20, 1),
     "forced_disk": (32, 1),
+    "shuffled": (32, 1),
     "folder": (32, 1),
     "pair": (32, 2),
     "tabs": (0, 4),
@@ -97,6 +98,8 @@ def measure(binary, case, files, pad, tabs):
 def summarize(samples):
     opened = [row for row in samples if row["stage"] == "open"]
     times = {row["stage"]: row["elapsed_us"] / 1000 for row in samples}
+    stages = {row["stage"]: row for row in samples}
+    name_peak = stages["name"]["peak_kib"]
     return (
         opened[-1]["disk_tabs"],
         opened[-1]["rss_kib"] / 1024,
@@ -106,6 +109,8 @@ def summarize(samples):
         times["search"],
         times["size"],
         times["name"],
+        name_peak / 1024,
+        max(0, name_peak - stages["size"]["rss_kib"]) / 1024,
     )
 
 
@@ -131,10 +136,14 @@ def main():
         "Peak is the process VmHWM. Open time excludes fixture generation.",
         "Each query covers all open tabs. Search filters by extension.",
         "Size filters by type and sorts by size. Name filters by extension and sorts by basename.",
+        "Shuffled uses a forced disk index and 16 folders with the same basenames in different orders.",
+        "Each run checks every result against the expected order, including preorder ties.",
+        "Name peak resets VmHWM before the name query. Extra is the increase over pre-query RSS.",
         "",
-        "| Case | Revision | Disk tabs | Open RSS MiB | Peak MiB | Closed RSS MiB | Open ms | Search ms | Size ms | Name ms |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Case | Revision | Disk tabs | Open RSS MiB | Peak MiB | Closed RSS MiB | Open ms | Search ms | Size ms | Name ms | Name peak MiB | Extra MiB |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    failures = []
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         variants = ("baseline", "candidate")
@@ -163,15 +172,43 @@ def main():
                                 writer = csv.DictWriter(stream, fieldnames=row.keys())
                                 writer.writeheader()
                             writer.writerow(row)
+                peaks = {}
                 for variant, values in results.items():
-                    disk, rss, peak, closed, ms, search, size, name = map(
-                        statistics.median, zip(*values)
-                    )
+                    (
+                        disk,
+                        rss,
+                        peak,
+                        closed,
+                        ms,
+                        search,
+                        size,
+                        name,
+                        name_peak,
+                        extra,
+                    ) = map(statistics.median, zip(*values))
+                    peaks[variant] = name_peak
                     summary.append(
                         f"| {case} | {variant} | {disk}/{tabs} | {rss:.1f} | {peak:.1f} "
-                        f"| {closed:.1f} | {ms:.1f} | {search:.1f} | {size:.1f} | {name:.1f} |"
+                        f"| {closed:.1f} | {ms:.1f} | {search:.1f} | {size:.1f} | {name:.1f} "
+                        f"| {name_peak:.1f} | {extra:.1f} |"
                     )
+                limit = peaks["baseline"] + max(16, 0.1 * peaks["baseline"])
+                if args.full and peaks["candidate"] > limit:
+                    failures.append(
+                        f"- {case} name peak {peaks['candidate']:.1f} MiB exceeds {limit:.1f} MiB"
+                    )
+    if args.full:
+        summary.extend(
+            [
+                "",
+                "Median name peak may grow by at most 16 MiB or 10% of baseline, whichever is larger.",
+                "",
+                *(failures or ["All cases passed the memory check."]),
+            ]
+        )
     (out / "summary.md").write_text("\n".join(summary) + "\n")
+    if failures:
+        raise SystemExit("Name query memory regression\n" + "\n".join(failures))
 
 
 if __name__ == "__main__":

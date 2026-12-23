@@ -333,6 +333,17 @@ jobs:
         run: |
           .github/scripts/test-smoke.sh release
           .github/scripts/test-desktop.sh release
+      - name: Create, restore a selection, compare, cancel and retry via the desktop
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-xlib xclip
+          for edition in system bundled; do
+            files=(release/dwarfs-studio-"$edition"-*-linux-x86_64.bin)
+            [[ ${#files[@]} == 1 && -s ${files[0]} ]]
+            chmod +x "${files[0]}"
+            echo "Testing $edition GUI"
+            .github/scripts/run-xvfb.sh 1280x900 timeout -k 10 180 \
+              /usr/bin/python3 -B .github/scripts/gui-flows.py "${files[0]}"
+          done
 
   wayland:
     needs: [plan, package]
