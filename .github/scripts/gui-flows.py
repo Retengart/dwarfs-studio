@@ -1,0 +1,231 @@
+"""Exercise the English 1120x744 desktop under a private 1280x900 Xvfb.
+
+Use run-xvfb.sh 1280x900 /usr/bin/python3 -B .github/scripts/gui-flows.py BINARY.
+Requires python3-xlib, xdotool, xclip, system DwarFS and desktop dependencies.
+"""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from Xlib import X, display
+
+
+def run(*args):
+    return subprocess.check_output(list(map(str, args)), text=True, timeout=30).strip()
+
+
+class Desktop:
+    def __init__(self, process, server):
+        self.process = process
+        self.pid = process.pid
+        self.wid = run(
+            "xdotool", "search", "--onlyvisible", "--sync", "--pid", self.pid
+        ).splitlines()[0]
+        self.window = server.create_resource_object("window", int(self.wid))
+        geometry = self.window.get_geometry()
+        if (geometry.width, geometry.height) != (1120, 744):
+            raise RuntimeError("Expected the default 1120x744 window")
+        run("xdotool", "windowfocus", self.wid)
+
+    def wait(self, ready, description, timeout=25):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"Studio exited while waiting for {description}")
+            if ready():
+                return
+            time.sleep(0.05)
+        raise TimeoutError(f"Studio did not show {description}")
+
+    def control(self, x, y, width, height, description):
+        # Wait for glyphs in a region that was blank before the previous action.
+        def drawn():
+            pixels = self.window.get_image(x, y, width, height, X.ZPixmap, 0xFFFFFFFF)
+            return len(set(pixels.data[::4])) > 8
+
+        self.wait(drawn, description)
+
+    def click(self, x, y):
+        run("xdotool", "mousemove", "--window", self.wid, x, y, "click", 1)
+
+    def field(self, x, y, value):
+        self.click(x, y)
+        run("xdotool", "key", "ctrl+a")
+        run("xdotool", "type", "--delay", 5, value)
+
+    def create(self, source, image):
+        self.control(332, 580, 98, 21, "Create image")
+        self.field(430, 262, source)
+        self.field(430, 337, image)
+        self.click(365, 590)
+
+
+@contextmanager
+def studio(binary, work):
+    server = display.Display()
+    env = dict(
+        os.environ,
+        HOME=str(work),
+        XDG_CONFIG_HOME=str(work),
+        XDG_RUNTIME_DIR=str(work),
+        LANG="C.UTF-8",
+    )
+    for key in ("WAYLAND_DISPLAY", "LC_ALL", "LC_MESSAGES"):
+        env.pop(key, None)
+    with subprocess.Popen([binary], cwd=work, env=env) as process:
+        try:
+            yield Desktop(process, server)
+        finally:
+            server.close()
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def check_report(report, first, second):
+    expected = {
+        "Result\tDifferences found",
+        f"First source\t{first}",
+        f"Second source\t{second}",
+        "Changed\t1",
+        "Matching\t1",
+        "Only in first\t1",
+        "Only in second\t1",
+    }
+    lines = report.splitlines()
+    if not expected.issubset(lines) or not any("SHA-256" in line for line in lines):
+        raise RuntimeError("Unexpected content comparison totals or sources")
+    for status, name in (
+        ("Changed", "beta.bin"),
+        ("Only in first", "b.txt"),
+        ("Only in second", "a.txt"),
+    ):
+        if not any(line.startswith(f"{status}\t{name} ") for line in lines):
+            raise RuntimeError(f"Missing comparison row for {name}")
+
+
+def cancel_and_retry(binary, work):
+    source = work / "input"
+    source.mkdir()
+    payload = os.urandom(16 * 1024 * 1024)
+    (source / "data").write_bytes(payload)
+    image = work / "retry.dwarfs"
+    with studio(binary, work) as ui:
+        # Hold only our own packer while waiting for the Cancel button to render.
+        # A pidfd cannot be redirected to a different process by PID reuse.
+        def packer():
+            for task in Path(f"/proc/{ui.pid}/task").glob("*/children"):
+                try:
+                    for child in task.read_text().split():
+                        pid = int(child)
+                        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                        if b"--input" in args and bytes(source) in args:
+                            return pid
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            return None
+
+        ui.create(source, image)
+        ui.wait(packer, "active packer", timeout=5)
+        pid = packer()
+        if pid is None:
+            raise RuntimeError("Packer finished before cancellation")
+        fd = os.pidfd_open(pid)
+        try:
+            if packer() != pid:
+                raise RuntimeError("Packer changed before cancellation")
+            signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            ui.control(320, 478, 43, 16, "Cancel button")
+            ui.click(343, 487)
+            ui.wait(
+                lambda: packer() is None and not any(work.glob(".dwarfs-gui-*")),
+                "cancelled packer and staging cleanup",
+            )
+        finally:
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+            os.close(fd)
+        if image.exists():
+            raise RuntimeError("Cancelled image was published")
+        ui.control(332, 580, 98, 21, "Create image after cancellation")
+        ui.click(365, 590)
+        ui.wait(image.is_file, "retried image")
+        run("/usr/bin/dwarfsck", "-i", image, "--check-integrity")
+        restored = work / "restored"
+        restored.mkdir()
+        run("/usr/bin/dwarfsextract", "-i", image, "-o", restored)
+        if (restored / "data").read_bytes() != payload:
+            raise RuntimeError("Retry did not restore the original data")
+        print("Cancelled, cleaned up and retried the same destination", flush=True)
+
+
+def flows(binary, work):
+    # The different bytes in beta.bin have identical size in both images.
+    for name in ("a", "b"):
+        source = work / name
+        source.mkdir()
+        (source / "alpha.txt").write_bytes(b"alpha")
+        (source / "beta.bin").write_text(name)
+        (source / f"{name}.txt").write_text(name)
+    other = work / "b.dw"
+    run("/usr/bin/mkdwarfs", "-i", work / "b", "-o", other, "-l", 0, "--no-history")
+    library = work / "dwarfs-studio/library.json"
+    library.parent.mkdir()
+    library.write_text(json.dumps({"remember": True, "recent": [str(other)]}))
+    image = work / "c.dw"
+    restored = work / "restored"
+    with studio(binary, work) as ui:
+        ui.create(work / "a", image)
+        ui.wait(image.is_file, "published image")
+        run("/usr/bin/dwarfsck", "-i", image, "--check-integrity")
+        ui.control(510, 580, 68, 20, "Inspect result")
+        ui.click(545, 590)
+        ui.control(289, 265, 85, 19, "second file")
+        ui.click(235, 274)
+        ui.click(1060, 683)
+        ui.control(310, 478, 240, 20, "selection summary")
+        ui.field(430, 370, restored)
+        ui.click(365, 536)
+        ui.wait(restored.is_dir, "extracted directory")
+        selected = restored / "alpha.txt"
+        if list(restored.iterdir()) != [selected] or selected.read_bytes() != b"alpha":
+            raise RuntimeError("Selection restored unexpected paths or content")
+        print("Created and verified image, restored only the selected file", flush=True)
+
+        ui.click(64, 378)  # Profiles and recent images
+        ui.control(925, 314, 54, 22, "second recent image")
+        ui.click(955, 325)
+        ui.wait(
+            lambda: (
+                json.loads(library.read_text())["recent"][:2]
+                == [str(other), str(image)]
+            ),
+            "second loaded image",
+        )
+        ui.control(303, 48, 57, 19, "SHA-256 comparison")
+        ui.click(331, 58)
+        ui.control(497, 594, 120, 22, "last comparison row")
+        ui.click(1000, 64)  # Copy the current report
+        check_report(run("xclip", "-o", "-selection", "clipboard"), other, image)
+        print("Verified SHA-256 comparison totals and all differences", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        flows(args.binary.resolve(strict=True), Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        cancel_and_retry(args.binary.resolve(strict=True), Path(tmp))
