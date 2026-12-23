@@ -138,6 +138,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - run: mise run secrets
+      - run: mise exec -- .github/scripts/test-secrets.sh
       - run: mise run secrets:history
       - run: mise run audit
       - name: Report unmaintained dependencies, including transitive crates

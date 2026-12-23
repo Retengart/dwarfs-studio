@@ -49,7 +49,7 @@ expect = []
 [[rules]]
 id = "studio-private-file"
 description = "Local environment or private key file"
-path = '''(?:^|[/!])(?:\.env(?:\.(?:local|production|staging|development|test)(?:\.local)?)?|id_(?:rsa|ed25519|ecdsa)|\.npmrc|\.pypirc|[^/!]+\.(?:p12|pfx|key))$'''
+path = '''(?:^|[/!])(?:\.env(?:\.(?:local|production|staging|development|test|[^/]*\.local))?|id_(?:rsa|ed25519|ecdsa)|\.npmrc|\.pypirc|[^/!]+\.(?:p12|pfx|key))$'''
 
 [[rules.tests]]
 name = "public key is allowed"
@@ -61,4 +61,10 @@ expect = []
 name = "deployment file"
 input = "debug=false"
 attributes = { path = "config/.env.production" }
+expect = [{ secret = "" }]
+
+[[rules.tests]]
+name = "custom local environment"
+input = "debug=false"
+attributes = { path = ".env.custom.local" }
 expect = [{ secret = "" }]
