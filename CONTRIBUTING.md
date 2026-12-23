@@ -71,7 +71,7 @@ The audit job lists unmaintained crates in the GitHub Actions summary, including
 
 ## Release checks in pull requests
 
-CI selects the highest published stable version below the candidate in Cargo.toml. The [baseline script](.github/scripts/fetch-baseline.sh) verifies the signed checksums before sharing packages with the installation and performance jobs. No version list needs updating at release time.
+CI selects the highest published stable version below the candidate in Cargo.toml. The [baseline script](.github/scripts/fetch-baseline.sh) verifies the signed checksums before sharing packages with the installation and performance jobs. When preparing a stable release, CI also verifies the highest published RC for that version if one exists. Installation tests upgrade each edition independently from both starting points and verify saved settings and pending jobs. Performance comparisons keep the stable baseline.
 
 The [saved settings](tests/fixtures/upgrade) exercise the on-disk format independently of the release selected by CI. They were saved by 0.1.1 in an isolated profile with synthetic paths, a German interface and two queued jobs with integrity checks enabled. Preserve these files when changing the writer. The normal Rust test suite checks that the reader preserves the profile and that the jobs run only after an explicit start.
 
