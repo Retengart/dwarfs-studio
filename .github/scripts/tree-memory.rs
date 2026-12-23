@@ -7,30 +7,54 @@ use std::{
     time::Instant,
 };
 
+// Each directory contains every basename once, in a different permutation.
+// The stride is coprime to both the smoke and full directory sizes.
+const DIRS: usize = 16;
+const STRIDE: usize = 8179;
+
 // Keep the generated input out of the measured heap. The second tab has one
 // changed file, so a no-op comparison cannot pass by reporting identical trees.
-fn listing(files: usize, pad: usize, nested: bool, tab: usize) -> fs::File {
+fn listing(files: usize, pad: usize, case: &str, tab: usize) -> fs::File {
     let mut file = tempfile::tempfile().unwrap();
     let mut out = BufWriter::new(&mut file);
     out.write_all(br#"{"root":{"type":"directory","inodes":["#)
         .unwrap();
-    if nested {
+    if case == "folder" {
         out.write_all(br#"{"type":"directory","name":"dir","inodes":["#)
             .unwrap();
     }
     let prefix = "x".repeat(pad);
+    let width = files / DIRS;
     for i in 0..files {
         if i > 0 {
             out.write_all(b",").unwrap();
         }
+        let name = if case == "shuffled" {
+            let dir = i / width;
+            if i % width == 0 {
+                // Reverse folder names so sorting by path cannot satisfy preorder ties.
+                write!(
+                    out,
+                    r#"{{"type":"directory","name":"dir-{:02}","inodes":["#,
+                    DIRS - dir
+                )
+                .unwrap();
+            }
+            (i * STRIDE + dir) % width
+        } else {
+            i
+        };
         let size = if tab == 1 && i == 0 { 0 } else { i + 1 };
         write!(
             out,
-            r#"{{"type":"file","name":"{prefix}f-{i:08}.dat","size":{size},"inode":{i}}}"#
+            r#"{{"type":"file","name":"{prefix}f-{name:08}.dat","size":{size},"inode":{i}}}"#
         )
         .unwrap();
+        if case == "shuffled" && (i + 1) % width == 0 {
+            out.write_all(b"]}").unwrap();
+        }
     }
-    if nested {
+    if case == "folder" {
         out.write_all(b"]}").unwrap();
     }
     out.write_all(b"]}}").unwrap();
@@ -74,19 +98,37 @@ fn measure() {
     let pad = number("TREE_PAD");
     let case = std::env::var("TREE_CASE").unwrap();
     let nested = case == "folder";
+    let shuffled = case == "shuffled";
+    let disk = case == "forced_disk" || shuffled;
+    let width = files / DIRS;
+    let inverse = if shuffled {
+        assert_eq!(files % DIRS, 0);
+        (1..width).find(|n| n * STRIDE % width == 1).unwrap()
+    } else {
+        0
+    };
     let stop = AtomicBool::new(false);
     let mut trees = Vec::new();
     sample("initial", &trees, Instant::now());
     for tab in 0..tabs {
-        let input = BufReader::new(listing(files, pad, nested, tab));
+        let input = BufReader::new(listing(files, pad, &case, tab));
         let start = Instant::now();
-        let tree = if case == "forced_disk" {
+        let tree = if disk {
             Browser::parse_with_budget(input, 0).unwrap()
         } else {
             Browser::read_tree(input, &stop).unwrap()
         };
-        assert_eq!(tree.visible_count(), if nested { 1 } else { files });
-        if case == "forced_disk" {
+        assert_eq!(
+            tree.visible_count(),
+            if nested {
+                1
+            } else if shuffled {
+                DIRS
+            } else {
+                files
+            }
+        );
+        if disk {
             assert!(tree.disk_backed());
         }
         trees.push(tree);
@@ -113,6 +155,11 @@ fn measure() {
         ("name", "sort:name ext:dat"),
         ("clear", ""),
     ] {
+        if stage == "name" {
+            // Reset only this process's RSS high-water mark. Earlier samples
+            // retain the peak from loading the tree and the preceding queries.
+            fs::write("/proc/self/clear_refs", b"5").unwrap();
+        }
         let start = Instant::now();
         for tree in &mut trees {
             tree.update(Action::Search(query.into()));
@@ -120,6 +167,35 @@ fn measure() {
         sample(stage, &trees, start);
         for tree in &trees {
             assert!(!tree.search_failed);
+            if shuffled {
+                // Compute every expected row independently without allocating a
+                // second million-row index or measuring the verifier as sort work.
+                assert_eq!(
+                    tree.visible_count(),
+                    if query.is_empty() { DIRS } else { files }
+                );
+                for (pos, &index) in tree.rows().iter().enumerate() {
+                    let expected = match stage {
+                        "clear" => pos * (width + 1),
+                        "name" => {
+                            let dir = pos % DIRS;
+                            let name = pos / DIRS;
+                            let offset = (name + width - dir) * inverse % width;
+                            dir * (width + 1) + 1 + offset
+                        }
+                        _ => {
+                            let file = if stage == "size" {
+                                files - 1 - pos
+                            } else {
+                                pos
+                            };
+                            file + file / width + 1
+                        }
+                    };
+                    assert_eq!(index as usize, expected, "{stage} row {pos}");
+                }
+                continue;
+            }
             let first = usize::from(nested && !query.is_empty());
             let end = files + usize::from(nested);
             assert_eq!(tree.visible_count(), end - first);

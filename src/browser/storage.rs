@@ -298,15 +298,18 @@ impl Rows {
     }
 
     // Keep path matching and writes to the sort index outside the viewport lock.
-    pub fn visit_paths(
+    // A false callback stops the scan without turning a short circuit into a read error.
+    pub fn visit_paths_while(
         &self,
-        mut f: impl FnMut(usize, &str) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut f: impl FnMut(usize, &str) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         let Some(db) = &self.disk else {
             for (i, entry) in self.memory.iter().enumerate() {
-                f(i, &entry.path)?;
+                if !f(i, &entry.path)? {
+                    return Ok(false);
+                }
             }
-            return Ok(());
+            return Ok(true);
         };
         let mut reserved = self.budget().reserve(0)?;
         let mut page = Vec::new();
@@ -360,12 +363,14 @@ impl Rows {
             for &end in &ends[..count] {
                 let path = std::str::from_utf8(&page[start..end])
                     .map_err(|_| message(Key::TreeReadFailed).to_owned())?;
-                f(i, path)?;
+                if !f(i, path)? {
+                    return Ok(false);
+                }
                 start = end;
                 i += 1;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn visit(
@@ -476,7 +481,7 @@ mod tests {
     fn path_search_releases_the_viewport_lock_and_stops_before_publishing_a_partial_scan() {
         let rows = disk_rows();
         let mut seen = 0;
-        let result = rows.visit_paths(|i, path| {
+        let result = rows.visit_paths_while(|i, path| {
             assert!(rows.disk.as_ref().unwrap().try_lock().is_ok());
             assert_eq!(i, seen);
             assert_eq!(path, format!("путь-{i}"));
@@ -484,7 +489,7 @@ mod tests {
             if i == 256 {
                 return Err("cancel".into());
             }
-            Ok(())
+            Ok(true)
         });
         assert_eq!(result, Err("cancel".into()));
         assert_eq!(seen, 257);
@@ -502,9 +507,9 @@ mod tests {
             .unwrap();
         let mut visited = 0;
         assert!(
-            rows.visit_paths(|_, _| {
+            rows.visit_paths_while(|_, _| {
                 visited += 1;
-                Ok(())
+                Ok(true)
             })
             .is_err()
         );
@@ -542,9 +547,9 @@ mod tests {
         .unwrap();
         drop(db);
         let mut visited = 0;
-        let result = rows.visit_paths(|_, _| {
+        let result = rows.visit_paths_while(|_, _| {
             visited += 1;
-            Ok(())
+            Ok(true)
         });
         assert!(result.is_err());
         assert_eq!(visited, 0);
@@ -569,7 +574,7 @@ mod tests {
             Err("cancel".into())
         );
         assert_eq!(
-            rows.visit_paths(|_, _| Err("cancel".into())),
+            rows.visit_paths_while(|_, _| Err("cancel".into())),
             Err("cancel".into())
         );
     }

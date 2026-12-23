@@ -103,6 +103,8 @@ Studio streams JSON without a total input size limit. Individual tokens are limi
 
 All tabs and background operations in the process share up to 512 MiB for tracked tree allocations. The budget can decrease when Linux or the current cgroup reports less headroom. It does not cover the whole process or child tools. Switching tabs can release excess space in view arrays without changing the selection.
 
+Sorting by name compares basenames and keeps equal names in tree order. When matches in a disk index are already ordered, Studio collects just the row numbers. Otherwise it reserves 4 MiB of working memory in addition to the results and path page. Large sorts merge ordered batches from an anonymous file in the cache directory. This file stays below 320 MiB and closes when the search ends. Names longer than 255 bytes or more than 128 batches use a temporary SQLite index instead.
+
 A failed search leaves the previous results visible. Change or clear the search to retry. A failed reload keeps the previous tree and selection. If you replaced the image on disk, wait for a successful reload. The new tree starts with no selection. Select the files again and check that the button reads **Extract selection** before restoring them.
 
 If a selection cannot fit, extraction stays blocked until you clear it or make a valid selection. Close unused tabs and retry, or export the file list.

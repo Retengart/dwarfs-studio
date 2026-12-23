@@ -26,9 +26,10 @@ jobs:
       - name: Compare both revisions on the same runner
         run: |
           rustfmt --edition 2024 --check .github/scripts/tree-memory.rs
+          trap 'if [[ -f tree-memory/summary.md ]]; then cat tree-memory/summary.md >> "$GITHUB_STEP_SUMMARY"; fi' EXIT
           python3 .github/scripts/tree-memory.py --full
-          cat tree-memory/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('tree-memory/summary.md') != '' }}
         with:
           name: tree-memory
           path: tree-memory/

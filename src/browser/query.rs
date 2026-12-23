@@ -1,6 +1,7 @@
 //! A flat search result can rank files across otherwise collapsed subtrees.
 use super::{Indices, Key, Rows, message};
 use std::sync::atomic::{AtomicBool, Ordering};
+mod runs;
 
 #[derive(Default)]
 struct Query {
@@ -117,25 +118,103 @@ impl Query {
         q
     }
 }
+fn check(stop: &AtomicBool) -> Result<(), String> {
+    if stop.load(Ordering::Relaxed) {
+        Err(message(Key::Cancelled).into())
+    } else {
+        Ok(())
+    }
+}
+
 impl Rows {
-    pub(super) fn search(&self, query: &str, stop: &AtomicBool) -> Result<Indices, String> {
-        let check = || {
-            if stop.load(Ordering::Relaxed) {
-                Err(message(Key::Cancelled).to_owned())
+    fn matching_paths(
+        &self,
+        q: &Query,
+        stop: &AtomicBool,
+        mut visit: impl FnMut(usize, &str) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let mut ascii = String::new();
+        self.visit_paths_while(|i, path| {
+            check(stop)?;
+            if q.accepts(&self.outline[i]) && q.matches_path(path, &mut ascii) {
+                visit(i, path)
             } else {
-                Ok(())
+                Ok(true)
             }
-        };
-        check()?;
-        let q = Query::parse(query);
+        })
+    }
+
+    fn sorted_disk_hits(&self, q: &Query, stop: &AtomicBool) -> Result<Indices, String> {
         let mut hits = Indices::new(self.budget());
-        let sort_names = q.sort == Some("name") && self.on_disk();
-        let names = std::cell::OnceCell::new();
+        // Already ordered matches need only the result IDs and one basename.
+        // Equal names are visited in preorder. Longer names use the full index.
+        let mut previous = [0u8; 255];
+        let mut len = 0;
+        if self.matching_paths(q, stop, |i, path| {
+            let name = path.rsplit('/').next().unwrap_or_default().as_bytes();
+            if name.len() > previous.len() || name < &previous[..len] {
+                return Ok(false);
+            }
+            len = name.len();
+            previous[..len].copy_from_slice(name);
+            hits.push(i)?;
+            Ok(true)
+        })? {
+            return Ok(hits);
+        }
+
+        // Release the partial prefix before replaying the immutable listing.
+        drop(hits);
+        if let Some(hits) = runs::sort(self, q, stop)? {
+            return Ok(hits);
+        }
+
+        // Unusually long names or more runs than fit our merge buffers.
+        let mut hits = Indices::new(self.budget());
+        let _cache = self.budget().reserve(super::budget::SQLITE_CACHE)?;
+        let db = crate::operations::temporary_index()?;
+        db.execute_batch(
+            "BEGIN; CREATE TABLE names(path TEXT, id INTEGER,
+                PRIMARY KEY(path,id)) WITHOUT ROWID",
+        )
+        .map_err(|e| e.to_string())?;
+        let mut insert = db
+            .prepare("INSERT INTO names VALUES (?1,?2)")
+            .map_err(|e| e.to_string())?;
+        self.matching_paths(q, stop, |i, path| {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            insert
+                .execute(rusqlite::params![name, i])
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        })?;
+        let mut read = db
+            .prepare("SELECT id FROM names ORDER BY path,id")
+            .map_err(|e| e.to_string())?;
+        for id in read
+            .query_map([], |r| r.get::<_, usize>(0))
+            .map_err(|e| e.to_string())?
+        {
+            check(stop)?;
+            hits.push(id.map_err(|e| e.to_string())?)?;
+        }
+        Ok(hits)
+    }
+
+    pub(super) fn search(&self, query: &str, stop: &AtomicBool) -> Result<Indices, String> {
+        check(stop)?;
+        let q = Query::parse(query);
+        if q.sort == Some("name") && self.on_disk() {
+            let hits = self.sorted_disk_hits(&q, stop)?;
+            check(stop)?;
+            return Ok(hits);
+        }
+        let mut hits = Indices::new(self.budget());
         if q.text.is_empty() && q.extension.is_none() && q.sort != Some("name") {
             // Sizes and kinds already live in the immutable outline. Validate
             // the index without loading paths that the query never uses.
             for (page, items) in self.outline.chunks(super::storage::PAGE_ROWS).enumerate() {
-                check()?;
+                check(stop)?;
                 let start = page * super::storage::PAGE_ROWS;
                 self.check_outline_range(start, items.len())?;
                 for (offset, item) in items.iter().enumerate() {
@@ -145,46 +224,16 @@ impl Rows {
                 }
             }
         } else {
-            let mut insert = None;
-            let mut ascii = String::new();
-            self.visit_paths(|i, path| {
-                check()?;
-                if !q.accepts(&self.outline[i]) || !q.matches_path(path, &mut ascii) {
-                    return Ok(());
-                }
-                if !sort_names {
-                    return hits.push(i);
-                }
-                // Prepare once on the first hit. Empty queries need no sort database.
-                let statement = match &mut insert {
-                    Some(statement) => statement,
-                    None => {
-                        let cache = self.budget().reserve(super::budget::SQLITE_CACHE)?;
-                        let db = crate::operations::temporary_index()?;
-                        db.execute_batch(
-                            "BEGIN; CREATE TABLE names(path TEXT, id INTEGER,
-                                PRIMARY KEY(path,id)) WITHOUT ROWID",
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let (db, _) = names.get_or_init(|| (db, cache));
-                        let stmt = db
-                            .prepare("INSERT INTO names VALUES (?1,?2)")
-                            .map_err(|e| e.to_string())?;
-                        insert.insert(stmt)
-                    }
-                };
-                let name = path.rsplit('/').next().unwrap_or_default();
-                statement
-                    .execute(rusqlite::params![name, i])
-                    .map_err(|e| e.to_string())?;
-                Ok(())
+            self.matching_paths(&q, stop, |i, _| {
+                hits.push(i)?;
+                Ok(true)
             })?;
         }
-        check()?;
+        check(stop)?;
         match q.sort {
             Some("size") => hits
                 .sort_unstable_by_key(|&i| (std::cmp::Reverse(self.outline[i as usize].size()), i)),
-            Some("name") if !self.on_disk() => hits.sort_unstable_by(|&a, &b| {
+            Some("name") => hits.sort_unstable_by(|&a, &b| {
                 let name = |i: u32| {
                     self.memory[i as usize]
                         .path
@@ -194,24 +243,9 @@ impl Rows {
                 };
                 name(a).cmp(name(b)).then(a.cmp(&b))
             }),
-            Some("name") => {
-                let Some((db, _)) = names.get() else {
-                    return Ok(hits);
-                };
-                let mut read = db
-                    .prepare("SELECT id FROM names ORDER BY path,id")
-                    .map_err(|e| e.to_string())?;
-                for id in read
-                    .query_map([], |r| r.get::<_, usize>(0))
-                    .map_err(|e| e.to_string())?
-                {
-                    check()?;
-                    hits.push(id.map_err(|e| e.to_string())?)?;
-                }
-            }
             _ => {}
         }
-        check()?;
+        check(stop)?;
         Ok(hits)
     }
 }
@@ -406,6 +440,58 @@ fn metadata_filters_do_not_require_a_spare_sqlite_path_buffer() {
     assert_eq!(&hits[..], &[2, 0, 3]);
     drop(hits);
     assert!(rows.search("ext:txt", &stop).is_err());
+}
+
+#[test]
+fn ordered_disk_matches_need_no_second_index_even_across_pages() {
+    use super::budget::{Budget, SQLITE_CACHE};
+    let budget = Budget::new(SQLITE_CACHE + 128 * 1024);
+    let mut rows = Rows::with_budget(budget.clone());
+    rows.spill_at = 0;
+    for i in 0..600 {
+        // Reverse parent order and interleave non-matches. Only the matching
+        // basenames are ordered, with equal keys straddling a page boundary.
+        let name = if i % 3 == 0 {
+            "z.skip".to_owned()
+        } else {
+            format!("β-{:04}.txt", i / 10)
+        };
+        rows.put(
+            i,
+            super::Entry {
+                path: format!("dir-{:04}/{name}", 600 - i).into(),
+                regular: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    rows.finish().unwrap();
+    let available = budget.remaining();
+    let stop = AtomicBool::new(false);
+    let hits = rows.search("ext:txt sort:name", &stop).unwrap();
+    assert!(hits.iter().copied().eq((0..600).filter(|i| i % 3 != 0)));
+    drop(hits);
+    assert_eq!(budget.remaining(), available);
+}
+
+#[test]
+fn last_page_inversion_must_reorder_the_entire_result() {
+    let mut rows = Rows::default();
+    rows.spill_at = 0;
+    for i in 0..514 {
+        rows.put(
+            i,
+            super::Entry {
+                path: format!("dir-{i}/{}", if i == 513 { "a" } else { "b" }).into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    rows.finish().unwrap();
+    let ids = rows.search("sort:name", &false.into()).unwrap();
+    assert!(ids.iter().copied().eq(std::iter::once(513).chain(0..513)));
 }
 
 #[test]
