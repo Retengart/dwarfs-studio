@@ -6,6 +6,14 @@ Each image tab keeps its tree, query, selection, pattern, extraction destination
 
 See [capabilities and limitations](capabilities.md) for the scope of each check.
 
+## Dolphin actions
+
+Native packages install KDE service menus. Right-click a local folder to create an image, reuse the last saved or applied creation profile, or analyze the folder. If no compatible profile is available, Studio opens Profiles. Review any saved filters before you start.
+
+Select one image to prepare extraction, mounting or optimization, show properties or start verification. **Extract to a named folder** fills in a sibling destination for review. Select two images to compare regular files by SHA-256. The file manager supplies their order. Confirm the first and second sources in the report.
+
+The equivalent launch arguments take absolute local paths. Folder actions use `--create`, `--profile` or `--analyze`. Image actions use `--extract`, `--extract-folder`, `--mount`, `--optimize`, `--summary` or `--verify`. Use `--compare FIRST SECOND` for two images. Write operations and mounting require starting the job in Studio.
+
 ## Create and verify an image
 
 1. In **Create**, choose a source folder. Typing, selecting or dropping a source folder suggests an image beside it, such as `Photos.dwarfs` for `Photos`. Changing the source path updates the suggestion. Studio keeps a name you type or choose yourself. Clear the output field to enable suggestions again. Check the proposed name or enter another unused path outside the source. **Check free space** measures the folder containing the new image. It cannot predict the final compressed size. Studio adds `.dwarfs` if you omit the extension. It preserves an explicit extension. Avoid symlinks and directories another user could replace in the source path.
@@ -16,6 +24,10 @@ See [capabilities and limitations](capabilities.md) for the scope of each check.
 6. **Save JSON with SHA-256** reads the published image again and computes its digest in Studio. If the file changes or is replaced, export fails without publishing the report. The report contains the whole-image digest and counters. It omits paths and command logs.
 
 ![A completed image with a successful integrity check and compression statistics](screenshots/verify-en.png)
+
+[Compression trials and full-image measurement](compression.md) covers the five goals, sample benchmarks, saving a measured image and checking SHA-256 against a filtered source.
+
+![Compression trials with Balanced, Fast access and Fast build selected for benchmarking](screenshots/compression-en.png)
 
 ### Choose a level automatically
 
@@ -95,7 +107,21 @@ For example, select the `docs` folder, then uncheck `translations.md`. **Extract
 
 Right-click a row to inspect properties, copy a path, change selection or preview a file. Preview supports UTF-8 text up to 256 KiB and PNG, JPEG, GIF and WebP up to 8 MiB and 4,096 pixels on either axis. Animated files show the first frame. Press **Esc** to return.
 
+**Gallery** shows up to six thumbnails per page from the expanded tree or current search results, in display order. It finds regular files by extension (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`) within the preview size limit. Expand a folder or search before opening the gallery to include files hidden in collapsed folders. Use **←** and **→** to turn pages or browse individual photos. Click a thumbnail to open it. Use **Ctrl+wheel** to zoom, **100%** for native size, **Fit** to show the whole picture, and **F11** for full screen. **Esc** exits full screen first.
+
+![Six landscape thumbnails in Gallery with individual selection checkboxes](screenshots/gallery-en.png)
+
+The checkboxes update the tree selection. **Extract file** saves the original bytes of the current file to a new path, preserving any other selections. If the image on disk has changed, reload it before extracting.
+
 **Duplicates** groups regular files by SHA-256. Additional hard links count separately. The logical size of duplicate files is not a measure of physical savings inside a deduplicated image.
+
+### Space map
+
+**Space map** scans the loaded tree, including collapsed and filtered rows. It ranks up to 12 top-level folders, extensions and individual files in each section. The tiles divide the chart among the displayed folders. Percentages use all known regular-file sizes. Files directly at the root appear under `/`. A dash represents no extension. Click a folder tile or a search icon to populate tree search.
+
+Each hard-link path contributes its logical length. The map cannot assign shared compressed blocks to individual files. **Duplicates** reads file contents and additionally reports logical bytes by the most recent 32 modification years available in the archive stream (UTC).
+
+![Space map showing the relative sizes of five folders and a breakdown by extension](screenshots/space-map-en.png)
 
 ### Large trees
 
@@ -120,7 +146,13 @@ The active image is the first source. The other image or local folder is the sec
 - Open two images and wait for both trees. Use **⇄** on the other tab to compare loaded paths, types, sizes, permissions and available link targets, UID, GID and timestamps. Use the link comparison control to restrict the report to symlinks. After replacing an image on disk, refresh its tree and repeat the comparison. Opening the same path again only selects the existing tab.
 - Use **SHA-256** on another tab or **Compare with folder** to compare regular files by relative path and content, including each hard link path. This streams file data without unpacking a directory. It excludes directories, symlinks and metadata. Keep both sources stable. A read error stops the operation. Scanning a folder cannot provide an atomic snapshot.
 
-Status filters cover the entire index. The screen shows complete totals and up to 20 KiB of matching path rows with available before and after sizes. Text search and copy operate on the displayed report. CSV and JSON include all statuses. The `path_hex` field preserves exact path bytes. CSV protects formula prefixes with an apostrophe.
+Status filters cover the entire index. The screen shows complete totals and up to 20 KiB of matching path rows with available before and after sizes. Text search and copy operate on the displayed report. CSV, JSON and HTML include all statuses. The `path_hex` field preserves exact path bytes. CSV protects formula prefixes with an apostrophe.
+
+![SHA-256 comparison of two images showing one changed file and two files unique to each image](screenshots/compare-en.png)
+
+**Possible renames** pairs removed and added paths when exactly one path on each side has the same SHA-256 among those changes. The report leaves both original entries intact. Identical contents alone cannot prove a rename.
+
+**Compare text** reads the two versions of a changed file from image tabs. The preview accepts UTF-8 up to 256 KiB and 1,024 lines per file, with up to 20 KiB of escaped changes. Minus and plus show the original and new line numbers. Quoted paths containing control characters are excluded. Use a status filter to return to the list.
 
 The selection buttons replace the selection in the chosen image with changed files and paths unique to that side, regardless of report filters and text search. If there are too many changes for one command, select smaller groups in the image tree. Review the selection before extracting. Local folders cannot be selected as an extraction source. If a changed path cannot be represented in the tree, use the full export to inspect its exact path bytes. A failed export keeps the comparison available for retry. If the image changes after selection, reload its tree and repeat the comparison before extracting. Older queued selections without an image identity cannot detect a replacement. Recreate those selections if the image may have changed.
 
@@ -128,7 +160,15 @@ The selection buttons replace the selection in the chosen image with changed fil
 
 Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files.
 
-**Use Extract all to restore empty directories.** With DwarFS 0.15.10, selecting a parent folder or filtering by pattern can omit its empty subdirectories even when extraction succeeds. Check the directory layout before deleting the original.
+**Empty folders** can be selected in the tree. For directory output, Studio rereads the image tree to restore selected folders and all their empty descendants before saving. It also creates missing ancestors. Newly reconstructed folders receive private permissions (0700) and current timestamps. Use **Extract all** for the engine’s original directory metadata. Manual patterns and filtered archive output still use the engine’s matching rules and can omit empty folders.
+
+The following **Advanced** options apply to directory output.
+
+- **Folders only** rebuilds the directory structure without reading file contents. Select folders in the tree or clear both the selection and the pattern for the whole image. File selections and manual patterns are rejected. No output is saved if the image contains no subfolders.
+- **Verify regular files (SHA-256)** streams the same selection from the image a second time and compares file paths and hashes against the staged result. Missing, additional or changed regular files prevent publication. The check excludes symlinks, directory metadata and paths omitted by the engine on both passes.
+- **Private permissions (600/700)** sets regular files to 0600 and directories to 0700. This also removes executable bits from files. **Use current file and folder times** resets access and modification times. Both options leave symlinks untouched. With both off, the engine handles permissions and times for entries it restores. ACLs and extended attributes are unavailable.
+
+To check a local folder independently, open **Inspect**, open the export panel and choose **Verify SHA-256 list against a folder**. Pick a plain SHA-256 list first, then the folder. Each line must contain a 64-digit hexadecimal SHA-256 digest, two spaces (or a space and `*`) and a relative path. Studio reads only listed regular files, ignores unrelated files and never follows links. Empty lists, duplicate paths, absolute paths and parent traversal fail. Use direct comparison for names containing line breaks or escaped checksum records.
 
 If the engine reports no matches for a pattern, Studio leaves the destination untouched. No folder or archive is created. The queue counts these jobs separately and continues. Check the pattern against the image tree before trying again.
 
@@ -139,6 +179,10 @@ Check free space first. Choose an output path in an existing, accessible folder.
 Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify a new TAR file. Choose disk writers for directory output or an archive filter and compression level where supported. Reading, extraction and mounting support an explicit byte offset. Leave it empty for automatic detection.
 
 Mount only trusted images. Choose an empty directory or a new path in a protected parent. Leave the field blank for `~/DwarFS-<image-stem>`. Use the folder icon to open it. Refresh the list and choose the mount point to disconnect. Closing Studio leaves the mount active. Close open files and leave the directory in terminals if unmounting fails. The directory remains after unmounting.
+
+Select mount points using the switches. **Visible open descriptors** counts matching Linux mount IDs from readable process descriptor records. It can miss inaccessible processes, working directories and concurrent changes. A zero count cannot guarantee successful unmounting. **Unmount selected** asks for confirmation, checks the mount IDs again and attempts nested paths first. Review each result. Avoid changing mounts concurrently. The final unmount helper takes a path, so replacement after the last ID check cannot be ruled out.
+
+Enable **Tray icon** on the Mount page to return to that page from a StatusNotifier-compatible desktop. Minimize the window to keep the tray icon. Closing Studio removes it and leaves mounted images available. The switch is off on the next launch.
 
 Mount options include UID/GID overrides, I/O block size in KiB, embedded image size in bytes, case-insensitive lookup, category preloading, kernel caching and metadata locking. Cache cleanup supports `none`, `time` and `swap` with intervals in seconds. Requiring locked memory can prevent mounting.
 
@@ -152,7 +196,7 @@ Preview arguments in **Command**. Add the current operation to the queue, then c
 
 The progress display shows the job number, total and elapsed time. Packing estimates appear after 15 seconds at 10–95% progress. The final table reports each attempted job. Each successful extraction keeps its exclusion counts or an unavailable notice under its job number even when later diagnostics fill the 24 KiB log. Optional notifications use `/usr/bin/notify-send` and send only counts and elapsed time for the current session.
 
-Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. Studio upgrades older queues on load. Older releases that expect a list of jobs cannot read the versioned format. They cannot silently remove verification settings from pending jobs. Do not edit the file to downgrade it. If the first running job would exceed the size limit, Studio leaves the original queue on disk and disables Start. Record the settings of some waiting jobs, remove them, then add them later. The reduced queue is migrated on save. Until then, an older version could still read the legacy queue and drop verification settings. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. If saving completion fails after publication, check the operation result and destination before retrying. The completion warning concerns the queue record and the output may already exist. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Each attempt has its own identifier. Refresh the queue before recovery if another window has changed it. Retrying starts from the beginning.
+Pending and running jobs, including required paths and selections, persist privately in `queue.json` in the same directory. Disabling recent images does not clear the queue. Studio upgrades legacy queues on load. A queue containing selected folder restoration, folders-only extraction, extraction verification or file metadata overrides requires Studio 1.1.0 or later. Compatible 1.0 queues retain their existing format. Older releases that expect a list of jobs cannot read the versioned format. They cannot silently remove verification settings from pending jobs. Do not edit the file to downgrade it. If the first running job would exceed the size limit, Studio leaves the original queue on disk and disables Start. Record the settings of some waiting jobs, remove them, then add them later. The reduced queue is migrated on save. Until then, an older version could still read the legacy queue and drop verification settings. The 1 MiB limit includes the running job record. A job stays pending if its claim cannot be saved. Cancellation or failure stops the queue. If saving completion fails after publication, check the operation result and destination before retrying. The completion warning concerns the queue record and the output may already exist. Use **Refresh** to load changes from another window. After an interruption check other windows and the destination, then discard the record or return it to the front. Each attempt has its own identifier. Refresh the queue before recovery if another window has changed it. Retrying starts from the beginning.
 
 If Studio is forcibly closed during creation, a private `.dwarfs-gui-*` directory can remain beside the destination. It may contain an incomplete image, or it may be empty because Studio already moved the image into place. Check the final image with **Verify** before discarding the interrupted job. If the destination is missing, return the job to the queue and start it manually. Remove leftover files only after confirming that no job or tool still uses them. These recovery steps cover a stopped process. A power failure can also affect data the filesystem has yet to write.
 

@@ -472,6 +472,9 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
         o.header = "/header".into();
         o.checksum = "sha512".into();
         o.disk_writers = "4".into();
+        o.verify_extract = true;
+        o.private_extract = true;
+        o.reset_times = true;
         o.keep_times = true;
         o.verify_pack = true;
     });
@@ -490,7 +493,7 @@ fn queue_projection_keeps_inputs_needed_by_each_command() {
     );
     assert_eq!(
         data["jobs"][1]["tools"]["options"],
-        serde_json::json!({"disk_writers":"4"})
+        serde_json::json!({"disk_writers":"4","verify_extract":true,"private_extract":true,"reset_times":true})
     );
     assert_eq!(
         data["jobs"][2]["tools"]["options"],
@@ -825,6 +828,7 @@ fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
         None,
         Some(operations::ReportView::Diagnostics),
         Some(operations::ReportView::Space),
+        Some(operations::ReportView::Usage),
         Some(operations::ReportView::Duplicates),
     ] {
         let mut state = State::new(None);
@@ -851,4 +855,121 @@ fn cancel_at_delivery_discards_read_only_reports_and_pending_trees() {
         assert!(state.details.is_none());
         assert!(!state.output.contains("stale"));
     }
+}
+
+#[test]
+fn trial_only_changes_active_image_after_explicit_successful_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input");
+    let archive = dir.path().join("output.dwarfs");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a"), b"a").unwrap();
+    let mut state = State::new(Some("original.dwarfs".into()));
+    state.set_field(Field::Source, source.display().to_string());
+    state.set_field(Field::Archive, archive.display().to_string());
+    state.set_field(Field::Level, "1".into());
+    state.trial_pack(false);
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(state.packing.as_ref().unwrap().metrics.is_trial());
+    assert_eq!(state.field(Field::Image), "original.dwarfs");
+    assert!(!archive.exists());
+    std::fs::write(&archive, b"preserve").unwrap();
+    state.accept_trial();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.packing.as_ref().unwrap().metrics.is_trial());
+    assert_eq!(state.field(Field::Image), "original.dwarfs");
+    std::fs::remove_file(&archive).unwrap();
+    state.accept_trial();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(!state.packing.as_ref().unwrap().metrics.is_trial());
+    assert_eq!(state.field(Field::Image), archive.to_str().unwrap());
+    assert!(archive.is_file());
+}
+
+#[test]
+fn desktop_compare_can_show_text_and_select_from_an_unopened_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images = Vec::new();
+    for (name, body) in [("before", "same\nold\n"), ("after", "same\nnew\n")] {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("a[1].txt"), body).unwrap();
+        std::fs::write(path.join("stay"), "unchanged").unwrap();
+        let image = path.with_extension("dwarfs").display().to_string();
+        let mut build = State::new(None);
+        build.set_field(Field::Source, path.display().to_string());
+        build.set_field(Field::Archive, image.clone());
+        build.run(Action::Pack);
+        wait(&mut build);
+        assert_eq!(build.status, Status::Done, "{}", build.output);
+        images.push(image);
+    }
+    let mut s = State::new(Some(images[0].clone()));
+    s.open_image(images[1].clone());
+    s.switch_image(0);
+    s.compare_image_content(1);
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    let original = s.output.clone();
+    for view in [
+        ComparisonView::Text("a[1].txt".into()),
+        ComparisonView::Renames,
+    ] {
+        s.comparison_view(view);
+        s.job.as_mut().unwrap().finish_before_poll();
+        s.cancel();
+        wait(&mut s);
+        assert_eq!(s.status, Status::Cancelled);
+        assert!(s.output.ends_with(&original));
+    }
+    let report = dir.path().join("changes.html");
+    s.comparison_view(ComparisonView::Html(report.display().to_string()));
+    s.job.as_mut().unwrap().finish_before_poll();
+    s.cancel();
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done);
+    assert!(report.exists());
+    s.comparison_view(ComparisonView::Text("a[1].txt".into()));
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    assert!(
+        s.output.contains("- 2\t\"old\\n\"") && s.output.contains("+ 2\t\"new\\n\""),
+        "{}",
+        s.output
+    );
+    assert!(s.can_select_changes(true));
+    s.select_changes(true);
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    assert_eq!(s.field(Field::Image), images[1]);
+    assert!(s.browser().visible_count() >= 2);
+    assert_eq!(s.browser().patterns().unwrap(), [r":a\[1\].txt"]);
+}
+
+#[test]
+fn compression_recommendation_is_scoped_to_the_sampled_folder() {
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(source.path().join("input"), b"repeat".repeat(8192)).unwrap();
+    let mut s = State::new(None);
+    let path = source.path().display().to_string();
+    s.set_field(Field::Source, path.clone());
+    s.set_field(Field::Level, "8".into());
+    let original = s.options().clone();
+    s.benchmark([false, true, false, true, false]);
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done, "{}", s.output);
+    assert_eq!(s.options(), &original);
+    assert_eq!(s.field(Field::Level), "8");
+    s.set_field(Field::Source, path);
+    assert!(matches!(
+        s.details,
+        Some(operations::ReportView::Lab {
+            recommended: Some(_)
+        })
+    ));
+    s.set_field(Field::Source, "other".into());
+    assert!(s.details.is_none() && s.output.is_empty());
 }

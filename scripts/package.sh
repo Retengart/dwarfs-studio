@@ -133,6 +133,7 @@ install -m644 "$upx_dir/COPYING" "$doc/UPX-COPYING"
 cd "$src"
 app=io.github.Retengart.DwarfsStudio
 install -Dm644 "$src/assets/$app.desktop" "$stage/common/share/applications/$app.desktop"
+install -Dm755 "$src"/assets/dwarfs-studio-*.desktop -t "$stage/common/share/kio/servicemenus"
 install -Dm644 "$src/assets/$app.xml" "$stage/common/share/mime/packages/$app.xml"
 install -Dm644 "$src/assets/dwarfs.svg" "$stage/common/share/icons/hicolor/scalable/apps/$app.svg"
 install -Dm644 "$src"/{README,SECURITY,CONTRIBUTING,THIRD_PARTY_NOTICES}.md "$src/LICENSE" -t "$doc"

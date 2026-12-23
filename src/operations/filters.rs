@@ -38,13 +38,29 @@ pub(crate) fn preview(
     {
         return Err(message(Key::OutsideSource).into());
     }
+    let db = index(tools, &source, stop)?;
+    if let Some(target) = export {
+        return inspect::save_report(&target, stop, |file| {
+            let mut writer = io::BufWriter::new(file);
+            list(&db, stop, Some(&mut writer))?;
+            writer.flush().map_err(|e| e.to_string())
+        });
+    }
+    list(&db, stop, None)
+}
+
+pub(super) fn index(
+    tools: &Tools,
+    source: &Path,
+    stop: &AtomicBool,
+) -> Result<rusqlite::Connection> {
     let prefix = source
         .to_str()
         .filter(|s| !s.contains(['\n', '\r']))
         .ok_or_else(invalid)?;
     let mut cmd = tools.command(MKDWARFS)?;
     cmd.arg("--input")
-        .arg(&source)
+        .arg(source)
         .arg("--debug-filter=all")
         .arg("--no-progress");
     tools.options.pack(&mut cmd)?;
@@ -53,7 +69,7 @@ pub(crate) fn preview(
     let mut insert = db
         .prepare("INSERT INTO input(path,size) VALUES(?1,?2)")
         .map_err(|e| e.to_string())?;
-    local_compare::walk_entries(&source, stop, |path, stat, _| {
+    local_compare::walk_entries(source, stop, |path, stat, _| {
         let mut name = path
             .to_str()
             .filter(|s| !s.contains(['\n', '\r']))
@@ -106,17 +122,12 @@ pub(crate) fn preview(
     if result.is_break() || !line.is_empty() {
         return Err(invalid());
     }
-    if let Some(target) = export {
-        return inspect::save_report(&target, stop, |file| {
-            let mut writer = io::BufWriter::new(file);
-            list(&db, stop, Some(&mut writer))?;
-            writer.flush().map_err(|e| e.to_string())
-        });
-    }
-    list(&db, stop, None)
+    drop(mark);
+    drop(insert);
+    Ok(db)
 }
 
-fn list(
+pub(super) fn list(
     db: &rusqlite::Connection,
     stop: &AtomicBool,
     mut file: Option<&mut dyn Write>,

@@ -23,7 +23,7 @@ impl Gui {
         if !self.tabs.contains(&page) {
             self.tabs.push(page);
         }
-        self.file_view = None;
+        self.clear_file(cx);
         self.state.packing = None;
         self.state.page = page;
         self.extract_tree = false;
@@ -65,7 +65,11 @@ impl Gui {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous = self.state.details;
         self.state.set_field(f, path);
+        if previous != self.state.details {
+            self.sync_output(window, cx);
+        }
         if f == Field::Source
             && let Some(image) = self.state.apply_archive_suggestion()
         {
@@ -95,7 +99,13 @@ impl Gui {
         self.activate_image(window, cx);
     }
 
-    pub(super) fn search_tree(&mut self, query: String, cx: &mut Context<Self>) {
+    pub(super) fn search_tree(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_file(window, cx);
         // Also stop a synchronous scan that has already passed the debounce.
         self.tree_search = None;
         if self.state.loading_tree() {
@@ -118,14 +128,15 @@ impl Gui {
             .search_job_with_cancel(query, stop.clone());
         let executor = cx.background_executor().clone();
         let active = stop.clone();
-        let task = cx.spawn(async move |weak, cx| {
+        let task = cx.spawn_in(window, async move |weak, cx| {
             executor.timer(Duration::from_millis(130)).await;
             let result = executor.spawn(async move { job() }).await;
-            let _ = weak.update(cx, |gui, cx| {
+            let _ = weak.update_in(cx, |gui, window, cx| {
                 if active.load(Ordering::Relaxed) {
                     return;
                 }
                 if matches!(result, browser::Action::ApplySearch(_)) {
+                    gui.close_file(window, cx);
                     gui.tree_scroll = Default::default();
                 }
                 gui.state.update_browser(result);
@@ -135,10 +146,10 @@ impl Gui {
         self.tree_search = Some(TreeSearch { stop, _task: task });
     }
 
-    pub(super) fn reset_tree_view(&mut self) {
+    pub(super) fn reset_tree_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tree_search = None;
         self.tree_revision = self.tree_revision.wrapping_add(1);
-        self.file_view = None;
+        self.close_file(window, cx);
         self.tree_scroll = Default::default();
     }
 
@@ -161,7 +172,7 @@ impl Gui {
         self.search.update(cx, |input, cx| {
             input.set_value(self.state.browser().query().to_owned(), window, cx)
         });
-        self.reset_tree_view();
+        self.reset_tree_view(window, cx);
     }
 
     pub(super) fn activate_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,7 +205,7 @@ impl Gui {
         if self.locked() || !self.state.has_image() {
             return;
         }
-        self.reset_tree_view();
+        self.reset_tree_view(window, cx);
         self.extract_tree = self.state.page == Page::Extract;
         self.start(window, cx, State::load_tree);
         self.log = self.state.status == Status::Failed;

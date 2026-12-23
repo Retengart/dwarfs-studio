@@ -14,7 +14,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-fn check(stop: &AtomicBool) -> Result<()> {
+pub(super) fn check(stop: &AtomicBool) -> Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(message(Key::Cancelled).into());
     }
@@ -34,11 +34,11 @@ pub(super) fn hash(mut reader: impl Read, stop: &AtomicBool) -> Result<[u8; 32]>
     }
 }
 
-const REPORT_SQL: &str = "SELECT path, CASE WHEN a IS NULL THEN 0
+pub(super) const REPORT_SQL: &str = "SELECT path, CASE WHEN a IS NULL THEN 0
                                WHEN b IS NULL THEN 1
                                WHEN a!=b THEN 2 ELSE 3 END,sa,sb,a,b
              FROM files ORDER BY path";
-fn sizes(row: &rusqlite::Row<'_>) -> Result<(Option<u64>, Option<u64>)> {
+pub(super) fn sizes(row: &rusqlite::Row<'_>) -> Result<(Option<u64>, Option<u64>)> {
     let get = |i: usize| {
         row.get::<_, Option<i64>>(i)
             .map(|v| v.map(|n| n as u64))
@@ -51,13 +51,16 @@ fn format_size(n: Option<u64>) -> String {
 }
 pub(crate) struct Files {
     pub(crate) stamps: [Option<ImageStamp>; 2],
+    // Visible changes are always a prefix of the 20 KiB changed-only report.
+    // Keep eligible rows across filters so a cancelled refresh preserves actions.
+    pub(crate) text_sizes: std::collections::BTreeMap<String, [u64; 2]>,
     pub(super) db: rusqlite::Connection,
     _cache: Reservation,
     pub(crate) right: bool,
 }
 
 // Keep control bytes and non-UTF-8 names distinguishable without quoting ordinary paths.
-fn report_path(path: &std::ffi::OsStr) -> String {
+pub(super) fn report_path(path: &std::ffi::OsStr) -> String {
     match path.to_str() {
         Some(text) if !text.contains(char::is_control) && !text.starts_with('"') => text.to_owned(),
         _ => format!("{path:?}"),
@@ -74,7 +77,7 @@ fn browser_path(path: &[u8]) -> bool {
     std::str::from_utf8(path).is_ok_and(|s| !s.contains('\u{fffd}'))
 }
 
-fn invalid() -> String {
+pub(super) fn invalid() -> String {
     message(Key::ContentInvalid).to_owned()
 }
 
@@ -90,11 +93,12 @@ impl Files {
         db.pragma_update(None, "cache_size", -kib)
             .map_err(|e| e.to_string())?;
         db.execute_batch(
-            "BEGIN; CREATE TABLE files(path BLOB PRIMARY KEY, a BLOB, b BLOB, sa INTEGER, sb INTEGER, hard INTEGER DEFAULT 0) WITHOUT ROWID;",
+            "BEGIN; CREATE TABLE files(path BLOB PRIMARY KEY, a BLOB, b BLOB, sa INTEGER, sb INTEGER, hard INTEGER DEFAULT 0, mode INTEGER, uid INTEGER, gid INTEGER, mtime INTEGER) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
             db,
+            text_sizes: Default::default(),
             _cache: cache,
             right: false,
             stamps: [None, None],
@@ -107,7 +111,7 @@ impl Files {
         hash: [u8; 32],
         size: Option<u64>,
     ) -> Result<()> {
-        self.insert_entry(path, hash, size, false)
+        self.insert_entry(path, hash, size, false, None)
     }
 
     fn insert_entry(
@@ -116,6 +120,7 @@ impl Files {
         hash: [u8; 32],
         size: Option<u64>,
         hard: bool,
+        header: Option<&tar::Header>,
     ) -> Result<()> {
         let path = path.as_os_str().as_bytes();
         if path
@@ -128,7 +133,8 @@ impl Files {
             "INSERT INTO files(path,b,sb) VALUES (?1,?2,?3)
              ON CONFLICT(path) DO UPDATE SET b=excluded.b,sb=excluded.sb WHERE b IS NULL"
         } else {
-            "INSERT INTO files(path,a,sa,hard) VALUES (?1,?2,?3,?4) ON CONFLICT(path) DO NOTHING"
+            "INSERT INTO files(path,a,sa,hard,mode,uid,gid,mtime)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(path) DO NOTHING"
         };
         let inserted = self
             .db
@@ -138,7 +144,16 @@ impl Files {
                 if self.right {
                     s.execute(rusqlite::params![path, hash, bytes])
                 } else {
-                    s.execute(rusqlite::params![path, hash, bytes, hard])
+                    s.execute(rusqlite::params![
+                        path,
+                        hash,
+                        bytes,
+                        hard,
+                        header.and_then(|h| h.mode().ok()).map(|m| m & 0o7777),
+                        header.and_then(|h| h.uid().ok()).map(|n| n as i64),
+                        header.and_then(|h| h.gid().ok()).map(|n| n as i64),
+                        header.and_then(|h| h.mtime().ok()).map(|n| n as i64),
+                    ])
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -166,7 +181,7 @@ impl Files {
 
     #[cfg(test)]
     pub(crate) fn report(
-        &self,
+        &mut self,
         from: &Path,
         to: &Path,
         stop: &AtomicBool,
@@ -176,7 +191,7 @@ impl Files {
     }
 
     pub(crate) fn filtered(
-        &self,
+        &mut self,
         from: &Path,
         to: &Path,
         stop: &AtomicBool,
@@ -205,12 +220,16 @@ impl Files {
                 .map_err(|e| e.to_string())?
                 .as_blob()
                 .map_err(|_| invalid())?;
+            let mut regular_pair = status == 2;
             if status != 3 {
                 let supported = browser_path(bytes);
+                regular_pair &= supported;
                 for (i, found) in sides.iter_mut().enumerate() {
-                    if let Ok(key) = row.get_ref(4 + i).map_err(|e| e.to_string())?.as_blob()
-                        && selectable(key, scope == Key::ContentScope)
-                    {
+                    let Ok(key) = row.get_ref(4 + i).map_err(|e| e.to_string())?.as_blob() else {
+                        continue;
+                    };
+                    regular_pair &= scope == Key::ContentScope || matches!(key, [_, 1, ..]);
+                    if selectable(key, scope == Key::ContentScope) {
                         unsupported[i] |= !supported;
                         *found = !unsupported[i];
                     }
@@ -230,6 +249,15 @@ impl Files {
                     partial = true;
                 } else {
                     lines.push_str(&line);
+                    if regular_pair
+                        && let (Some(a), Some(b)) = sizes
+                        && a.max(b) <= super::preview::MAX_TEXT as u64
+                        && let Some(name) = path.to_str()
+                        && !name.starts_with('"')
+                        && !name.contains(char::is_control)
+                    {
+                        self.text_sizes.insert(name.to_owned(), [a, b]);
+                    }
                 }
             }
         }
@@ -265,6 +293,7 @@ impl Files {
             details: Some(super::ReportView::Comparison {
                 filter,
                 selectable: sides,
+                counts,
             }),
             publication: None,
             partial,
@@ -408,7 +437,13 @@ impl Files {
             } else {
                 return Err(invalid());
             };
-            self.insert_entry(&path, digest, Some(size), kind.is_hard_link())?;
+            self.insert_entry(
+                &path,
+                digest,
+                Some(size),
+                kind.is_hard_link(),
+                Some(entry.header()),
+            )?;
         }
         // tar accepts EOF in place of its first zero block. Require the
         // second block and drain all padding to reject truncated streams.
@@ -436,7 +471,19 @@ impl Files {
         image: &Path,
         stop: &AtomicBool,
     ) -> Result<ImageStamp> {
+        self.image_matching(tools, image, &[], stop)
+    }
+    pub(super) fn image_matching(
+        &self,
+        tools: &Tools,
+        image: &Path,
+        patterns: &[String],
+        stop: &AtomicBool,
+    ) -> Result<ImageStamp> {
         let (mut cmd, stamp) = sandbox_with_identity(tools, DWARFSEXTRACT, image, None, false)?;
+        for pattern in patterns {
+            cmd.arg(format!("--pattern={pattern}"));
+        }
         cmd.args([
             "--input",
             "/input.dwarfs",
@@ -580,8 +627,42 @@ mod tests {
     }
 
     #[test]
+    fn text_comparison_requires_two_small_regular_files_and_follows_status_filters() {
+        let mut files = Files::new().unwrap();
+        let stop = AtomicBool::new(false);
+        let limit = 256 * 1024;
+        for side in [false, true] {
+            files.right = side;
+            for (name, regular, size) in [
+                ("ok", true, Some(limit)),
+                ("dir", false, Some(1)),
+                ("link", false, Some(1)),
+                ("replaced", side, Some(1)),
+                ("missing", true, None),
+                ("large_first", true, Some(if side { 1 } else { limit + 1 })),
+                ("large_last", true, Some(if side { limit + 1 } else { 1 })),
+                ("control\t", true, Some(1)),
+            ] {
+                let mut key = [0; 32];
+                key[0] = u8::from(name == "dir");
+                key[1] = u8::from(regular);
+                key[2] = u8::from(name == "link");
+                key[3] = u8::from(side);
+                files.insert_sized(Path::new(name), key, size).unwrap();
+            }
+        }
+        let (a, b) = (Path::new("one"), Path::new("two"));
+        let report = files
+            .filtered(a, b, &stop, Key::ComparisonScope, Some(2))
+            .unwrap();
+        assert!(report.output.contains("Changed\tlink  [1 B → 1 B]"));
+        assert_eq!(files.text_sizes.len(), 1);
+        assert_eq!(files.text_sizes["ok"], [limit, limit]);
+    }
+
+    #[test]
     fn empty_inputs_are_not_reported_as_verified_matches() {
-        let files = Files::new().unwrap();
+        let mut files = Files::new().unwrap();
         let report = files
             .report(
                 Path::new("one"),
@@ -594,6 +675,7 @@ mod tests {
             report.details,
             Some(crate::operations::ReportView::Comparison {
                 filter: None,
+                counts: [0; 4],
                 selectable: [false; 2]
             })
         );
@@ -623,7 +705,7 @@ mod tests {
 
     #[test]
     fn content_compare_caps_lines_but_counts_every_path() {
-        let files = Files::new().unwrap();
+        let mut files = Files::new().unwrap();
         for index in (0..4096).rev() {
             files
                 .insert_sized(Path::new(&format!("dir/{index:04}")), [1; 32], None)
@@ -694,6 +776,15 @@ mod tests {
         )?;
         assert!(filtered.output.contains("Matching\tsame  [12 B → 12 B]"));
         assert!(!filtered.output.contains("=2+2"));
+        assert!(files.text_sizes.is_empty());
+        files.filtered(
+            Path::new("a"),
+            Path::new("b"),
+            &stop,
+            Key::ContentScope,
+            Some(2),
+        )?;
+        assert_eq!(files.text_sizes["=2+2"], [12, 25]);
         let cancelled = root.path().join("cancel.csv");
         assert!(
             files
@@ -797,4 +888,30 @@ fn non_utf8_changes_export_losslessly_and_never_partially_select_a_side() {
         serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
     assert!(data[0]["path"].is_null());
     assert_eq!(data[0]["path_hex"], "626164ff");
+}
+
+#[test]
+fn unique_rename_suggestions_never_pair_ambiguous_duplicates() {
+    let mut files = Files::new().unwrap();
+    for (name, id) in [("gone", 1), ("copy", 2), ("copy2", 2)] {
+        files
+            .insert_sized(Path::new(name), [id; 32], Some(1))
+            .unwrap();
+    }
+    files.right = true;
+    for (name, id) in [("new<&>", 1), ("moved", 2)] {
+        files
+            .insert_sized(Path::new(name), [id; 32], Some(1))
+            .unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    let (suggestions, truncated) = files.renames(&stop).unwrap();
+    assert!(!truncated);
+    assert!(suggestions.contains("gone → new<&>"));
+    assert!(!suggestions.contains("moved"));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("changes.html");
+    files.html(&path, &stop).unwrap();
+    let html = std::fs::read_to_string(path).unwrap();
+    assert!(html.contains("new&lt;&amp;&gt;") && !html.contains("new<&>"));
 }

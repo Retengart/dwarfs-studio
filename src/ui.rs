@@ -10,14 +10,16 @@ mod settings;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+mod tray;
 mod tree;
+mod treemap;
 mod view;
 
 use crate::{
     browser, library,
     locale::{Key, Language},
     operations::{self, Export, Inspect},
-    state::{Action, Field, Page, State, Status},
+    state::{Action, ComparisonView, Field, Page, State, Status},
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -49,6 +51,7 @@ enum Panel {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
+    Unmount,
     Set,
     Remove,
 }
@@ -94,8 +97,11 @@ struct Gui {
     panel: Option<Panel>,
     log: bool,
     expanded: bool,
+    lab_open: bool,
+    lab_goals: [bool; 5],
     picking: bool,
     queue_notify: bool,
+    tray: Option<gpui_kit::Task<()>>,
     confirm: Option<Edit>,
     sidebar_width: gpui_kit::Pixels,
     sidebar_open: bool,
@@ -209,7 +215,8 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
 
 impl Gui {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut state = State::from_args();
+        use crate::state::Startup;
+        let (mut state, startup) = State::from_args();
         let library = library::Library::load().unwrap_or_else(|e| {
             state.fail(e.to_string());
             Default::default()
@@ -273,9 +280,9 @@ impl Gui {
             ));
         }
         subscriptions.push(
-            cx.subscribe_in(&search, window, |gui, field, event, _, cx| {
+            cx.subscribe_in(&search, window, |gui, field, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    gui.search_tree(field.read(cx).value().to_string(), cx);
+                    gui.search_tree(field.read(cx).value().to_string(), window, cx);
                 }
             }),
         );
@@ -288,19 +295,25 @@ impl Gui {
             }
             if let Some(gui) = weak.upgrade() {
                 gui.update(cx, |g, cx| {
-                    if g.picking {
+                    use gpui_kit::Focusable;
+                    if g.picking
+                        || (matches!(key.key.as_str(), "escape" | "left" | "right" | "f11")
+                            && g.language
+                                .read(cx)
+                                .focus_handle(cx)
+                                .contains_focused(window, cx))
+                    {
+                        return;
+                    }
+                    if g.confirm.is_none()
+                        && g.file_view.is_some()
+                        && g.gallery_key(&key.key, window, cx)
+                    {
+                        cx.stop_propagation();
                         return;
                     }
                     if key.key == "escape" {
-                        use gpui_kit::Focusable;
-                        if g.language
-                            .read(cx)
-                            .focus_handle(cx)
-                            .contains_focused(window, cx)
-                        {
-                            return;
-                        }
-                        if g.confirm.take().is_none() && g.file_view.take().is_none() {
+                        if g.confirm.take().is_none() {
                             if g.expanded {
                                 g.expanded = false;
                             } else if g.panel.take().is_none() {
@@ -308,7 +321,7 @@ impl Gui {
                                     g.log = false;
                                 } else {
                                     g.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                    g.search_tree(String::new(), cx);
+                                    g.search_tree(String::new(), window, cx);
                                     g.tree_scroll = Default::default();
                                 }
                             }
@@ -371,8 +384,11 @@ impl Gui {
             saves: Default::default(),
             panel: None,
             expanded: false,
+            lab_open: false,
+            lab_goals: [false, true, true, true, false],
             picking: false,
             queue_notify: false,
+            tray: None,
             confirm: None,
             sidebar_width: px(211.),
             sidebar_open: true,
@@ -380,8 +396,27 @@ impl Gui {
             _subscriptions: subscriptions,
         };
         gui.sync_output(window, cx);
-        if page == Page::Inspect && gui.state.status != Status::Failed {
-            gui.load_tree(window, cx);
+        if gui.state.status != Status::Failed {
+            match startup {
+                Some(Startup::Profile) => {
+                    if gui.state.apply_last_profile(&gui.library) {
+                        gui.sync_settings(window, cx);
+                    } else {
+                        gui.toggle(Panel::Profiles, cx);
+                    }
+                }
+                Some(Startup::Compare) => gui.start(window, cx, |s| s.compare_image_content(1)),
+                Some(Startup::Analyze) => gui.start(window, cx, State::analyze_source),
+                Some(Startup::Verify) => {
+                    gui.start(window, cx, |s| s.run(Action::Inspect(Inspect::Verify)))
+                }
+                Some(Startup::Summary) => {
+                    gui.start(window, cx, |s| s.run(Action::Inspect(Inspect::Summary)))
+                }
+                None if page == Page::Inspect => gui.load_tree(window, cx),
+                None if page == Page::Mount => gui.state.refresh_mounts(),
+                _ => {}
+            }
         }
         gui
     }
@@ -521,7 +556,7 @@ impl Gui {
                     }
                     if !gui.state.busy() {
                         if loading_tree {
-                            gui.reset_tree_view();
+                            gui.reset_tree_view(window, cx);
                             gui.search.update(cx, |input, cx| {
                                 input.set_value(gui.state.browser().query().to_owned(), window, cx)
                             });

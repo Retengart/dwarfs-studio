@@ -39,8 +39,11 @@ impl Render for PackingProgress {
             cx.theme().primary
         };
         let heading = match s.status {
+            _ if done && m.is_trial() => l.text(Key::TrialReady),
             _ if done && m.verify => l.text(Key::Verified),
             _ if done => l.text(Key::PackReady),
+            Status::Running(Key::PackFinalizing) => l.text(Key::PackFinalizing),
+            Status::Running(_) if m.checking_source => l.text(Key::ContentRunning),
             Status::Running(_) if m.verify => l.text(Key::RunningVerify),
             Status::Running(_) if percent == Some(100) => l.text(Key::PackFinalizing),
             status => status.label_in(l),
@@ -192,37 +195,84 @@ impl Render for PackingProgress {
                         )),
                 );
             }
-            body = body.child(
-                h_flex()
-                    .flex_row_dir(cx)
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("save-pack-report")
-                            .outline()
-                            .label(l.text(Key::PackExport))
-                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
-                                g.pick(picker::Target::PackReport, w, cx)
-                            })),
+            if let Some(checks) = &m.source_checks {
+                let summary = if checks.regular_files == 0 {
+                    l.text(Key::DiffEmpty).to_owned()
+                } else {
+                    format!(
+                        "SHA-256 ✓  {} {}. {} ({})  {} {}, UID {}, GID {}, mtime {}",
+                        l.text(Key::PackFiles),
+                        checks.regular_files,
+                        l.text(Key::DiffChanges),
+                        l.text(Key::DetailMemory),
+                        l.text(Key::TreeMode),
+                        checks.mode_differences,
+                        checks.uid_differences,
+                        checks.gid_differences,
+                        checks.mtime_differences
                     )
-                    .child(
-                        Button::new("inspect-created")
-                            .primary()
-                            .icon(IconName::FolderOpen)
-                            .label(Page::Inspect.label_in(l))
-                            .on_click(window.listener_for(&owner, |g, _, w, cx| {
-                                g.navigate(Page::Inspect, w, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("pack-again")
-                            .outline()
-                            .label(l.text(Key::PackAgain))
-                            .on_click(
-                                window.listener_for(&owner, |g, _, _, cx| g.go(Page::Pack, cx)),
-                            ),
-                    ),
-            );
+                };
+                body = body.child(div().text_sm().child(summary));
+            }
+            if m.is_trial() {
+                if m.verify {
+                    body = body.child(div().text_sm().child(l.text(Key::Verified)));
+                }
+                body = body.child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("accept-trial")
+                                .primary()
+                                .label(l.text(Key::TrialSave))
+                                .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                    g.start(w, cx, State::accept_trial)
+                                })),
+                        )
+                        .child(
+                            Button::new("discard-trial")
+                                .outline()
+                                .label(l.text(Key::TrialDiscard))
+                                .on_click(
+                                    window.listener_for(&owner, |g, _, _, cx| g.go(Page::Pack, cx)),
+                                ),
+                        ),
+                );
+            } else {
+                body = body.child(
+                    h_flex()
+                        .flex_row_dir(cx)
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("save-pack-report")
+                                .outline()
+                                .label(l.text(Key::PackExport))
+                                .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                    g.pick(picker::Target::PackReport, w, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("inspect-created")
+                                .primary()
+                                .icon(IconName::FolderOpen)
+                                .label(Page::Inspect.label_in(l))
+                                .on_click(window.listener_for(&owner, |g, _, w, cx| {
+                                    g.navigate(Page::Inspect, w, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("pack-again")
+                                .outline()
+                                .label(l.text(Key::PackAgain))
+                                .on_click(
+                                    window.listener_for(&owner, |g, _, _, cx| g.go(Page::Pack, cx)),
+                                ),
+                        ),
+                );
+            }
         } else {
             body = body.child(
                 h_flex()
@@ -280,4 +330,97 @@ fn compression_estimate_omits_startup_and_finalization() {
     assert_eq!(remaining(60, None), None);
     assert_eq!(remaining(60, Some(25)), Some(180));
     assert_eq!(remaining(60, Some(100)), None);
+}
+
+impl Gui {
+    pub(super) fn apply_goal(
+        &mut self,
+        goal: operations::Goal,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked() || self.state.page != Page::Pack || self.state.options().recompress {
+            return;
+        }
+        self.read_settings(w, cx);
+        let mut level = 0;
+        self.state.edit_options(|o| level = goal.apply(o));
+        self.state.set_field(Field::Level, level.to_string());
+        self.sync_settings(w, cx);
+    }
+
+    pub(super) fn compression_lab(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        use gpui_kit::component::switch::Switch;
+        let l = self.state.language;
+        let mut panel = v_flex()
+            .gap_2()
+            .p_2()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(l.text(Key::LabHint)),
+            );
+        for (i, goal) in operations::Goal::ALL.into_iter().enumerate() {
+            let mut options = self.state.options().clone();
+            let level = goal.apply(&mut options);
+            let block = operations::size(1 << options.bits.parse::<u32>().unwrap_or_default());
+            let mut description = format!(
+                "{} {level}, {}, {block}",
+                l.text(Key::FieldLevel),
+                options.codec
+            );
+            if goal == operations::Goal::LowMemory {
+                description.push_str(&format!(", {} MiB, 1×", options.memory));
+            }
+            panel = panel.child(
+                h_flex()
+                    .flex_wrap()
+                    .flex_row_dir(cx)
+                    .gap_2()
+                    .child(
+                        Switch::new(("lab-choice", i))
+                            .checked(self.lab_goals[i])
+                            .disabled(self.locked())
+                            .on_change(cx.listener(move |g, v: &bool, _, cx| {
+                                g.lab_goals[i] = *v;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("apply-goal", i))
+                            .outline()
+                            .small()
+                            .label(l.text(goal.key()))
+                            .disabled(self.locked())
+                            .on_click(cx.listener(move |g, _, w, cx| {
+                                g.apply_goal(goal, w, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(description),
+                    ),
+            );
+        }
+        let selected = self.lab_goals;
+        panel.child(
+            Button::new("run-lab")
+                .primary()
+                .small()
+                .label(l.text(Key::LabRun))
+                .disabled(
+                    self.locked()
+                        || self.state.field(Field::Source).is_empty()
+                        || !selected.contains(&true),
+                )
+                .on_click(
+                    cx.listener(move |g, _, w, cx| g.start(w, cx, |s| s.benchmark(selected))),
+                ),
+        )
+    }
 }

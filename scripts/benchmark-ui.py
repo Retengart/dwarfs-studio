@@ -5,7 +5,7 @@ Run from the repo root after cargo fetch --locked for each revision:
 
 Requires rustup, Xvfb, xauth, xdotool, ImageMagick, Vulkan and system DwarFS.
 Close competing loads. All instrumentation, image data and builds are temporary.
-Coordinates target the English 1120 x 744 UI and gpui-fast 0.1.23. Revalidate
+Coordinates target the English 1120 x 744 UI and gpui-fast 0.1.24. Revalidate
 them after layout changes. Never ship these binaries: a fake compression
 producer streams ten updates a second with a diagnostic every 2.5 seconds.
 
@@ -25,16 +25,19 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 
 def build(source, work):
-    gpui = work / "gpui-fast"
+    lock = tomllib.loads((source / "Cargo.lock").read_text())
+    (version,) = [p["version"] for p in lock["package"] if p["name"] == "gpui-fast"]
+    gpui = work / f"gpui-fast-{version}"
     if not gpui.exists():
         registry = (
             Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
         )
-        shutil.copytree(next(registry.glob("*/gpui-fast-0.1.23")), gpui)
+        shutil.copytree(next(registry.glob(f"*/{gpui.name}")), gpui)
         path = gpui / "src/fast/stats.rs"
         gate = '#[cfg(any(test, feature = "test-support"))]'
         head, tail = path.read_text().split("impl TaffyLayoutEngine {", 1)
@@ -144,6 +147,8 @@ def app(work, binary, image=None, recent=()):
             ).splitlines()[0]
             x("windowfocus", wid)
             time.sleep(2)
+            if b"FRAME " not in os.pread(log.fileno(), log.tell(), 0):
+                raise RuntimeError("No instrumented startup frames. Check the gpui-fast patch.")
             yield proc.pid, wid, log
         finally:
             proc.terminate()
@@ -206,12 +211,12 @@ def pack(work, binary):
             if mode == "hidden":
                 measure(session, "idle", lambda w: time.sleep(60))
             _, w, log = session
-            click(w, 430, 239)
+            click(w, 430, 262)
             x("type", "--delay", 4, work / "in")
-            click(w, 430, 314)
+            click(w, 430, 337)
             x("type", "--delay", 4, work / "fake.dwarfs")
             time.sleep(0.5)
-            click(w, 365, 533)
+            click(w, 365, 590)
             x("mousemove", 5, 5)
             time.sleep(1)
             if b"CALL PackingProgress" not in os.pread(log.fileno(), log.tell(), 0):
@@ -311,6 +316,7 @@ def run():
                     rev,
                     "Cargo.toml",
                     "Cargo.lock",
+                    "assets",
                     "src",
                     "locales",
                     "build.rs",

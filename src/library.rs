@@ -11,6 +11,8 @@ use std::{
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_profile: Option<String>,
     pub profiles: BTreeMap<String, (String, Options)>,
     pub locale: Option<String>,
     pub light: bool,
@@ -217,6 +219,18 @@ fn mounts(data: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
+pub(crate) fn mount_id(data: &str, path: &str) -> Option<u64> {
+    let mut ids = data.lines().filter_map(|line| {
+        let (fields, _) = line.split_once(" - fuse.dwarfs ")?;
+        if unescape(fields.split(' ').nth(4)?) != path {
+            return None;
+        }
+        fields.split(' ').next()?.parse().ok()
+    });
+    let id = ids.next()?;
+    ids.next().is_none().then_some(id)
+}
+
 pub fn mounted() -> io::Result<Vec<(String, String)>> {
     Ok(mounts(&fs::read_to_string("/proc/self/mountinfo")?))
 }
@@ -344,4 +358,78 @@ mod tests {
         assert!(read_bytes(&path).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn mount_selection_does_not_follow_a_replacement_at_the_same_path() {
+    let old = "3 2 0:7 / /mnt/a ro - fuse.dwarfs disk ro";
+    let new = "8 2 0:8 / /mnt/a ro - fuse.dwarfs disk ro";
+    assert_ne!(mount_id(old, "/mnt/a"), mount_id(new, "/mnt/a"));
+    assert_eq!(mount_id(&format!("{old}\n{new}"), "/mnt/a"), None);
+    assert_eq!(mount_id(old, "/mnt/b"), None);
+}
+
+#[test]
+fn mount_activity_matches_the_exact_id_and_respects_cancellation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("42/fdinfo");
+    fs::create_dir_all(&dir).unwrap();
+    for (fd, id) in [(1, 10), (2, 10), (3, 101)] {
+        fs::write(
+            dir.join(fd.to_string()),
+            format!("pos:\t0\nmnt_id:\t{id}\n"),
+        )
+        .unwrap();
+    }
+    let ids = [("mnt".to_string(), 10)].into_iter().collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(open_counts(root.path(), &ids, &stop).unwrap()[&10], 2);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(open_counts(root.path(), &ids, &stop).is_err());
+}
+
+// A point-in-time lower bound. Inaccessible processes and working directories
+// are deliberately outside the count. The kernel still decides on unmount.
+pub(crate) fn open_counts(
+    root: &Path,
+    ids: &BTreeMap<String, u64>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<BTreeMap<u64, u64>, String> {
+    let mut counts: BTreeMap<_, _> = ids.values().map(|&id| (id, 0)).collect();
+    let check = || {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            Err(crate::locale::message(crate::locale::Key::Cancelled).to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    for process in fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
+        check()?;
+        if !process
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(process.path().join("fdinfo")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            check()?;
+            let mut prefix = String::new();
+            if let Ok(file) = fs::File::open(entry.path())
+                && file.take(512).read_to_string(&mut prefix).is_ok()
+                && let Some(id) = prefix
+                    .lines()
+                    .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse::<u64>().ok())
+                && let Some(n) = counts.get_mut(&id)
+            {
+                *n += 1;
+            }
+        }
+    }
+    Ok(counts)
 }

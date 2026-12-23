@@ -72,6 +72,7 @@ impl State {
             }
         }
         if !job.editing_queue
+            && job.pack_report.is_none()
             && let Some(pack) = &mut self.packing
         {
             pack.elapsed = pack.started.elapsed();
@@ -101,7 +102,15 @@ impl State {
         // and this poll. Never reinterpret errors or already published outputs.
         if stopped
             && let Ok(report) = &result
-            && (job.filter_only
+            && (self
+                .packing
+                .as_ref()
+                .is_some_and(|run| run.metrics.is_trial())
+                || matches!(
+                    report.details,
+                    Some(operations::ReportView::Trials | operations::ReportView::Lab { .. })
+                )
+                || job.read_only_comparison
                 || matches!(report.publication, Some(operations::Publication::NoMatches))
                 || self.tree.is_some()
                 || self.pending_comparison.is_some()
@@ -111,6 +120,7 @@ impl State {
                         operations::ReportView::Diagnostics
                             | operations::ReportView::Duplicates
                             | operations::ReportView::Space
+                            | operations::ReportView::Usage
                             | operations::ReportView::Folder
                             | operations::ReportView::Filters
                     )
@@ -212,7 +222,9 @@ impl State {
         if !success {
             self.packing = None;
         }
-        if let Some(run) = report {
+        if let Some(run) = report
+            && !(success && run.metrics.is_trial())
+        {
             self.packing = Some(*run);
         }
         let used = self.used_image.take().filter(|_| success);
@@ -278,7 +290,7 @@ impl State {
                     language,
                     pack_report: None,
                     auto_level: None,
-                    filter_only: false,
+                    read_only_comparison: false,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -316,13 +328,20 @@ pub(super) struct Job {
     language: Language,
     pub(super) pack_report: Option<Box<PackRun>>,
     pub(super) auto_level: Option<Receiver<u8>>,
-    pub(super) filter_only: bool,
+    pub(super) read_only_comparison: bool,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     pub(super) cancellable: bool,
     latest: Arc<Mutex<Option<Update>>>,
     finished: Receiver<Result<Report, String>>,
+}
+
+#[cfg(test)]
+impl Job {
+    pub(super) fn finish_before_poll(&mut self) {
+        self.handle.take().unwrap().join().unwrap();
+    }
 }
 
 impl Drop for Job {

@@ -1,0 +1,37 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-dwarfs;
+X-KDE-Submenu=DwarFS Studio
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Protocol=file
+Actions=Extract;ExtractFolder;Mount;Verify;Optimize;Summary;
+
+[Desktop Action Extract]
+Name=Extract…
+Name[ru]=Извлечь…
+Exec=dwarfs-studio --extract %f
+
+[Desktop Action ExtractFolder]
+Name=Extract to a named folder…
+Name[ru]=Извлечь в папку с именем образа…
+Exec=dwarfs-studio --extract-folder %f
+
+[Desktop Action Mount]
+Name=Mount…
+Name[ru]=Смонтировать…
+Exec=dwarfs-studio --mount %f
+
+[Desktop Action Verify]
+Name=Verify integrity
+Name[ru]=Проверить целостность
+Exec=dwarfs-studio --verify %f
+
+[Desktop Action Optimize]
+Name=Optimize…
+Name[ru]=Оптимизировать…
+Exec=dwarfs-studio --optimize %f
+
+[Desktop Action Summary]
+Name=Image properties
+Name[ru]=Свойства образа
+Exec=dwarfs-studio --summary %f

@@ -151,7 +151,13 @@ impl Pending {
                 keep.cache = o.cache;
                 keep.offset = o.offset;
                 if o.archive.is_empty() {
-                    keep.disk_writers = o.disk_writers;
+                    keep.directories_only = o.directories_only;
+                    if !o.directories_only {
+                        keep.disk_writers = o.disk_writers;
+                        keep.verify_extract = o.verify_extract;
+                        keep.private_extract = o.private_extract;
+                        keep.reset_times = o.reset_times;
+                    }
                 } else {
                     keep.archive = o.archive;
                     keep.archive_filter = o.archive_filter;
@@ -193,6 +199,8 @@ fn serialize_options<S: serde::Serializer>(
 // Old array-only readers silently ignore options they don't recognize. Use an
 // envelope for *every* queue so they cannot run a pack without verification.
 const VERSION: u8 = 1;
+// 1.0 readers must never extract file contents for a directories-only job.
+const RESTORE_VERSION: u8 = 2;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -298,8 +306,21 @@ impl Queue {
     }
 
     fn stored(&self) -> Stored<&VecDeque<Pending>, Option<&Claim>> {
+        // Keep compatible queues byte-for-byte unchanged across an upgrade.
+        let restore = self
+            .jobs
+            .iter()
+            .chain(self.running.iter().map(|c| &c.job))
+            .any(|job| {
+                let o = &job.tools.options;
+                o.directories_only
+                    || o.verify_extract
+                    || o.private_extract
+                    || o.reset_times
+                    || job.tools.patterns.iter().any(|p| p.ends_with("/**"))
+            });
         Stored {
-            version: VERSION,
+            version: if restore { RESTORE_VERSION } else { VERSION },
             jobs: &self.jobs,
             active: self.running.as_deref(),
         }
@@ -514,7 +535,7 @@ impl State {
         if let Some(data) = snapshot {
             match serde_json::from_slice(data).map_err(|e| e.to_string())? {
                 OnDisk::Versioned(stored) => {
-                    if stored.version != VERSION {
+                    if !matches!(stored.version, VERSION | RESTORE_VERSION) {
                         return Err(self.language.text(Key::QueueVersion).into());
                     }
                     if let Some(claim) = &stored.active
@@ -842,7 +863,13 @@ impl State {
         );
         // The rolling log can evict even a complete job. Keep its typed
         // extraction result with the destination, independent of log text.
-        if let Some(operations::Publication::Extraction(counts)) = publication {
+        if let Some(operations::Publication::Extraction {
+            skipped,
+            restored,
+            verified,
+            archive_warning,
+        }) = publication
+        {
             let mut add = |key, value: &str| {
                 operations::row(
                     &mut run.outcomes,
@@ -850,7 +877,19 @@ impl State {
                     value,
                 );
             };
-            if let Some((devices, specials)) = counts {
+            if restored > 0 {
+                add(Key::ExtractCreated, &restored.to_string());
+            }
+            if let Some(count) = verified {
+                add(Key::ExtractVerify, &count.to_string());
+            }
+            if archive_warning {
+                add(
+                    Key::ScanCaution,
+                    self.language.text(Key::ExtractArchiveWarning),
+                );
+            }
+            if let Some((devices, specials)) = skipped {
                 add(
                     Key::ActionExtract,
                     self.language.text(Key::ExtractSkippedScope),
@@ -985,10 +1024,23 @@ mod tests {
         state.queue_run = Some(QueueRun::new(3));
         state.status = Status::Done;
         for (destination, result) in [
-            ("first", Some(operations::Publication::Extraction(None))),
+            (
+                "first",
+                Some(operations::Publication::Extraction {
+                    skipped: None,
+                    restored: 4,
+                    verified: Some(0),
+                    archive_warning: false,
+                }),
+            ),
             (
                 "second",
-                Some(operations::Publication::Extraction(Some((0, 0)))),
+                Some(operations::Publication::Extraction {
+                    skipped: Some((0, 0)),
+                    restored: 0,
+                    verified: None,
+                    archive_warning: true,
+                }),
             ),
             ("verify", None),
         ] {
@@ -1004,6 +1056,17 @@ mod tests {
             l.text(Key::ActionExtract),
             l.text(Key::ExtractSkippedUnavailable)
         )));
+        assert!(
+            state
+                .output
+                .contains(&format!("#1  {}\t4", l.text(Key::ExtractCreated)))
+        );
+        assert!(
+            state
+                .output
+                .contains(&format!("#1  {}\t0", l.text(Key::ExtractVerify)))
+        );
+        assert!(state.output.contains(l.text(Key::ExtractArchiveWarning)));
         assert!(!state.output.contains(&format!("#1  {label}")));
         assert!(state.output.contains(&format!("#2  {label}\t0")));
         assert!(!state.output.contains(&format!("#3  {label}")));
@@ -1118,6 +1181,26 @@ mod tests {
     }
 
     #[test]
+    fn an_old_reader_cannot_run_a_folders_only_job_as_full_extraction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("queue.json");
+        let mut state = State::new(Some("/image".into()));
+        state.set_field(Field::Destination, "/out".into());
+        state.load_queue(path.clone()).unwrap();
+        state.options.directories_only = true;
+        state.enqueue(Action::Extract).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(disk["version"], RESTORE_VERSION);
+        let mut restored = State::new(None);
+        restored.load_queue(path).unwrap();
+        let mut queue = restored.queue;
+        assert!(queue.jobs[0].tools.options.directories_only);
+        queue.running = Some(Claim::new(queue.jobs.pop_front().unwrap()).unwrap());
+        assert_eq!(queue.stored().version, RESTORE_VERSION);
+    }
+
+    #[test]
     fn upgrade_preserves_profiles_and_starts_saved_jobs_only_on_request() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1211,7 +1294,7 @@ mod tests {
         let current = fs::read(&path).unwrap();
         restored.load_queue(path.clone()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), current);
-        disk["version"] = 2.into();
+        disk["version"] = (RESTORE_VERSION + 1).into();
         let unsupported = crate::library::write(&path, &disk).unwrap();
         assert!(restored.load_queue(path.clone()).is_err());
         assert_eq!(fs::read(&path).unwrap(), unsupported);

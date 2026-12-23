@@ -79,6 +79,7 @@ cp -R "\$STUDIO_ROOT/usr" "%{buildroot}/"
 %defattr(-,root,root,-)
 /usr/bin/dwarfs-studio
 /usr/share/applications/*.desktop
+/usr/share/kio/servicemenus/*.desktop
 /usr/share/mime/packages/*.xml
 /usr/share/icons/hicolor/scalable/apps/*.svg
 /usr/share/doc/dwarfs-studio

@@ -20,6 +20,9 @@ impl Gui {
     }
 
     fn explorer_body(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        if self.photo_fullscreen() {
+            return v_flex().size_full().child(self.tree(cx));
+        }
         let l = self.state.language;
         let extract = self.state.page == Page::Extract;
         let mut area = v_flex().size_full().min_h_0().min_w_0();
@@ -70,6 +73,9 @@ impl Gui {
         let loaded = self.state.browser().is_loaded();
         if loaded {
             area = area.child(top);
+            if self.file_view.is_some() {
+                return area.child(self.tree(cx));
+            }
             if self.state.browser().over_limit {
                 area = area.child(div().flex_1().p_3().child(l.text(Key::TreeLimit)));
             } else {
@@ -102,7 +108,7 @@ impl Gui {
                                 );
                                 g.search
                                     .update(cx, |field, cx| field.set_value(query.clone(), w, cx));
-                                g.search_tree(query, cx);
+                                g.search_tree(query, w, cx);
                             })),
                     );
                 }
@@ -200,6 +206,17 @@ impl Gui {
                 bottom = bottom.child(self.run_button(action, false, cx));
             }
             bottom = bottom
+                .child(
+                    Button::new("usage")
+                        .outline()
+                        .label(l.text(Key::UsageTitle))
+                        .disabled(
+                            self.locked()
+                                || !self.state.browser().is_loaded()
+                                || self.state.browser().over_limit,
+                        )
+                        .on_click(cx.listener(|g, _, w, cx| g.start(w, cx, State::usage))),
+                )
                 .child(
                     Button::new("duplicates")
                         .outline()

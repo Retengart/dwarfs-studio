@@ -168,9 +168,9 @@ impl State {
             }) if export.is_some() => current,
             _ => filter,
         };
-        let filter_only = export.is_none();
+        let read_only = export.is_none();
         self.comparison_action(move |stop| {
-            let files = snapshot.files.lock().map_err(|e| e.to_string())?;
+            let mut files = snapshot.files.lock().map_err(|e| e.to_string())?;
             let mut report = files.filtered(
                 snapshot.from.as_ref(),
                 snapshot.to.as_ref(),
@@ -190,7 +190,7 @@ impl State {
             Ok(report)
         });
         if let Some(job) = &mut self.job {
-            job.filter_only = filter_only;
+            job.read_only_comparison = read_only;
         }
     }
 
@@ -235,10 +235,10 @@ impl State {
             (&self.images[i].browser, &self.images[i].offset)
         };
         let stamp = snapshot.stamps[usize::from(right)]?;
-        (tree.image_stamp == Some(stamp)
-            && current == offset
-            && tree.is_loaded()
-            && !tree.over_limit)
+        (current == offset
+            && !tree.over_limit
+            && (tree.image_stamp == Some(stamp)
+                || (!tree.is_loaded() && snapshot.scope == Key::ContentScope)))
             .then_some(i)
     }
 
@@ -265,7 +265,8 @@ impl State {
         } else {
             &self.images[i].browser
         };
-        let select = tree.change_selection();
+        let select = tree.is_loaded().then(|| tree.change_selection());
+        let mut tools = self.configured();
         let (tx, rx) = mpsc::sync_channel(1);
         self.comparison_action(move |stop| {
             let path = if right { &snapshot.to } else { &snapshot.from };
@@ -277,7 +278,24 @@ impl State {
                 snapshot.scope == Key::ContentScope,
                 stop,
             )?;
-            let tree = select(paths, stop)?;
+            let tree = if let Some(select) = select {
+                select(paths, stop)?
+            } else {
+                // Dolphin can start a content comparison before either tab has a tree.
+                tools.options.offset = snapshot.offsets[usize::from(right)]
+                    .clone()
+                    .ok_or_else(|| crate::locale::message(Key::ComparisonChanged).to_owned())?;
+                let mut tree = crate::operations::browse(&tools, path.as_ref(), stop)?;
+                if tree.over_limit {
+                    return Err(crate::locale::message(Key::TreeLimit).to_owned());
+                }
+                if tree.image_stamp != Some(stamp) {
+                    return Err(crate::locale::message(Key::ComparisonChanged).to_owned());
+                }
+                let selection = tree.change_selection()(paths, stop)?;
+                tree.apply_selection(selection)?;
+                tree
+            };
             let output = format!(
                 "{}: {}",
                 crate::locale::message(Key::BrowserSelected),
@@ -310,7 +328,13 @@ impl State {
         } else {
             &mut self.images[i].browser
         };
-        tree.apply_selection(change)?;
+        if tree.is_loaded() {
+            tree.apply_selection(change)?;
+        } else if change.is_loaded() && change.image_stamp == snapshot.stamps[usize::from(right)] {
+            *tree = change;
+        } else {
+            return Err(changed());
+        }
         self.switch_image(i);
         self.comparison = None;
         Ok(())
@@ -504,9 +528,15 @@ fn metadata_filters_and_selection_use_the_correct_snapshot_and_side() {
     super::tests::wait(&mut state);
     assert!(state.output.contains("Changed\tlink"));
     assert!(!state.output.contains("Changed\tfile"));
+    assert!(
+        !state.comparison_text("link"),
+        "symlinks have no file data to preview"
+    );
     state.compare_image(1);
     super::tests::wait(&mut state);
     assert!(state.output.contains("Changed\tfile"));
+    assert!(state.comparison_text("file"));
+    assert!(!state.comparison_text("link"));
     state.filter_comparison(Some(0), None);
     super::tests::wait(&mut state);
     assert!(!state.output.contains("Changed\tfile"));
@@ -621,4 +651,89 @@ fn failed_and_cancelled_exports_preserve_report_controls_for_retry() {
     assert_eq!(state.status, super::Status::Done);
     assert_eq!(state.details, view);
     assert!(out.exists());
+}
+
+pub enum ComparisonView {
+    Html(String),
+    Text(String),
+    Renames,
+}
+
+impl State {
+    pub fn comparison_content(&self) -> bool {
+        self.comparison
+            .as_ref()
+            .is_some_and(|s| s.scope == Key::ContentScope)
+    }
+    pub fn comparison_text(&self, name: &str) -> bool {
+        self.comparison.as_ref().is_some_and(|s| {
+            s.offsets[1].is_some()
+                && s.files
+                    .try_lock()
+                    .is_ok_and(|files| files.text_sizes.contains_key(name))
+        })
+    }
+    pub fn comparison_view(&mut self, view: ComparisonView) {
+        if self.busy() {
+            return;
+        }
+        let (Some(s), Some(details)) = (self.comparison.clone(), self.details) else {
+            return;
+        };
+        let mut tools = self.configured();
+        let read_only = !matches!(view, ComparisonView::Html(_));
+        self.comparison_action(move |stop| {
+            let files = s.files.lock().map_err(|e| e.to_string())?;
+            let mut partial = false;
+            let output = match view {
+                ComparisonView::Html(dest) => files.html(dest.as_ref(), stop)?.output,
+                ComparisonView::Text(name) => {
+                    use crate::operations::{FilePreview, read_file};
+                    let sizes = files
+                        .text_sizes
+                        .get(&name)
+                        .ok_or_else(|| crate::locale::message(Key::FileUnsupported).to_owned())?;
+                    let pattern = Browser::literal_pattern(&name, false);
+                    let mut read = |i: usize, image: &str| -> Result<String, String> {
+                        tools.options.offset = s.offsets[i].clone().ok_or_else(|| {
+                            crate::locale::message(Key::FileUnsupported).to_owned()
+                        })?;
+                        tools.selected_image = Some(s.stamps[i].ok_or_else(|| {
+                            crate::locale::message(Key::ComparisonChanged).to_owned()
+                        })?);
+                        match read_file(&tools, image.as_ref(), &name, &pattern, sizes[i], stop)? {
+                            FilePreview::Text(t) => Ok(t),
+                            _ => Err(crate::locale::message(Key::FileUnsupported).into()),
+                        }
+                    };
+                    format!(
+                        "{}\t{name}\n{}",
+                        crate::locale::message(Key::DiffPath),
+                        crate::operations::text_changes(
+                            &read(0, &s.from)?,
+                            &read(1, &s.to)?,
+                            stop
+                        )?
+                    )
+                }
+                ComparisonView::Renames if s.scope == Key::ContentScope => {
+                    let (result, truncated) = files.renames(stop)?;
+                    partial = truncated;
+                    result
+                }
+                ComparisonView::Renames => {
+                    return Err(crate::locale::message(Key::FileUnsupported).into());
+                }
+            };
+            Ok(Report {
+                output,
+                details: Some(details),
+                publication: None,
+                partial,
+            })
+        });
+        if let Some(job) = &mut self.job {
+            job.read_only_comparison = read_only;
+        }
+    }
 }

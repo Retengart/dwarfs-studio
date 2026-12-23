@@ -94,6 +94,11 @@ pub(super) fn operation_label(state: &State, action: Action) -> &'static str {
     let l = state.language;
     match action {
         Action::Pack if state.options().recompress => l.text(Key::SaveCopy),
+        Action::Extract
+            if state.options().archive.is_empty() && state.options().directories_only =>
+        {
+            l.text(Key::ExtractDirectoriesOnly)
+        }
         Action::Extract if state.browser().selected_count() > 0 => l.text(Key::TreeExtract),
         Action::Extract if state.field(Field::Pattern).is_empty() => l.text(Key::ExtractAll),
         _ => action.label_in(l),

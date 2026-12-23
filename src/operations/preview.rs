@@ -1,15 +1,15 @@
 //! Read a single regular file through a bounded archive pipe. Never unpack paths.
-use super::{DWARFSEXTRACT, Key, Result, Tools, message, process, sandbox};
+use super::{DWARFSEXTRACT, Key, Result, Tools, message, process, sandbox_with_identity};
 use image::{ImageFormat, ImageReader, Limits};
 use std::{
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     ops::ControlFlow,
     path::Path,
     sync::atomic::AtomicBool,
 };
 
-const MAX_FILE: u64 = 8 * 1024 * 1024;
-const MAX_TEXT: usize = 256 * 1024;
+pub(crate) const MAX_FILE: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_TEXT: usize = 256 * 1024;
 
 pub enum FilePreview {
     Text(String),
@@ -28,10 +28,44 @@ pub(crate) fn read_file(
     size: u64,
     stop: &AtomicBool,
 ) -> Result<FilePreview> {
+    decode(read_bytes(tools, image, path, pattern, size, stop)?)
+}
+
+pub(crate) fn export_file(
+    tools: &Tools,
+    image: &Path,
+    path: &str,
+    pattern: &str,
+    size: u64,
+    output: &Path,
+    stop: &AtomicBool,
+) -> Result<super::Report> {
+    let mut report = super::inspect::save_report(output, stop, |file| {
+        let bytes = read_bytes(tools, image, path, pattern, size, stop)?;
+        file.write_all(&bytes).map_err(|e| e.to_string())
+    })?;
+    report.output = super::with_path(super::PathKey::Extracted, output);
+    Ok(report)
+}
+
+fn read_bytes(
+    tools: &Tools,
+    image: &Path,
+    path: &str,
+    pattern: &str,
+    size: u64,
+    stop: &AtomicBool,
+) -> Result<Vec<u8>> {
     if size > MAX_FILE {
         return Err(unsupported());
     }
-    let mut cmd = sandbox(tools, DWARFSEXTRACT, image, None)?;
+    let (mut cmd, stamp) = sandbox_with_identity(tools, DWARFSEXTRACT, image, None, false)?;
+    if tools
+        .selected_image
+        .is_some_and(|expected| expected != stamp)
+    {
+        return Err(message(Key::ComparisonChanged).into());
+    }
     cmd.args([
         "--input",
         "/input.dwarfs",
@@ -68,7 +102,8 @@ pub(crate) fn read_file(
                 .read_to_end(&mut bytes)
                 .map_err(|e| e.to_string())?;
             if bytes.len() as u64 == size {
-                return decode(bytes);
+                stamp.verify(image)?;
+                return Ok(bytes);
             }
         }
     }

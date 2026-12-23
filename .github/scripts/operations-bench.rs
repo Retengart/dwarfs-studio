@@ -35,7 +35,7 @@ fn measure() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let elapsed = start.elapsed();
             assert!(matches!(
                 report.publication,
-                Some(Publication::Extraction(_))
+                Some(Publication::Extraction { .. })
             ));
             elapsed
         }

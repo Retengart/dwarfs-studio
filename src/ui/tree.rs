@@ -18,29 +18,12 @@ use gpui_kit::{
     px, uniform_list,
 };
 
-use crate::operations::FilePreview;
+mod gallery;
+pub(super) use gallery::FileView;
 use gpui_kit::{
-    ClipboardItem, RenderImage, SharedString,
+    ClipboardItem,
     component::menu::{ContextMenuExt, PopupMenuItem},
-    img,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
-pub(super) struct FileView {
-    stop: Arc<AtomicBool>,
-    path: String,
-    text: SharedString,
-    image: Option<Arc<RenderImage>>,
-}
-
-impl Drop for FileView {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
 
 impl Gui {
     fn file_properties(
@@ -60,88 +43,6 @@ impl Gui {
                 None
             })
     }
-
-    fn view_file(&mut self, index: usize, preview: bool, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        let Some(entry) = self.file_properties(index, cx) else {
-            return;
-        };
-        let l = self.state.language;
-        let read = if preview {
-            match self.state.file_preview(index) {
-                Ok(Some(read)) => Some(read),
-                Ok(None) => return,
-                Err(error) => {
-                    self.state
-                        .fail(format!("{} ({error})", l.text(Key::TreeReadFailed)));
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let text = if preview {
-            l.text(Key::RunningInspect).to_owned()
-        } else {
-            let bytes = entry
-                .size
-                .map(|n| format!("{n} B"))
-                .unwrap_or_else(|| "—".into());
-            let inode = entry
-                .inode
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "—".into());
-            format!(
-                "{}  {}\n{}  {}\ninode  {}",
-                l.text(Key::TreeSize),
-                bytes,
-                l.text(Key::TreeMode),
-                entry.mode.as_deref().unwrap_or("—"),
-                inode
-            )
-        };
-        self.file_view = Some(FileView {
-            stop: stop.clone(),
-            path: entry.path.escape_debug().to_string(),
-            text: text.into(),
-            image: None,
-        });
-        self.notify_browser(cx);
-        if let Some(read) = read {
-            let task = cx.background_executor().spawn(async move {
-                let result = read(&stop).map(|preview| match preview {
-                    FilePreview::Text(value) => (value, None),
-                    FilePreview::Image(mut pixels) => {
-                        // GPUI's texture atlas expects BGRA.
-                        for pixel in pixels.pixels_mut() {
-                            pixel.0.swap(0, 2);
-                        }
-                        let image = RenderImage::new([image::Frame::new(pixels)]);
-                        (String::new(), Some(Arc::new(image)))
-                    }
-                });
-                (stop, result)
-            });
-            cx.spawn(async move |weak, cx| {
-                let (stop, result) = task.await;
-                let _ = weak.update(cx, |gui, cx| {
-                    if let Some(view) = &mut gui.file_view
-                        && Arc::ptr_eq(&view.stop, &stop)
-                    {
-                        let (text, image) = result.unwrap_or_else(|e| (e, None));
-                        view.text = text.into();
-                        view.image = image;
-                        gui.notify_browser(cx);
-                    }
-                });
-            })
-            .detach();
-        }
-    }
 }
 const SIZE_WIDTH: f32 = 100.;
 const MODE_WIDTH: f32 = 130.;
@@ -150,41 +51,7 @@ impl Gui {
     pub(super) fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let l = self.state.language;
         if let Some(view) = &self.file_view {
-            let header = h_flex()
-                .flex_row_dir(cx)
-                .p_2()
-                .gap_2()
-                .child(div().flex_1().min_w_0().truncate().child(view.path.clone()))
-                .child(
-                    Button::new("close-file")
-                        .small()
-                        .label(l.text(Key::ClosePanel))
-                        .on_click(cx.listener(|gui, _, _, cx| {
-                            gui.file_view = None;
-                            gui.notify_browser(cx);
-                        })),
-                );
-            let body = if let Some(image) = &view.image {
-                img(image.clone()).size_full().into_any_element()
-            } else {
-                div()
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .child(
-                        div()
-                            .p_3()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_sm()
-                            .child(view.text.clone()),
-                    )
-                    .into_any_element()
-            };
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(header)
-                .child(div().flex_1().min_h_0().child(body));
+            return self.gallery_view(view, cx);
         }
         let count = self.state.browser().visible_count();
         let selected = self.state.browser().selection_totals();
@@ -204,6 +71,17 @@ impl Gui {
                     .flex_1()
                     .ps(px(28.), cx)
                     .child(format!("{}  ({count})", l.text(Key::TreeName))),
+            )
+            .child(
+                Button::new("gallery")
+                    .xsmall()
+                    .outline()
+                    .label(l.text(Key::Gallery))
+                    .disabled(self.locked() || count == 0)
+                    .on_click(cx.listener(|g, _, w, cx| {
+                        w.blur(cx);
+                        g.gallery_page(0, false, true, cx);
+                    })),
             )
             .child(div().w(px(76.)).text_right().child(l.text(Key::TreeCount)))
             .child(
@@ -237,7 +115,8 @@ impl Gui {
                 selected.paths
             ))
             .when(
-                selected.paths > 0 || self.state.browser().selection_error.is_some(),
+                self.state.browser().selected_count() > 0
+                    || self.state.browser().selection_error.is_some(),
                 |bar| {
                     bar.child(
                         selected
@@ -440,15 +319,16 @@ impl Gui {
                 .context_menu(move |menu, _, _| {
                     let show = |key, preview| {
                         let owner = owner.clone();
-                        PopupMenuItem::new(l.text(key))
-                            .disabled(busy)
-                            .on_click(move |_, _, cx| {
+                        PopupMenuItem::new(l.text(key)).disabled(busy).on_click(
+                            move |_, window, cx| {
+                                window.blur(cx);
                                 let _ = owner.update(cx, |gui, cx| {
                                     if current(gui) {
-                                        gui.view_file(index, preview, cx)
+                                        gui.view_file(pos, index, preview, cx)
                                     }
                                 });
-                            })
+                            },
+                        )
                     };
                     let copy = owner.clone();
                     let select = owner.clone();

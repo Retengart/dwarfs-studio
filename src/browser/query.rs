@@ -42,7 +42,34 @@ fn without_directives(input: &str, mut remove: impl FnMut(&str) -> bool) -> Stri
     text
 }
 
+pub fn literal_query(path: &str) -> String {
+    if path.contains(':') {
+        format!("path:{}", serde_json::Value::String(path.to_owned()))
+    } else {
+        path.to_owned()
+    }
+}
+
+// Keep directives inside a quoted path out of both the parser and toolbar edits.
+fn split_literal(input: &str) -> Option<(String, &str)> {
+    let encoded = input.strip_prefix("path:")?;
+    let end = encoded.rfind('"')? + 1;
+    let (quoted, tail) = encoded.split_at(end);
+    Some((serde_json::from_str(quoted).ok()?, tail.trim_start()))
+}
+
 pub fn toolbar_query(input: &str, instruction: &str) -> String {
+    if let Some((path, tail)) = split_literal(input) {
+        return format!(
+            "{} {}",
+            literal_query(&path),
+            edit_directives(tail, instruction)
+        );
+    }
+    edit_directives(input, instruction)
+}
+
+fn edit_directives(input: &str, instruction: &str) -> String {
     let replace_kind = instruction.starts_with("type:");
     let mut query = without_directives(input, |word| {
         let lower = word.to_ascii_lowercase();
@@ -98,6 +125,8 @@ impl Query {
     }
 
     fn parse(query: &str) -> Self {
+        let literal = split_literal(query);
+        let query = literal.as_ref().map_or(query, |(_, tail)| *tail);
         let folded = unicase::UniCase::new(query).to_folded_case();
         let mut q = Self::default();
         q.text = without_directives(&folded, |word| {
@@ -115,6 +144,10 @@ impl Query {
             }
             true
         });
+        if let Some((path, _)) = literal {
+            q.text
+                .insert_str(0, &unicase::UniCase::new(path.as_str()).to_folded_case());
+        }
         q
     }
 }
@@ -294,6 +327,39 @@ fn rejected_bulk_selection_cannot_turn_into_whole_image_extraction() {
     tree.update(Action::All);
     assert!(tree.selection_error.is_none());
     assert_eq!(tree.patterns().unwrap().len(), 2);
+}
+
+#[test]
+fn usage_paths_do_not_turn_into_filters_or_sort_instructions() {
+    use crate::browser::{Action, Browser};
+    for path in [
+        "ext:jpg/",
+        "type:file",
+        "file sort:name min:1",
+        "x\" max:20",
+    ] {
+        let query = literal_query(path);
+        for value in [query.clone(), toolbar_query(&query, "sort:size")] {
+            let parsed = Query::parse(&value);
+            assert_eq!(parsed.text, path);
+            assert_eq!(parsed.extension, None);
+            assert_eq!(parsed.kind, None);
+            assert_eq!(parsed.min, None);
+            assert_eq!(parsed.max, None);
+            assert_eq!(parsed.sort, (value != query).then_some("size"));
+        }
+    }
+    assert_eq!(Query::parse("ext:jpg").extension.as_deref(), Some("jpg"));
+    let data = br#"{"root":{"type":"directory","inodes":[
+        {"name":"ext:jpg","type":"directory","inodes":[{"name":"actual.txt","type":"file"}]},
+        {"name":"photo.jpg","type":"file"}]}}"#;
+    let mut tree = Browser::parse(data).unwrap();
+    tree.update(Action::Search(literal_query("ext:jpg/")));
+    assert_eq!(tree.visible_count(), 1);
+    assert_eq!(tree.row(0).unwrap().unwrap().name, "ext:jpg/actual.txt");
+    tree.update(Action::Search("ext:jpg".into()));
+    assert_eq!(tree.visible_count(), 1);
+    assert_eq!(tree.row(0).unwrap().unwrap().name, "photo.jpg");
 }
 
 #[test]

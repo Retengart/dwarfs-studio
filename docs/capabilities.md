@@ -7,6 +7,9 @@ This matrix covers Linux x86-64 with DwarFS 0.15.10. See the [user guide](usage.
 | Workflow | Coverage and limits |
 |---|---|
 | Create | Levels 0–9, separate codecs, scanning, segmentation, ordering, categories and hotness lists. Auto trials use levels 1, 4 and 7 |
+| Compression trials | Five goals on one sample. A full trial can compare filtered regular files with the source and save the measured image without rebuilding |
+| Gallery | Six thumbnails per page, search order, zoom and exact original bytes on single-file export |
+| Space map | Logical bytes by extension, top-level folder and file, including hard-link paths |
 | Preview filters | Native `mkdwarfs --debug-filter=all` rules, pruned subtrees and similar names. Counts and JSON Lines cover regular files by path |
 | Optimize | Recompression modes `none`, `block`, `metadata` and `all`, category selection, rebuilding metadata and resizing blocks. Output always goes to a new file |
 | Privacy audit | Reports indicators without displaying recorded arguments. Absolute path detection is heuristic. It does not scan file contents |
@@ -14,10 +17,10 @@ This matrix covers Linux x86-64 with DwarFS 0.15.10. See the [user guide](usage.
 | Browse | Search and sort across collapsed folders. Tested both memory and disk indexes, including a synthetic million-file tree |
 | Duplicates | SHA-256 for regular files. Hard links are counted separately. Logical duplicate bytes do not predict physical space savings |
 | Compare | Image tree comparison covers symlink targets and available metadata. SHA-256 comparison with a folder or another image checks regular file contents by path, including hard link paths. It excludes directories, symlinks and metadata |
-| Restore | Full directory extraction after removing the source checks bytes, empty subdirectories, hard links, symlinks, mode and modification time. Selecting a parent can omit empty subdirectories. Unmatched patterns leave the destination free in directory, pax, gnutar, zip and 7zip modes |
+| Restore | Full directory extraction after removing the source checks bytes, empty subdirectories, hard links, symlinks, mode and modification time. Tree selections to a directory rebuild missing empty folders privately. Manual patterns and filtered archives can omit them. Optional SHA-256 verification checks staged regular files. Unmatched patterns leave the destination free in directory, pax, gnutar, zip and 7zip modes |
 | Attributes | Read and edit local user attributes. Tests reject symlink targets and writes outside the user namespace. Image restoration can lose extended attributes and ACLs |
-| Export | CSV and JSON include all statuses. Tests cover special characters, formula prefixes, cancellation and existing files |
-| Extract changes | Tested a new hard link and a changed file with a literal asterisk. Selection requires a loaded image tree. The compared local folder remains unchanged |
+| Export | CSV, JSON and HTML include all statuses. Tests cover special characters, formula prefixes, cancellation and existing files |
+| Extract changes | Tested a new hard link and a changed file with a literal asterisk. SHA-256 comparison loads a missing tree on selection and checks the image identity. The compared local folder remains unchanged |
 | Queue | Batch creation and verification, target conflicts, stopping on error, reopening and manual recovery of interrupted jobs |
 | Notifications | Off by default. An isolated D-Bus service received counts and elapsed time without names or paths. Desktop presentation varies |
 | Mount | Tested read-only FUSE access, case-insensitive lookup, hotness preloading and unmounting. Mounts retain `ro,nosuid,nodev,noexec` |

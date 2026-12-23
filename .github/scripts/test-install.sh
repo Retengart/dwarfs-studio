@@ -137,6 +137,11 @@ for edition in system bundled; do
     grep -Fq "Microsoft Corporation, Daan Leijen" "$doc/docs/appimage-notices.md"
     test -s "$icon"
     test -s "$mime"
+    menus=(/usr/share/kio/servicemenus/dwarfs-studio-{compare,image,folder}.desktop)
+    for menu in "${menus[@]}"; do
+        test -x "$menu"
+        grep -q '^Exec=dwarfs-studio ' "$menu"
+    done
     desktop-file-validate "$desktop"
     grep -Fxq "Icon=$app" "$desktop"
     grep -Fxq 'Exec=dwarfs-studio %f' "$desktop"
@@ -150,7 +155,7 @@ for edition in system bundled; do
     sleep 1
     echo "Removing $name"
     remove_package "$name"
-    for path in "$binary" "$desktop" "$mime" "$icon" "$doc"; do
+    for path in "$binary" "$desktop" "$mime" "$icon" "$doc" "${menus[@]}"; do
         [[ ! -e $path ]] || { echo "Left behind: $path" >&2; exit 1; }
     done
     for cache in /usr/share/applications/mimeinfo.cache "$theme/icon-theme.cache"; do
