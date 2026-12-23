@@ -29,7 +29,7 @@ timeout -k 10 240 "$scripts/run-xvfb.sh" 1280x900 /usr/bin/python3 -B "$scripts/
 for edition in system bundled; do
     report="viewport-$edition.json"
     timeout -k 10 600 "$scripts/run-xvfb.sh" 1280x900 /usr/bin/python3 -B \
-        "$scripts/viewport-bench.py" "$mode" "$work/$edition-candidate" >"$work/$report"
+        "$scripts/viewport-bench.py" "$mode" "$work/$edition-candidate" "$work/$report"
     mv "$work/$report" "$report"
     jq -r --arg edition "$edition" '
         "### Scrolling in \($edition) (\(.files) files, \(.samples) events)",

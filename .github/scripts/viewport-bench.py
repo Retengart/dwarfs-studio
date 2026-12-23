@@ -1,7 +1,7 @@
 """Measure wheel-to-visible-row latency and retained Studio memory on Xvfb.
 
 Use run-xvfb.sh 1280x900 /usr/bin/python3 -B .github/scripts/viewport-bench.py
-quick|full /path/to/standalone.bin. Requires python3-xlib and system DwarFS.
+quick|full /path/to/standalone.bin report.json. Requires python3-xlib and system DwarFS.
 The latency includes X11 round trips and polling, not physical display scanout.
 """
 
@@ -101,6 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("quick", "full"))
     parser.add_argument("binary", type=Path)
+    parser.add_argument("output", type=Path)
     args = parser.parse_args()
     files, passes, steps = (10000, 3, 12) if args.mode == "quick" else (100000, 20, 60)
     report = {
@@ -126,7 +127,8 @@ def main():
             image,
             lambda app, wid: exercise(app, wid, report, passes),
         )
-    print(json.dumps(report))
+    # Engine and desktop subprocesses can write diagnostics to stdout.
+    args.output.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":
