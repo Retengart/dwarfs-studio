@@ -4,10 +4,12 @@ use crate::operations::{browse, compare::Files, local_compare};
 use rustix::fs::{FileType, Mode, OFlags, mkdirat, openat};
 use std::{
     fs::{File, FileTimes, Permissions},
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::PermissionsExt,
+    },
     path::Component,
     sync::atomic::AtomicBool,
-    time::SystemTime,
 };
 
 pub(super) fn restore(
@@ -48,11 +50,24 @@ fn ensure_directory(root: &File, path: &Path) -> std::io::Result<u64> {
         };
         let child = match open() {
             Err(rustix::io::Errno::NOENT) => {
-                let modified = parent.metadata()?.modified()?;
-                mkdirat(&parent, name, Mode::RWXU)?;
+                let metadata = parent.metadata()?;
+                let times = FileTimes::new()
+                    .set_accessed(metadata.accessed()?)
+                    .set_modified(metadata.modified()?);
+                let mode = metadata.permissions().mode();
+                let widen = mode & 0o300 != 0o300;
+                if widen {
+                    parent.set_permissions(Permissions::from_mode(mode | 0o300))?;
+                }
+                // Defer both errors until the pinned parent has its original mode back.
+                let result = mkdirat(&parent, name, Mode::RWXU).and_then(|()| open());
+                let reset = parent.set_times(times);
+                if widen {
+                    parent.set_permissions(metadata.permissions())?;
+                }
+                reset?;
                 created += 1;
-                parent.set_modified(modified)?;
-                open()?
+                result?
             }
             result => result?,
         };
@@ -61,39 +76,64 @@ fn ensure_directory(root: &File, path: &Path) -> std::io::Result<u64> {
     Ok(created)
 }
 
-pub(super) fn normalize(tools: &Tools, data: &Path, stop: &AtomicBool) -> Result<()> {
-    let now = SystemTime::now();
-    let apply = |file: File, directory: bool| -> Result<()> {
-        if tools.options.private_extract {
-            file.set_permissions(Permissions::from_mode(if directory {
-                0o700
-            } else {
-                0o600
-            }))
-            .map_err(|e| e.to_string())?;
-        }
-        if tools.options.reset_times {
-            file.set_times(FileTimes::new().set_accessed(now).set_modified(now))
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+fn verify_private(fd: impl AsFd, mode: u32) -> Result<()> {
+    let stat = rustix::fs::fstat(fd).map_err(|e| e.to_string())?;
+    if stat.st_uid != rustix::process::geteuid().as_raw() || stat.st_mode & 0o7777 != mode {
+        return Err(message(Key::PrivateMode).into());
+    }
+    Ok(())
+}
+
+pub(super) fn normalize(private: bool, reset: bool, data: &Path, stop: &AtomicBool) -> Result<()> {
+    use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, UTIME_NOW, utimensat};
+    let now = Timespec {
+        tv_sec: 0,
+        tv_nsec: UTIME_NOW,
+    };
+    let times = Timestamps {
+        last_access: now,
+        last_modification: now,
     };
     local_compare::walk_with_directories(
         data,
         stop,
+        |_| Ok(true),
         |_, stat, pinned| {
-            if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
-                let file = File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                return Ok(());
+            }
+            // The pinned regular file can have mode 000. Neither metadata operation
+            // requires opening it for reading or resolving its extracted name again.
+            let path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+            if private {
+                std::fs::set_permissions(&path, Permissions::from_mode(0o600))
                     .map_err(|e| e.to_string())?;
-                apply(file, false)?;
+                verify_private(pinned, 0o600)?;
+            }
+            if reset {
+                utimensat(CWD, &path, &times, AtFlags::empty()).map_err(|e| e.to_string())?;
             }
             Ok(())
         },
-        |dir| {
-            apply(
-                dir.try_clone_to_owned().map_err(|e| e.to_string())?.into(),
-                true,
-            )
+        |pinned, mode| {
+            if private || mode & 0o500 != 0o500 {
+                let path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+                let access = if private { 0o700 } else { mode | 0o500 };
+                std::fs::set_permissions(path, Permissions::from_mode(access))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
+        |dir, mode| {
+            if reset {
+                rustix::fs::futimens(dir, &times).map_err(|e| e.to_string())?;
+            }
+            if private {
+                verify_private(dir, 0o700)?;
+            } else if mode & 0o500 != 0o500 {
+                rustix::fs::fchmod(dir, Mode::from_raw_mode(mode)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
         },
     )
 }
@@ -147,6 +187,75 @@ pub(super) fn check_files(files: &Files) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, time::UNIX_EPOCH};
+
+    #[test]
+    fn restoring_empty_children_preserves_read_only_parent_mode_and_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("readonly");
+        fs::create_dir(&parent).unwrap();
+        let dir = File::open(&parent).unwrap();
+        dir.set_times(
+            FileTimes::new()
+                .set_accessed(UNIX_EPOCH)
+                .set_modified(UNIX_EPOCH),
+        )
+        .unwrap();
+        dir.set_permissions(Permissions::from_mode(0o555)).unwrap();
+        let root = File::open(tmp.path()).unwrap();
+        assert_eq!(
+            ensure_directory(&root, Path::new("readonly/empty")).unwrap(),
+            1
+        );
+        assert!(parent.join("empty").is_dir());
+        let meta = dir.metadata().unwrap();
+        dir.set_permissions(Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o555);
+        assert_eq!(meta.accessed().unwrap(), UNIX_EPOCH);
+        assert_eq!(meta.modified().unwrap(), UNIX_EPOCH);
+    }
+
+    #[test]
+    fn metadata_options_handle_unreadable_entries_without_changing_link_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let nested = data.join("folder");
+        fs::create_dir_all(&nested).unwrap();
+        let outside = tmp.path().join("outside");
+        fs::write(&outside, "untouched").unwrap();
+        fs::set_permissions(&outside, Permissions::from_mode(0o644)).unwrap();
+        File::open(&outside)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        std::os::unix::fs::symlink(&outside, nested.join("link")).unwrap();
+        let item = nested.join("item");
+        fs::write(&item, "data").unwrap();
+        let file = File::open(item).unwrap();
+        let dir = File::open(&nested).unwrap();
+        for private in [false, true] {
+            for entry in [&file, &dir] {
+                entry.set_modified(UNIX_EPOCH).unwrap();
+                entry
+                    .set_permissions(Permissions::from_mode(0o000))
+                    .unwrap();
+            }
+            assert!(verify_private(&file, 0o600).is_err());
+            assert!(verify_private(&dir, 0o700).is_err());
+            normalize(private, true, &data, &false.into()).unwrap();
+            for (entry, expected) in [(&file, 0o600), (&dir, 0o700)] {
+                let meta = entry.metadata().unwrap();
+                assert_eq!(
+                    meta.permissions().mode() & 0o7777,
+                    if private { expected } else { 0 }
+                );
+                assert!(meta.modified().unwrap() > UNIX_EPOCH);
+            }
+            let meta = outside.metadata().unwrap();
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+            assert_eq!(meta.modified().unwrap(), UNIX_EPOCH);
+        }
+    }
     #[test]
     fn restoring_a_directory_cannot_escape_through_a_link_or_parent() {
         let tmp = tempfile::tempdir().unwrap();

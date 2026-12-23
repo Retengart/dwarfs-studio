@@ -120,6 +120,7 @@ fn report(files: &Files, stop: &AtomicBool) -> Result<Report> {
             message(Key::SpaceLogical),
         );
         if years.len() > 32 {
+            partial = true;
             row(
                 &mut output,
                 message(Key::ScanCaution),
@@ -173,6 +174,27 @@ fn shared_inodes_are_not_independent_duplicates() {
     let second = report(&files, &stop).unwrap();
     assert!(second.output.contains("Additional independent files\t1"));
     assert!(second.output.contains("Repeated logical data\t5 B"));
+}
+
+#[test]
+fn year_limit_marks_only_truncated_reports_as_partial() {
+    let files = Files::new().unwrap();
+    let stop = AtomicBool::new(false);
+    for year in 1990..=2022 {
+        files
+            .db
+            .execute(
+                "INSERT INTO files(path,a,sa,mtime) VALUES(?1,?2,1,unixepoch(?1 || '-01-01'))",
+                rusqlite::params![year.to_string(), [year as u8; 32]],
+            )
+            .unwrap();
+        if year >= 2021 {
+            let r = report(&files, &stop).unwrap();
+            assert_eq!(r.partial, year == 2022);
+            assert_eq!(r.output.contains("1990\t1 B"), year == 2021);
+            assert!(r.output.contains(&format!("{year}\t1 B")));
+        }
+    }
 }
 
 #[test]

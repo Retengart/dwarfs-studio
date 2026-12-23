@@ -94,6 +94,7 @@ fn verify(
     local_compare::walk_selected(
         source,
         stop,
+        |_| Ok(true),
         |path, stat| {
             files
                 .db

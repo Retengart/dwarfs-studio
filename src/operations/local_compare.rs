@@ -42,16 +42,17 @@ fn walk(
     stop: &AtomicBool,
     record: impl FnMut(&Path, [u8; 32], u64) -> Result<()>,
 ) -> Result<()> {
-    walk_selected(root, stop, |_, _| Ok(true), record)
+    walk_selected(root, stop, |_| Ok(true), |_, _| Ok(true), record)
 }
 
 pub(super) fn walk_selected(
     root: &Path,
     stop: &AtomicBool,
+    descend: impl FnMut(&Path) -> Result<bool>,
     mut include: impl FnMut(&Path, &Stat) -> Result<bool>,
     mut record: impl FnMut(&Path, [u8; 32], u64) -> Result<()>,
 ) -> Result<()> {
-    walk_entries(root, stop, |path, stat, pinned| {
+    let visit = |path: &Path, stat: &Stat, pinned: &std::os::fd::OwnedFd| {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || !include(path, stat)? {
             return Ok(());
         }
@@ -77,7 +78,8 @@ pub(super) fn walk_selected(
             return Err(changed(path));
         }
         record(path, digest, size)
-    })
+    };
+    walk_with_directories(root, stop, descend, visit, |_, _| Ok(()), |_, _| Ok(()))
 }
 
 pub(super) fn walk_entries(
@@ -85,27 +87,48 @@ pub(super) fn walk_entries(
     stop: &AtomicBool,
     visit: impl FnMut(&Path, &Stat, &std::os::fd::OwnedFd) -> Result<()>,
 ) -> Result<()> {
-    walk_with_directories(root, stop, visit, |_| Ok(()))
+    walk_with_directories(
+        root,
+        stop,
+        |_| Ok(true),
+        visit,
+        |_, _| Ok(()),
+        |_, _| Ok(()),
+    )
 }
 
 pub(super) fn walk_with_directories(
     root: &Path,
     stop: &AtomicBool,
+    mut descend: impl FnMut(&Path) -> Result<bool>,
     mut visit: impl FnMut(&Path, &Stat, &std::os::fd::OwnedFd) -> Result<()>,
-    mut finish: impl FnMut(std::os::fd::BorrowedFd<'_>) -> Result<()>,
+    mut prepare: impl FnMut(&std::os::fd::OwnedFd, u32) -> Result<()>,
+    mut finish: impl FnMut(std::os::fd::BorrowedFd<'_>, u32) -> Result<()>,
 ) -> Result<()> {
     let root = openat2(
         CWD,
         root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
     )
     .map_err(|e| format!("{}: {e}", root.display()))?;
-    let dir = Dir::new(root).map_err(|e| e.to_string())?;
-    let mut stack = vec![(dir.stat().map_err(|e| e.to_string())?, dir)];
+    let mut enter = |pinned, mode, path: &Path| {
+        prepare(&pinned, mode)?;
+        let child = openat(
+            pinned,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        let dir = Dir::new(child).map_err(|e| e.to_string())?;
+        Ok::<_, String>((dir.stat().map_err(|e| e.to_string())?, dir, mode))
+    };
+    let mode = fstat(&root).map_err(|e| e.to_string())?.st_mode;
+    let mut stack = vec![enter(root, mode, Path::new("."))?];
     let mut path = PathBuf::new();
-    while let Some((before, dir)) = stack.last_mut() {
+    while let Some((before, dir, mode)) = stack.last_mut() {
         if stop.load(Ordering::Relaxed) {
             return Err(message(Key::Cancelled).into());
         }
@@ -113,7 +136,7 @@ pub(super) fn walk_with_directories(
             if !stable(before, &dir.stat().map_err(|e| e.to_string())?) {
                 return Err(changed(&path));
             }
-            finish(dir.fd().map_err(|e| e.to_string())?)?;
+            finish(dir.fd().map_err(|e| e.to_string())?, *mode)?;
             stack.pop();
             path.pop();
             continue;
@@ -135,21 +158,14 @@ pub(super) fn walk_with_directories(
         .map_err(error)?;
         let stat = fstat(&pinned).map_err(error)?;
         visit(&path, &stat, &pinned)?;
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory && descend(&path)? {
             if stack
                 .iter()
-                .any(|(s, _)| s.st_dev == stat.st_dev && s.st_ino == stat.st_ino)
+                .any(|(s, _, _)| s.st_dev == stat.st_dev && s.st_ino == stat.st_ino)
             {
                 return Err(changed(&path));
             }
-            let child = openat(
-                pinned,
-                ".",
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(error)?;
-            stack.push((stat, Dir::new(child).map_err(error)?));
+            stack.push(enter(pinned, stat.st_mode, &path)?);
             continue;
         }
         path.pop();

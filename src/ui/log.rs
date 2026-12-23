@@ -346,9 +346,9 @@ impl Render for OutputPanel {
                             if group == l.text(Key::UsageType) {
                                 format!("ext:{name}")
                             } else if group == l.text(Key::TreeLargestFolders) {
-                                format!("{name}/")
+                                browser::literal_query(&format!("{name}/"))
                             } else {
-                                name
+                                browser::literal_query(&name)
                             }
                         })
                 } else {

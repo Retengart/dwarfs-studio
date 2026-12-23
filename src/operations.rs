@@ -16,6 +16,7 @@ mod extract;
 pub(crate) use extract::verify_manifest;
 mod inspect;
 mod mount;
+pub(crate) use mount::unmount_selected;
 mod pack;
 mod preflight;
 pub use attributes::valid_attribute_name;
@@ -223,7 +224,7 @@ impl Operation {
             Self::Mount { image, mountpoint } => {
                 mount::mount(tools, &image, &mountpoint, stop, on_update)?
             }
-            Self::Unmount { mountpoint } => mount::unmount(&mountpoint, stop, on_update)?,
+            Self::Unmount { mountpoint } => mount::unmount(&mountpoint, None, stop, on_update)?,
             Self::EditAttribute { path, name, value } => {
                 attributes::edit(&path, &name, value.as_deref())?
             }

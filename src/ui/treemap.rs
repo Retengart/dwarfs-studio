@@ -110,7 +110,7 @@ pub(super) fn chart(
         .w_full()
         .h(px(if tiles.is_empty() { 0. } else { 210. }));
     for (i, (r, (name, size))) in tiles.into_iter().zip(items).enumerate() {
-        let path = format!("{name}/");
+        let path = browser::literal_query(&format!("{name}/"));
         map = map.child(
             div()
                 .id(("usage-tile", i))
@@ -148,6 +148,6 @@ impl Gui {
         self.go(Page::Inspect, cx);
         self.search
             .update(cx, |field, cx| field.set_value(path.clone(), w, cx));
-        self.search_tree(path, cx);
+        self.search_tree(path, w, cx);
     }
 }

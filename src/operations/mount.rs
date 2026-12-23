@@ -38,8 +38,42 @@ pub(super) fn mount(
     // A failed helper can still leave a filesystem mounted.
     mount_result(&mountpoint, command, mount_info(&mountpoint, stop))
 }
+pub(crate) fn unmount_selected(
+    selected: std::collections::BTreeMap<String, u64>,
+    stop: &AtomicBool,
+) -> super::Report {
+    batch(selected, |path, id| {
+        unmount(Path::new(path), Some(id), stop, &mut |_| {})
+    })
+}
+
+fn batch(
+    selected: std::collections::BTreeMap<String, u64>,
+    mut remove: impl FnMut(&str, u64) -> Result<String>,
+) -> super::Report {
+    let mut output = String::new();
+    let mut partial = false;
+    // Descending order unmounts nested paths before their parents.
+    for (path, id) in selected.into_iter().rev() {
+        let result = remove(&path, id);
+        partial |= result.is_err();
+        super::row(
+            &mut output,
+            &path,
+            &result.unwrap_or_else(|e| format!("{}: {e}", message(Key::StatusFailed))),
+        );
+    }
+    super::Report {
+        output,
+        details: None,
+        publication: None,
+        partial,
+    }
+}
+
 pub(super) fn unmount(
     mountpoint: &Path,
+    expected: Option<u64>,
     stop: &AtomicBool,
     on_update: &mut dyn FnMut(Update),
 ) -> Result<String> {
@@ -57,6 +91,17 @@ pub(super) fn unmount(
     }
     let mut cmd = tool("/usr/bin/fusermount3");
     cmd.args(["-u", "--"]).arg(&mountpoint);
+    // Check after findmnt, immediately before invoking the path-only helper.
+    if let Some(id) = expected {
+        let info = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+        if mountpoint
+            .to_str()
+            .and_then(|path| crate::library::mount_id(&info, path))
+            != Some(id)
+        {
+            return Err(message(Key::MissingMount).into());
+        }
+    }
     checked(cmd, stop, false, on_update)?;
     Ok(with_path(PathKey::Unmounted, &mountpoint))
 }
@@ -170,5 +215,32 @@ fn a_helper_failure_must_not_hide_a_possible_mount() {
     assert_eq!(
         mount_result(path, Ok(String::new()), Ok(None)),
         Err(message(Key::MissingMount).into())
+    );
+}
+
+#[test]
+fn batch_keeps_prior_results_and_attempts_other_mounts_after_a_lookup_failure() {
+    let ids = [
+        ("/a".to_owned(), 1),
+        ("/a/b".to_owned(), 2),
+        ("/z".to_owned(), 3),
+    ]
+    .into_iter()
+    .collect();
+    let mut order = vec![];
+    let report = batch(ids, |_, id| {
+        order.push(id);
+        if id == 2 {
+            Err("lookup failed".into())
+        } else {
+            Ok(format!("removed {id}"))
+        }
+    });
+    assert_eq!(order, [3, 2, 1]);
+    assert!(
+        report.partial
+            && report.output.contains("removed 3")
+            && report.output.contains("lookup failed")
+            && report.output.contains("removed 1")
     );
 }

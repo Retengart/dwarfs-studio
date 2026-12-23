@@ -102,6 +102,13 @@ fn fitted_image(image: &Arc<RenderImage>) -> gpui_kit::AnyElement {
 }
 
 impl Gui {
+    pub(in crate::ui) fn close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.photo_fullscreen() {
+            self.toggle_photo(window, cx);
+        }
+        self.clear_file(cx);
+    }
+
     pub(in crate::ui) fn clear_file(&mut self, cx: &mut Context<Self>) {
         if let Some(mut view) = self.file_view.take() {
             if let Some(image) = view.image.take() {
@@ -539,12 +546,7 @@ impl Gui {
                 Button::new("close-file")
                     .small()
                     .label(l.text(Key::ClosePanel))
-                    .on_click(cx.listener(|g, _, w, cx| {
-                        if g.photo_fullscreen() {
-                            g.toggle_photo(w, cx);
-                        }
-                        g.clear_file(cx);
-                    })),
+                    .on_click(cx.listener(|g, _, w, cx| g.close_file(w, cx))),
             );
         let body = if let Some(tiles) = &view.grid {
             let mut rows = v_flex().gap_2().p_2();

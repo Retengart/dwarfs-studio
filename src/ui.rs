@@ -280,9 +280,9 @@ impl Gui {
             ));
         }
         subscriptions.push(
-            cx.subscribe_in(&search, window, |gui, field, event, _, cx| {
+            cx.subscribe_in(&search, window, |gui, field, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    gui.search_tree(field.read(cx).value().to_string(), cx);
+                    gui.search_tree(field.read(cx).value().to_string(), window, cx);
                 }
             }),
         );
@@ -295,7 +295,14 @@ impl Gui {
             }
             if let Some(gui) = weak.upgrade() {
                 gui.update(cx, |g, cx| {
-                    if g.picking {
+                    use gpui_kit::Focusable;
+                    if g.picking
+                        || (matches!(key.key.as_str(), "escape" | "left" | "right" | "f11")
+                            && g.language
+                                .read(cx)
+                                .focus_handle(cx)
+                                .contains_focused(window, cx))
+                    {
                         return;
                     }
                     if g.confirm.is_none()
@@ -306,14 +313,6 @@ impl Gui {
                         return;
                     }
                     if key.key == "escape" {
-                        use gpui_kit::Focusable;
-                        if g.language
-                            .read(cx)
-                            .focus_handle(cx)
-                            .contains_focused(window, cx)
-                        {
-                            return;
-                        }
                         if g.confirm.take().is_none() {
                             if g.expanded {
                                 g.expanded = false;
@@ -322,7 +321,7 @@ impl Gui {
                                     g.log = false;
                                 } else {
                                     g.search.update(cx, |s, cx| s.set_value("", window, cx));
-                                    g.search_tree(String::new(), cx);
+                                    g.search_tree(String::new(), window, cx);
                                     g.tree_scroll = Default::default();
                                 }
                             }
@@ -557,7 +556,7 @@ impl Gui {
                     }
                     if !gui.state.busy() {
                         if loading_tree {
-                            gui.reset_tree_view(cx);
+                            gui.reset_tree_view(window, cx);
                             gui.search.update(cx, |input, cx| {
                                 input.set_value(gui.state.browser().query().to_owned(), window, cx)
                             });

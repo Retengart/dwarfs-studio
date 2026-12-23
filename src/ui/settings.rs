@@ -116,7 +116,7 @@ impl Settings {
 impl Gui {
     fn update_offset(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.set_image_offset(value) {
-            self.reset_tree_view(cx);
+            self.reset_tree_view(window, cx);
             self.search
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.sync_output(window, cx);
@@ -130,7 +130,7 @@ impl Gui {
             }
         });
         if changed {
-            self.reset_tree_view(cx);
+            self.reset_tree_view(window, cx);
             self.search
                 .update(cx, |field, cx| field.set_value("", window, cx));
             self.sync_output(window, cx);

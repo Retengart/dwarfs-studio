@@ -168,7 +168,7 @@ impl State {
             }) if export.is_some() => current,
             _ => filter,
         };
-        let filter_only = export.is_none();
+        let read_only = export.is_none();
         self.comparison_action(move |stop| {
             let mut files = snapshot.files.lock().map_err(|e| e.to_string())?;
             let mut report = files.filtered(
@@ -190,7 +190,7 @@ impl State {
             Ok(report)
         });
         if let Some(job) = &mut self.job {
-            job.filter_only = filter_only;
+            job.read_only_comparison = read_only;
         }
     }
 
@@ -681,6 +681,7 @@ impl State {
             return;
         };
         let mut tools = self.configured();
+        let read_only = !matches!(view, ComparisonView::Html(_));
         self.comparison_action(move |stop| {
             let files = s.files.lock().map_err(|e| e.to_string())?;
             let mut partial = false;
@@ -731,5 +732,8 @@ impl State {
                 partial,
             })
         });
+        if let Some(job) = &mut self.job {
+            job.read_only_comparison = read_only;
+        }
     }
 }

@@ -212,7 +212,7 @@ impl Goal {
             options.workers = "1".into();
             options.scanner_workers = "1".into();
             options.segmenter_workers = "1".into();
-            if !matches!(options.memory.parse::<u64>(), Ok(1..=128)) {
+            if !matches!(options.memory.trim().parse::<u64>(), Ok(1..=128)) {
                 options.memory = "128".into();
             }
         }
@@ -463,9 +463,9 @@ fn compression_lab_runs_chosen_goals_and_reports_full_and_single_reads() -> Resu
         fs::write(source.path().join(name), vec![32u8; 8192]).unwrap();
     }
     let mut tools = Tools::default();
-    tools.options.memory = "96".into();
+    tools.options.memory = " 96 ".into();
     Goal::LowMemory.apply(&mut tools.options);
-    assert_eq!(tools.options.memory, "96");
+    assert_eq!(tools.options.memory.trim(), "96");
     assert_eq!(tools.options.workers, "1");
     let report = benchmark(
         Tools::default(),

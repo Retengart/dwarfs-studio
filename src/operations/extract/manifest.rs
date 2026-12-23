@@ -71,6 +71,17 @@ pub(crate) fn verify_manifest(list: &Path, root: &Path, stop: &AtomicBool) -> Re
     local_compare::walk_selected(
         root,
         stop,
+        |path| {
+            // BLOB keys below this directory are in [path + '/', path + '0').
+            files
+                .db
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE path >= CAST(?1 || '/' AS BLOB)
+                     AND path < CAST(?1 || '0' AS BLOB))",
+                )
+                .and_then(|mut s| s.query_row([path.as_os_str().as_bytes()], |row| row.get(0)))
+                .map_err(|e| e.to_string())
+        },
         |path, _| {
             files
                 .db
@@ -96,6 +107,31 @@ pub(crate) fn verify_manifest(list: &Path, root: &Path, stop: &AtomicBool) -> Re
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn skip_unlisted_inaccessible_subtrees_without_accepting_linked_ancestors() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let list = root.join("list");
+        let blocked = root.join("dir");
+        fs::create_dir(&blocked).unwrap();
+        fs::create_dir_all(root.join("dir2/sub")).unwrap();
+        fs::write(root.join("dir2/sub/item"), "abc").unwrap();
+        symlink("dir2", root.join("alias")).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        let verify = |path| {
+            fs::write(
+                &list,
+                format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {path}"),
+            )
+            .unwrap();
+            verify_manifest(&list, root, &false.into())
+        };
+        assert!(verify("dir2/sub/item").is_ok());
+        assert!(verify("dir/item").is_err());
+        assert!(verify("alias/sub/item").is_err());
+    }
     #[test]
     fn verify_only_listed_files_and_reject_missing_links_traversal_and_duplicates() {
         let dir = tempfile::tempdir().unwrap();

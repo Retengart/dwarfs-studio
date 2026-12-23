@@ -913,6 +913,25 @@ fn desktop_compare_can_show_text_and_select_from_an_unopened_tree() {
     s.compare_image_content(1);
     wait(&mut s);
     assert_eq!(s.status, Status::Done, "{}", s.output);
+    let original = s.output.clone();
+    for view in [
+        ComparisonView::Text("a[1].txt".into()),
+        ComparisonView::Renames,
+    ] {
+        s.comparison_view(view);
+        s.job.as_mut().unwrap().finish_before_poll();
+        s.cancel();
+        wait(&mut s);
+        assert_eq!(s.status, Status::Cancelled);
+        assert!(s.output.ends_with(&original));
+    }
+    let report = dir.path().join("changes.html");
+    s.comparison_view(ComparisonView::Html(report.display().to_string()));
+    s.job.as_mut().unwrap().finish_before_poll();
+    s.cancel();
+    wait(&mut s);
+    assert_eq!(s.status, Status::Done);
+    assert!(report.exists());
     s.comparison_view(ComparisonView::Text("a[1].txt".into()));
     wait(&mut s);
     assert_eq!(s.status, Status::Done, "{}", s.output);

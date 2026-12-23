@@ -5,7 +5,7 @@ mod compare;
 mod parser;
 mod query;
 mod usage;
-pub use query::toolbar_query;
+pub use query::{literal_query, toolbar_query};
 mod storage;
 mod unique;
 use budget::{Indices, Reservation};

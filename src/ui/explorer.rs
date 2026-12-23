@@ -108,7 +108,7 @@ impl Gui {
                                 );
                                 g.search
                                     .update(cx, |field, cx| field.set_value(query.clone(), w, cx));
-                                g.search_tree(query, cx);
+                                g.search_tree(query, w, cx);
                             })),
                     );
                 }

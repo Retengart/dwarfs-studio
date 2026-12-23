@@ -180,7 +180,7 @@ Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify
 
 Mount only trusted images. Choose an empty directory or a new path in a protected parent. Leave the field blank for `~/DwarFS-<image-stem>`. Use the folder icon to open it. Refresh the list and choose the mount point to disconnect. Closing Studio leaves the mount active. Close open files and leave the directory in terminals if unmounting fails. The directory remains after unmounting.
 
-Select mount points using the switches. **Visible open descriptors** counts matching Linux mount IDs from readable process descriptor records. It can miss inaccessible processes, working directories and concurrent changes. A zero count cannot guarantee successful unmounting. **Unmount selected** asks for confirmation, checks the mount IDs again and attempts nested paths first. Review each result.
+Select mount points using the switches. **Visible open descriptors** counts matching Linux mount IDs from readable process descriptor records. It can miss inaccessible processes, working directories and concurrent changes. A zero count cannot guarantee successful unmounting. **Unmount selected** asks for confirmation, checks the mount IDs again and attempts nested paths first. Review each result. Avoid changing mounts concurrently. The final unmount helper takes a path, so replacement after the last ID check cannot be ruled out.
 
 Enable **Tray icon** on the Mount page to return to that page from a StatusNotifier-compatible desktop. Minimize the window to keep the tray icon. Closing Studio removes it and leaves mounted images available. The switch is off on the next launch.
 

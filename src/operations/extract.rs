@@ -86,15 +86,23 @@ pub(super) fn run(
     }) {
         return Err(message(Key::InvalidOutput).into());
     }
-    let verified = if folder && !directories_only && tools.options.verify_extract {
+    let verify = folder && !directories_only && tools.options.verify_extract;
+    let private = folder && !directories_only && tools.options.private_extract;
+    let reset = folder && !directories_only && tools.options.reset_times;
+    // Private mode makes unreadable entries accessible to verification. Apply
+    // requested access times after the last content read.
+    if private || (reset && !verify) {
+        directory::normalize(private, reset && !verify, &data, stop)?;
+    }
+    let verified = if verify {
         Some(directory::verify(
             tools, image, stamp, &data, pattern, stop,
         )?)
     } else {
         None
     };
-    if folder && !directories_only && (tools.options.private_extract || tools.options.reset_times) {
-        directory::normalize(tools, &data, stop)?;
+    if reset && verify {
+        directory::normalize(false, true, &data, stop)?;
     }
     let skipped = skipped_counts(tools, image, stamp, stop);
     stamp.verify(image)?;

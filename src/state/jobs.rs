@@ -110,7 +110,7 @@ impl State {
                     report.details,
                     Some(operations::ReportView::Trials | operations::ReportView::Lab { .. })
                 )
-                || job.filter_only
+                || job.read_only_comparison
                 || matches!(report.publication, Some(operations::Publication::NoMatches))
                 || self.tree.is_some()
                 || self.pending_comparison.is_some()
@@ -290,7 +290,7 @@ impl State {
                     language,
                     pack_report: None,
                     auto_level: None,
-                    filter_only: false,
+                    read_only_comparison: false,
                     editing_queue: editing,
                     handle: Some(handle),
                     stop,
@@ -328,13 +328,20 @@ pub(super) struct Job {
     language: Language,
     pub(super) pack_report: Option<Box<PackRun>>,
     pub(super) auto_level: Option<Receiver<u8>>,
-    pub(super) filter_only: bool,
+    pub(super) read_only_comparison: bool,
     pub(super) editing_queue: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     pub(super) cancellable: bool,
     latest: Arc<Mutex<Option<Update>>>,
     finished: Receiver<Result<Report, String>>,
+}
+
+#[cfg(test)]
+impl Job {
+    pub(super) fn finish_before_poll(&mut self) {
+        self.handle.take().unwrap().join().unwrap();
+    }
 }
 
 impl Drop for Job {

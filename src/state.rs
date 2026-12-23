@@ -506,37 +506,8 @@ impl State {
             return;
         }
         let selected = std::mem::take(&mut self.selected_mounts);
-        let tools = self.configured();
         self.start(Key::RunningUnmount, false, move |stop, _| {
-            let mut output = String::new();
-            let mut partial = false;
-            // Descending order unmounts nested paths before their parents.
-            for (path, id) in selected.into_iter().rev() {
-                let info =
-                    std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
-                let result = if crate::library::mount_id(&info, &path) == Some(id) {
-                    Operation::Unmount {
-                        mountpoint: path.clone().into(),
-                    }
-                    .run(&tools, stop, &mut |_| {})
-                    .map(|r| r.output)
-                } else {
-                    Err(locale::message(Key::MissingMount).into())
-                };
-                partial |= result.is_err();
-                operations::row(
-                    &mut output,
-                    &path,
-                    &result
-                        .unwrap_or_else(|e| format!("{}: {e}", locale::message(Key::StatusFailed))),
-                );
-            }
-            Ok(Report {
-                output,
-                details: None,
-                publication: None,
-                partial,
-            })
+            Ok(operations::unmount_selected(selected, stop))
         });
     }
 
