@@ -1,4 +1,4 @@
-# DwarFS Studio
+# ![DwarFS Studio](.github/social-preview.png)
 
 [![Linux CI](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Retengart/dwarfs-studio/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Retengart/dwarfs-studio)](https://github.com/Retengart/dwarfs-studio/releases/latest)
