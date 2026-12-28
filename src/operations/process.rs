@@ -164,6 +164,74 @@ fn run_checked(
     }
 }
 
+pub(super) enum ImageFault {
+    Sandbox,
+    Truncated,
+    Integrity,
+    Signature,
+    Unknown,
+}
+
+// Verification and UI guidance share the same interpretation of the bounded
+// diagnostic. Never treat a wrapper exit code alone as evidence of damage.
+pub(super) fn image_fault(error: &str) -> Option<ImageFault> {
+    let (header, log) = error.split_once('\n')?;
+    let status = header
+        .strip_prefix("bwrap (exit status: ")
+        .or_else(|| header.strip_prefix("DwarFS (exit status: "))?
+        .strip_suffix(')')?;
+    if status.parse::<u8>().ok()? == 0 {
+        return None;
+    }
+
+    // DwarFS can prefix an error with a timestamp and a changing source location.
+    let fault = log
+        .lines()
+        .find_map(|line| {
+            if line.starts_with("bwrap: ") {
+                return Some(ImageFault::Sandbox);
+            }
+            let (prefix, cause) = line.split_once("dwarfs::runtime_error: ")?;
+            if !prefix.is_empty() && !prefix.starts_with("E ") {
+                return None;
+            }
+            let cause = cause.split_once("] ").map_or(cause, |(_, reason)| reason);
+            if cause.starts_with("truncated section data:") {
+                Some(ImageFault::Truncated)
+            } else if cause.starts_with("integrity check error in section:") {
+                Some(ImageFault::Integrity)
+            } else if matches!(cause, "no filesystem found" | "magic not found") {
+                Some(ImageFault::Signature)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(ImageFault::Unknown);
+    Some(fault)
+}
+
+pub(crate) fn read_error(
+    label: Key,
+    manual_offset: bool,
+    error: &str,
+) -> Option<super::ReportView> {
+    let fallback = match label {
+        Key::RunningVerify => Key::ImageVerifyError,
+        Key::RunningExtract => Key::ImageExtractError,
+        Key::RunningInspect | Key::RunningExport => Key::ImageReadError,
+        _ => return None,
+    };
+    let (title, advice) = match image_fault(error)? {
+        ImageFault::Sandbox => (Key::SandboxStartError, Key::SandboxCheck),
+        ImageFault::Truncated => (Key::ImageTruncated, Key::ImageCopyHelp),
+        ImageFault::Integrity => (Key::ImageIntegrityError, Key::ImageIntegrityHelp),
+        ImageFault::Signature if manual_offset => (Key::ImageOffsetMismatch, Key::ImageOffsetHelp),
+        ImageFault::Signature => (Key::ImageNotFound, Key::ImageNotFoundHelp),
+        ImageFault::Unknown => (fallback, Key::ImageReadHelp),
+    };
+    Some(super::ReportView::ReadError { title, advice })
+}
+
 struct RunningChild(Child);
 
 impl Drop for RunningChild {

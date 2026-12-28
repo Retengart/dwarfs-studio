@@ -9,10 +9,16 @@ fn tray_only_requests_navigation_and_coalesces_repeated_clicks() {
         send,
         label: "Mounts".into(),
     };
-    icon.activate(0, 0);
-    icon.activate(0, 0);
+    icon.activate(0, 0, None);
+    icon.activate(0, 0, Some(String::new()));
     assert_eq!(recv.try_iter().count(), 1);
-    assert_eq!(icon.menu().len(), 1);
+    let menu = icon.menu();
+    let [ksni::MenuItem::Standard(item)] = menu.as_slice() else {
+        panic!("expected one navigation item");
+    };
+    assert_eq!(item.label, "Mounts");
+    (item.activate)(&mut icon, None);
+    assert_eq!(recv.try_recv(), Ok(()));
 }
 
 struct MountIcon {
@@ -30,14 +36,14 @@ impl ksni::Tray for MountIcon {
     fn icon_name(&self) -> String {
         "io.github.Retengart.DwarfsStudio".into()
     }
-    fn activate(&mut self, _: i32, _: i32) {
+    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         let _ = self.send.try_send(());
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             ksni::menu::StandardItem {
                 label: self.label.clone(),
-                activate: Box::new(|icon: &mut Self| icon.activate(0, 0)),
+                activate: Box::new(|icon: &mut Self, token| icon.activate(0, 0, token)),
                 ..Default::default()
             }
             .into(),
@@ -81,7 +87,7 @@ impl Gui {
             };
             loop {
                 executor.timer(Duration::from_millis(300)).await;
-                if handle.0.is_closed() {
+                if handle.0.is_stopped() {
                     let _ = weak.update(cx, |g, cx| {
                         g.tray = None;
                         cx.notify();

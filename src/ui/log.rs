@@ -67,6 +67,7 @@ pub(super) struct OutputPanel {
     owner: gpui_kit::WeakEntity<Gui>,
     filter: Entity<InputState>,
     details: Option<ReportView>,
+    technical: bool,
     _subscription: Subscription,
     query: String,
     output: Entity<TextareaState>,
@@ -90,13 +91,15 @@ impl Gui {
             return;
         }
         let panel = self.output_panel.read(cx);
-        if panel.report_source.as_str() == self.state.output
-            && panel.details == self.state.details
-            && panel.query == self.filter.read(cx).value().as_str()
-        {
+        let changed = panel.details != self.state.details
+            || panel.report_source.as_str() != self.state.output;
+        if !changed && panel.query == self.filter.read(cx).value().as_str() {
             return;
         }
         self.output_panel.update(cx, |panel, cx| {
+            if changed {
+                panel.technical = false;
+            }
             panel.details = self.state.details;
             panel.report_source = self.state.output.clone().into();
             panel.filter_output(window, cx);
@@ -120,6 +123,7 @@ impl OutputPanel {
             owner,
             filter,
             details: None,
+            technical: false,
             _subscription: subscription,
             query: String::new(),
             output,
@@ -199,7 +203,7 @@ impl OutputPanel {
     fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = if matches!(
             self.details,
-            None | Some(ReportView::Image(DetailSection::Json))
+            None | Some(ReportView::Image(DetailSection::Json) | ReportView::ReadError { .. })
         ) {
             self.report_text().to_owned()
         } else {
@@ -225,7 +229,12 @@ impl Render for OutputPanel {
         let gui = owner.read(cx);
         let l = gui.state.language;
         let h = height(window, gui.expanded);
-        let details = self.details.is_some();
+        let problem = match self.details {
+            Some(ReportView::ReadError { title, advice }) => Some((l.text(title), l.text(advice))),
+            _ => None,
+        };
+        let summary = problem.filter(|_| !self.technical && self.query.is_empty());
+        let details = self.details.is_some() && problem.is_none();
         let section = match self.details {
             Some(ReportView::Image(section)) => Some(section),
             _ => None,
@@ -237,7 +246,20 @@ impl Render for OutputPanel {
         } else {
             54.
         });
-        let body = if details && self.details != Some(ReportView::Image(DetailSection::Json)) {
+        let body = if let Some((title, advice)) = summary {
+            div()
+                .h(body_h)
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .p_3()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().child(advice)),
+                )
+                .into_any_element()
+        } else if details && self.details != Some(ReportView::Image(DetailSection::Json)) {
             let mut rows = v_flex().w_full();
             if self.details == Some(ReportView::Usage)
                 && self.query.is_empty()
@@ -458,7 +480,31 @@ impl Render for OutputPanel {
                 h_flex().flex_row_dir(cx)
                     .h(px(42.))
                     .gap_2()
-                    .child(
+                    .when_some(problem, |row, _| {
+                        row.child(h_flex().flex_row_dir(cx).flex_1().min_w_0().child(
+                            Button::new("technical-details")
+                                .small()
+                                .ghost()
+                                .icon(if summary.is_none() {
+                                    IconName::ChevronDown
+                                } else if LayoutDirection::global(cx).is_rtl() {
+                                    IconName::ChevronLeft
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .label(l.text(Key::TechnicalDetails))
+                                .aria_expanded(summary.is_none())
+                                .on_click(cx.listener(move |panel, _, w, cx| {
+                                    panel.technical = summary.is_some();
+                                    if !panel.query.is_empty() {
+                                        panel.filter.update(cx, |s, cx| s.set_value("", w, cx));
+                                        panel.filter_output(w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ))
+                    })
+                    .when(problem.is_none(), |row| row.child(
                         Icon::new(if details {
                             IconName::HardDrive
                         } else {
@@ -482,9 +528,9 @@ impl Render for OutputPanel {
                                 Some(ReportView::Trials | ReportView::Lab { .. }) => Key::AutoTitle,
                                 Some(ReportView::Space) => Key::SpaceTitle,
                                 Some(ReportView::Image(_)) => Key::ActionInfo,
-                                None => Key::Output,
+                                None | Some(ReportView::ReadError { .. }) => Key::Output,
                             })),
-                    )
+                    ))
                     .when_some(match gui.state.details {
                         Some(ReportView::Lab { recommended }) if gui.state.page == Page::Pack
                             && !gui.state.options().recompress && gui.state.details == self.details => recommended,
@@ -568,10 +614,12 @@ impl Render for OutputPanel {
                             .icon(IconName::Copy)
                             .tooltip(l.text(Key::Copy))
                             .disabled(self.displayed.is_empty())
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    g.displayed.to_string(),
-                                ))
+                            .on_click(cx.listener(move |g, _, _, cx| {
+                                let text = match summary {
+                                    Some((title, advice)) => format!("{title}\n{advice}"),
+                                    None => g.displayed.to_string(),
+                                };
+                                cx.write_to_clipboard(ClipboardItem::new_string(text))
                             })),
                     )
                     .child(
@@ -769,7 +817,8 @@ impl Gui {
         let l = self.state.language;
         let s = &self.state;
         let color = match s.status {
-            Status::Failed => cx.theme().danger,
+            Status::Failed | Status::RecoveryRequired(_) => cx.theme().danger,
+            Status::Warnings => cx.theme().warning,
             Status::Done => cx.theme().success,
             _ => cx.theme().muted_foreground,
         };
@@ -786,7 +835,9 @@ impl Gui {
             .text_xs()
             .child(
                 Icon::new(match s.status {
-                    Status::Failed => IconName::CircleAlert,
+                    Status::Failed | Status::Warnings | Status::RecoveryRequired(_) => {
+                        IconName::CircleAlert
+                    }
                     Status::NoMatches => IconName::Info,
                     _ => IconName::CircleCheck,
                 })

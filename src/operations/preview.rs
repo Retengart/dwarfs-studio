@@ -1,5 +1,5 @@
 //! Read a single regular file through a bounded archive pipe. Never unpack paths.
-use super::{DWARFSEXTRACT, Key, Result, Tools, message, process, sandbox_with_identity};
+use super::{Key, Result, Tools, extract, integrity, message, process};
 use image::{ImageFormat, ImageReader, Limits};
 use std::{
     io::{Cursor, Read, Write},
@@ -28,7 +28,7 @@ pub(crate) fn read_file(
     size: u64,
     stop: &AtomicBool,
 ) -> Result<FilePreview> {
-    decode(read_bytes(tools, image, path, pattern, size, stop)?)
+    decode(read_bytes(tools, image, path, pattern, size, false, stop)?)
 }
 
 pub(crate) fn export_file(
@@ -41,7 +41,7 @@ pub(crate) fn export_file(
     stop: &AtomicBool,
 ) -> Result<super::Report> {
     let mut report = super::inspect::save_report(output, stop, |file| {
-        let bytes = read_bytes(tools, image, path, pattern, size, stop)?;
+        let bytes = read_bytes(tools, image, path, pattern, size, true, stop)?;
         file.write_all(&bytes).map_err(|e| e.to_string())
     })?;
     report.output = super::with_path(super::PathKey::Extracted, output);
@@ -54,17 +54,20 @@ fn read_bytes(
     path: &str,
     pattern: &str,
     size: u64,
+    saving: bool,
     stop: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if size > MAX_FILE {
         return Err(unsupported());
     }
-    let (mut cmd, stamp) = sandbox_with_identity(tools, DWARFSEXTRACT, image, None, false)?;
-    if tools
-        .selected_image
-        .is_some_and(|expected| expected != stamp)
+    let (mut cmd, stamp) = extract::pinned_command(tools, image, None)?;
+    if saving
+        && !matches!(
+            integrity::before_extract(tools, image, stamp, stop, &mut |_| {})?,
+            integrity::Access::Allow(_)
+        )
     {
-        return Err(message(Key::ComparisonChanged).into());
+        return Err(message(Key::RecoveryManual).into());
     }
     cmd.args([
         "--input",

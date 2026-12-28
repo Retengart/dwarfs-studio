@@ -464,6 +464,45 @@ fn listed_attributes_retain_separate_names_without_pxattr() -> Result<()> {
 }
 
 #[test]
+fn pattern_help_matches_the_engine_and_tree_selection_takes_precedence()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input");
+    fs::create_dir_all(source.join("folder/deep"))?;
+    fs::write(source.join("root.txt"), [])?;
+    fs::write(source.join("folder/deep/nested.txt"), "nested")?;
+    fs::write(source.join("folder/other.png"), "selected")?;
+    let image = dir.path().join("test.dwarfs");
+    let stop = AtomicBool::new(false);
+    let mut tools = Tools::default();
+    Operation::Pack {
+        source,
+        output: image.clone(),
+        level: 0,
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    for (name, pattern, selected, root, nested) in [
+        ("root", "*.txt", false, true, false),
+        ("recursive", "**/*.txt", false, true, true),
+        ("selection", "**/*.txt", true, false, false),
+    ] {
+        let output = dir.path().join(name);
+        if selected {
+            tools.patterns = vec![":folder/other.png".into()];
+        }
+        Operation::Extract {
+            image: image.clone(),
+            output: output.clone(),
+            pattern: pattern.into(),
+        }
+        .run(&tools, &stop, &mut |_| {})?;
+        assert_eq!(output.join("root.txt").is_file(), root);
+        assert_eq!(output.join("folder/deep/nested.txt").is_file(), nested);
+        assert_eq!(output.join("folder/other.png").is_file(), selected);
+    }
+    Ok(())
+}
+#[test]
 fn unmatched_patterns_never_publish_empty_archives_or_directories()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -484,9 +523,26 @@ fn unmatched_patterns_never_publish_empty_archives_or_directories()
             "{}",
             report.output
         );
-        assert_eq!(report.output, message(Key::ExtractNoMatches));
+        let expected = if format.is_empty() {
+            Key::ExtractNoMatches
+        } else {
+            Key::ExtractNoArchiveMatches
+        };
+        assert_eq!(report.output, message(expected));
         assert!(!output.try_exists()?);
     }
+    tools.options.archive.clear();
+    tools.options.directories_only = true;
+    let output = dir.path().join("folders");
+    let report = Operation::Extract {
+        image,
+        output: output.clone(),
+        pattern: String::new(),
+    }
+    .run(&tools, &stop, &mut |_| {})?;
+    assert!(matches!(report.publication, Some(Publication::NoMatches)));
+    assert_eq!(report.output, message(Key::ExtractNoFolders));
+    assert!(!output.try_exists()?);
     Ok(())
 }
 

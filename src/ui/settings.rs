@@ -207,6 +207,7 @@ impl Gui {
             }
             Page::Inspect => choices.push((Key::AdvChecksum, CHECKSUMS, o.checksum.as_str())),
             Page::Extract => {
+                switches.push((Key::ExtractVerifyImage, o.verify_before_extract));
                 if o.archive.is_empty() {
                     switches.push((Key::ExtractDirectoriesOnly, o.directories_only));
                     if !o.directories_only {
@@ -306,6 +307,7 @@ impl Gui {
                     .on_change(cx.listener(move |gui, on: &bool, _, cx| {
                         gui.state.edit_options(|o| match key {
                             Key::ExtractDirectoriesOnly => o.directories_only = *on,
+                            Key::ExtractVerifyImage => o.verify_before_extract = *on,
                             Key::ExtractVerify => o.verify_extract = *on,
                             Key::ExtractPrivate => o.private_extract = *on,
                             Key::ExtractResetTimes => o.reset_times = *on,
@@ -324,6 +326,14 @@ impl Gui {
                         cx.notify();
                     })),
             );
+            if key == Key::ExtractVerifyImage {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.text(Key::ExtractVerifyImageHint)),
+                );
+            }
         }
         for field in &self.settings.fields {
             let show = match field.key {

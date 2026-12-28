@@ -5,9 +5,10 @@ Run from the repo root after cargo fetch --locked for each revision:
 
 Requires rustup, Xvfb, xauth, xdotool, ImageMagick, Vulkan and system DwarFS.
 Close competing loads. All instrumentation, image data and builds are temporary.
-Coordinates target the English 1120 x 744 UI and gpui-fast 0.1.24. Revalidate
-them after layout changes. Never ship these binaries: a fake compression
-producer streams ten updates a second with a diagnostic every 2.5 seconds.
+Coordinates target the English 1120 x 744 UI. Each revision uses its locked
+gpui-fast version. Revalidate coordinates after layout changes. Never ship
+these binaries. A fake compression producer streams ten updates a second
+with a diagnostic every 2.5 seconds.
 
 Each JSON row reports process CPU % (100 = one core), end RSS/PSS in MiB,
 CPU draw_roots p50/p95/p99 in ms including marker overhead (no GPU present),

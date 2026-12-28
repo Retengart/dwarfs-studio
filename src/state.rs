@@ -106,6 +106,8 @@ pub enum Status {
     Running(Key),
     Cancelling,
     Done,
+    RecoveryRequired(operations::ImageCheck),
+    Warnings,
     NoMatches,
     Partial,
     Cancelled,
@@ -279,11 +281,21 @@ impl State {
     }
 
     pub fn run(&mut self, action: Action) {
+        self.run_action(action, None);
+    }
+
+    pub fn recover(&mut self) {
+        if let Status::RecoveryRequired(id) = self.status {
+            self.run_action(Action::Extract, Some(id));
+        }
+    }
+
+    fn run_action(&mut self, action: Action, recovery: Option<operations::ImageCheck>) {
         if self.busy() || !self.can_run(action) {
             return;
         }
         match self.operation(action) {
-            Ok(operation) => self.launch(operation),
+            Ok(operation) => self.launch(operation, recovery),
             Err(error) => self.fail(error),
         }
     }
@@ -323,11 +335,14 @@ impl State {
 
     pub fn edit_attribute(&mut self, value: Option<String>) {
         if !self.busy() {
-            self.launch(Operation::EditAttribute {
-                path: self.field(Field::LocalPath).into(),
-                name: self.field(Field::Attribute).into(),
-                value,
-            });
+            self.launch(
+                Operation::EditAttribute {
+                    path: self.field(Field::LocalPath).into(),
+                    name: self.field(Field::Attribute).into(),
+                    value,
+                },
+                None,
+            );
         }
     }
 

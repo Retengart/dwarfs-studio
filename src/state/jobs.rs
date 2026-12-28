@@ -29,11 +29,16 @@ impl State {
         }
     }
 
-    pub(super) fn launch(&mut self, operation: Operation) {
-        let tools = match self.for_operation(&operation) {
+    pub(super) fn launch(
+        &mut self,
+        operation: Operation,
+        recovery: Option<operations::ImageCheck>,
+    ) {
+        let mut tools = match self.for_operation(&operation) {
             Ok(t) => t,
             Err(e) => return self.fail(e),
         };
+        tools.recovery = recovery;
         let packing = self.prepare_operation(&operation);
         self.start(
             operation.active_key(),
@@ -46,6 +51,11 @@ impl State {
     }
 
     pub fn cancel(&mut self) {
+        if matches!(self.status, Status::RecoveryRequired(_)) {
+            self.status = Status::Cancelled;
+            self.output = self.language.text(Key::Cancelled).into();
+            return;
+        }
         if let Some(job) = &self.job
             && job.cancellable
         {
@@ -71,7 +81,7 @@ impl State {
                 }
             }
         }
-        if !job.editing_queue
+        if job.label != Key::Queue
             && job.pack_report.is_none()
             && let Some(pack) = &mut self.packing
         {
@@ -111,7 +121,13 @@ impl State {
                     Some(operations::ReportView::Trials | operations::ReportView::Lab { .. })
                 )
                 || job.read_only_comparison
-                || matches!(report.publication, Some(operations::Publication::NoMatches))
+                || matches!(
+                    report.publication,
+                    Some(
+                        operations::Publication::NoMatches
+                            | operations::Publication::RecoveryRequired(_)
+                    )
+                )
                 || self.tree.is_some()
                 || self.pending_comparison.is_some()
                 || matches!(
@@ -139,6 +155,8 @@ impl State {
                 result = Err(self.language.text(Key::Disconnected).into());
             }
         }
+        let label = job.label;
+        let manual_offset = job.manual_offset;
         let editing = self.editing_queue();
         let report = self.job.take().and_then(|mut job| job.pack_report.take());
         self.queue_commit = None;
@@ -191,12 +209,19 @@ impl State {
                     self.details = report.details;
                 }
                 self.output = report.output;
-                self.status = if matches!(publication, Some(operations::Publication::NoMatches)) {
-                    Status::NoMatches
-                } else if report.partial {
-                    Status::Partial
-                } else {
-                    Status::Done
+                self.status = match publication {
+                    Some(operations::Publication::RecoveryRequired(_)) if self.draining => {
+                        Status::Failed
+                    }
+                    Some(operations::Publication::RecoveryRequired(id)) => {
+                        Status::RecoveryRequired(id)
+                    }
+                    Some(operations::Publication::Extraction {
+                        recovered: true, ..
+                    }) => Status::Warnings,
+                    Some(operations::Publication::NoMatches) => Status::NoMatches,
+                    _ if report.partial => Status::Partial,
+                    _ => Status::Done,
                 };
             }
             Err(error) if self.comparison.is_some() => {
@@ -213,11 +238,14 @@ impl State {
                 self.status = Status::Cancelled;
                 self.output = error;
             }
-            Err(error) => self.fail(error),
+            Err(error) => {
+                self.fail(error);
+                self.details = operations::read_error(label, manual_offset, &self.output);
+            }
         }
         let success = matches!(
             self.status,
-            Status::Done | Status::Partial | Status::NoMatches
+            Status::Done | Status::Warnings | Status::Partial | Status::NoMatches
         );
         if !success {
             self.packing = None;
@@ -291,7 +319,8 @@ impl State {
                     pack_report: None,
                     auto_level: None,
                     read_only_comparison: false,
-                    editing_queue: editing,
+                    label,
+                    manual_offset: !self.options.offset.is_empty(),
                     handle: Some(handle),
                     stop,
                     cancellable,
@@ -329,7 +358,8 @@ pub(super) struct Job {
     pub(super) pack_report: Option<Box<PackRun>>,
     pub(super) auto_level: Option<Receiver<u8>>,
     pub(super) read_only_comparison: bool,
-    pub(super) editing_queue: bool,
+    pub(super) label: Key,
+    pub(super) manual_offset: bool,
     handle: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     pub(super) cancellable: bool,

@@ -7,9 +7,11 @@ pub(super) struct ImageBrowser {
 }
 
 impl Render for ImageBrowser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.owner
-            .update(cx, |gui, cx| gui.explorer_body(cx).into_any_element())
+            .update(cx, |gui, cx| {
+                gui.explorer_body(window, cx).into_any_element()
+            })
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -19,7 +21,7 @@ impl Gui {
         cx.notify(self.image_browser.entity_id());
     }
 
-    fn explorer_body(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+    fn explorer_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         if self.photo_fullscreen() {
             return v_flex().size_full().child(self.tree(cx));
         }
@@ -161,6 +163,10 @@ impl Gui {
                     v_flex()
                         .flex_1()
                         .min_h_0()
+                        .when(
+                            self.log && window.viewport_size().height < px(645.),
+                            |hint| hint.invisible(),
+                        )
                         .items_center()
                         .justify_center()
                         .gap_3()

@@ -1,5 +1,7 @@
 mod directory;
 mod manifest;
+
+use super::integrity::{self, Access};
 use super::paths::{destination, publish, staging};
 use super::{
     DWARFSCK, DWARFSEXTRACT, ImageStamp, Key, PathKey, Publication, Result, Tools, Update, checked,
@@ -7,6 +9,23 @@ use super::{
 };
 pub(crate) use manifest::verify_manifest;
 use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool};
+
+// Both tree extraction and saving a preview must read the exact image that
+// supplied the selection. Check the descriptor that will enter the sandbox.
+pub(super) fn pinned_command(
+    tools: &Tools,
+    image: &Path,
+    writable: Option<&Path>,
+) -> Result<(Command, ImageStamp)> {
+    let (cmd, stamp) = sandbox_with_identity(tools, DWARFSEXTRACT, image, writable, false)?;
+    if tools
+        .selected_image
+        .is_some_and(|expected| expected != stamp)
+    {
+        return Err(message(Key::ComparisonChanged).into());
+    }
+    Ok((cmd, stamp))
+}
 
 pub(super) fn run(
     tools: &Tools,
@@ -32,14 +51,7 @@ pub(super) fn run(
         super::paths::private_file(&data)?;
         stage.path()
     };
-    let (mut cmd, stamp) =
-        sandbox_with_identity(tools, DWARFSEXTRACT, image, Some(writable), false)?;
-    if tools
-        .selected_image
-        .is_some_and(|expected| expected != stamp)
-    {
-        return Err(message(Key::ComparisonChanged).into());
-    }
+    let (mut cmd, stamp) = pinned_command(tools, image, Some(writable))?;
     let target = if folder { "/output" } else { "/output/data" };
     extract_args(
         &mut cmd,
@@ -48,6 +60,13 @@ pub(super) fn run(
         Path::new("/input.dwarfs"),
         Path::new(target),
     )?;
+    let access = integrity::before_extract(tools, image, stamp, stop, on_update)?;
+    if let Access::Confirm(id) = access {
+        return Ok((
+            Publication::RecoveryRequired(id),
+            message(Key::RecoveryWarning).into(),
+        ));
+    }
     let log = if directories_only {
         String::new()
     } else {
@@ -73,10 +92,14 @@ pub(super) fn run(
         if let Some(expected) = tools.selected_image {
             expected.verify(image)?;
         }
-        return Ok((
-            Publication::NoMatches,
-            message(Key::ExtractNoMatches).into(),
-        ));
+        let reason = if directories_only {
+            Key::ExtractNoFolders
+        } else if folder {
+            Key::ExtractNoMatches
+        } else {
+            Key::ExtractNoArchiveMatches
+        };
+        return Ok((Publication::NoMatches, message(reason).into()));
     }
     let metadata = data.symlink_metadata().map_err(|e| e.to_string())?;
     if !(if folder {
@@ -107,7 +130,19 @@ pub(super) fn run(
     let skipped = skipped_counts(tools, image, stamp, stop);
     stamp.verify(image)?;
     publish(&data, &output, stop)?;
-    let mut report = with_path(PathKey::Extracted, &output);
+    let mut report = String::new();
+    match &access {
+        Access::Recover => {
+            report.push_str(message(Key::RecoveredFiles));
+            report.push('\n');
+        }
+        Access::Allow(Some(text)) => {
+            report.push_str(text);
+            report.push('\n');
+        }
+        _ => {}
+    }
+    report.push_str(&with_path(PathKey::Extracted, &output));
     report.push('\n');
     if restored > 0 {
         row(
@@ -118,7 +153,11 @@ pub(super) fn run(
         report.push('\n');
     }
     if let Some(count) = verified {
-        row(&mut report, message(Key::ExtractVerify), &count.to_string());
+        row(
+            &mut report,
+            message(Key::ExtractCompared),
+            &count.to_string(),
+        );
         report.push('\n');
     }
     let archive_warning = !folder
@@ -149,6 +188,7 @@ pub(super) fn run(
             restored,
             verified,
             archive_warning,
+            recovered: matches!(access, Access::Recover),
         },
         format!("{report}\n\n{log}"),
     ))
@@ -344,7 +384,7 @@ mod tests {
         tools.selected_image = Some(stamp);
         let output = root.path().join("verified");
         let (_, report) = run(&tools, &image, &output, "elsewhere", &stop, &mut |_| {})?;
-        assert!(report.contains(&format!("{}\t2", message(Key::ExtractVerify))));
+        assert!(report.contains(&format!("{}\t2", message(Key::ExtractCompared))));
         assert!(!output.join("elsewhere").try_exists()?);
         assert!(output.join("folder/empty").is_dir());
         assert_eq!(
