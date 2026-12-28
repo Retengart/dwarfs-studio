@@ -28,7 +28,7 @@ pub(crate) fn read_file(
     size: u64,
     stop: &AtomicBool,
 ) -> Result<FilePreview> {
-    decode(read_bytes(tools, image, path, pattern, size, false, stop)?)
+    decode(read_bytes(tools, image, path, pattern, size, None, stop)?)
 }
 
 pub(crate) fn export_file(
@@ -40,11 +40,13 @@ pub(crate) fn export_file(
     output: &Path,
     stop: &AtomicBool,
 ) -> Result<super::Report> {
+    let mut log = String::new();
     let mut report = super::inspect::save_report(output, stop, |file| {
-        let bytes = read_bytes(tools, image, path, pattern, size, true, stop)?;
+        let bytes = read_bytes(tools, image, path, pattern, size, Some(&mut log), stop)?;
         file.write_all(&bytes).map_err(|e| e.to_string())
     })?;
-    report.output = super::with_path(super::PathKey::Extracted, output);
+    log.push_str(&super::with_path(super::PathKey::Extracted, output));
+    report.output = log;
     Ok(report)
 }
 
@@ -54,20 +56,23 @@ fn read_bytes(
     path: &str,
     pattern: &str,
     size: u64,
-    saving: bool,
+    export_log: Option<&mut String>,
     stop: &AtomicBool,
 ) -> Result<Vec<u8>> {
     if size > MAX_FILE {
         return Err(unsupported());
     }
     let (mut cmd, stamp) = extract::pinned_command(tools, image, None)?;
-    if saving
-        && !matches!(
-            integrity::before_extract(tools, image, stamp, stop, &mut |_| {})?,
-            integrity::Access::Allow(_)
-        )
-    {
-        return Err(message(Key::RecoveryManual).into());
+    if let Some(log) = export_log {
+        let integrity::Access::Allow(check) =
+            integrity::before_extract(tools, image, stamp, stop, &mut |_| {})?
+        else {
+            return Err(message(Key::RecoveryManual).into());
+        };
+        if let Some(text) = check {
+            log.push_str(&text);
+            log.push('\n');
+        }
     }
     cmd.args([
         "--input",

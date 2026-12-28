@@ -53,7 +53,7 @@ use inspect::{list_preview, write_report};
 use paths::{destination, staging};
 use paths::{publish, resolve};
 use process::tool;
-pub(crate) use process::{checked, read_error};
+pub(crate) use process::{checked, image_damaged, read_error};
 use rustix::fs::{Mode, OFlags, open};
 use std::{
     fs,

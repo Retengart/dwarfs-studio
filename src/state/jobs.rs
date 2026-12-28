@@ -72,8 +72,14 @@ impl State {
         if let Some(rx) = &self.queue_commit {
             for commit in rx.try_iter() {
                 match commit {
-                    Ok(queue) => self.queue = queue,
-                    Err(error) => {
+                    queue::Commit::Updated(queue) => self.queue = queue,
+                    queue::Commit::Requeued(queue) => {
+                        self.queue = queue;
+                        if let Some(run) = &mut self.queue_run {
+                            run.requeued = true;
+                        }
+                    }
+                    queue::Commit::Failed(error) => {
                         if let Some(run) = &mut self.queue_run {
                             run.acknowledgement_error = Some(error);
                         }

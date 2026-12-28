@@ -177,7 +177,9 @@ Studio keeps up to 4,096 recent results in a private `integrity.json` next to `q
 
 If a previous check found damage, Studio asks for confirmation before extracting from that image. To attempt recovery, leave the full check off, choose a new destination and select **Extract anyway**. This applies to one attempt. Normal extraction safeguards remain active. A successful recovery ends with **Completed with warnings**. Compare recovered files with an independent trusted copy or checksum list before using them.
 
-Saving a file from preview cannot bypass the warning. Use **Extract** for manual recovery. A queued job that needs confirmation stays at the front of the queue and later jobs wait.
+Saving a file from preview cannot bypass the warning. Use **Extract** for manual recovery.
+
+If the integrity check detects damage or a queued extraction needs confirmation, the job stays at the front of the queue. Manual recovery leaves that job in place. After recovering the files, remove the waiting job before restarting the queue. To retry with an intact image, move the damaged copy aside and put the intact image at the original path. If the job used a tree selection, recreate it for the new image before restarting the queue.
 
 ### Directory options
 

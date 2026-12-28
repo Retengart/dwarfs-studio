@@ -1,5 +1,4 @@
 //! Results belong to the opened image and offset, never just to its file name.
-use super::process::{ImageFault, image_fault};
 use super::{ImageStamp, Inspect, Key, Result, Tools, Update, message};
 use crate::library;
 use sha2::{Digest, Sha256};
@@ -87,10 +86,7 @@ pub(super) fn verify(
     // Not being able to start the sandbox or locate a filesystem at a given
     // offset is not evidence that the image failed a block check.
     if let Err(error) = &result
-        && !matches!(
-            image_fault(error),
-            Some(ImageFault::Integrity | ImageFault::Truncated)
-        )
+        && !super::image_damaged(error)
     {
         return result;
     }

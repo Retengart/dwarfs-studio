@@ -133,7 +133,7 @@ pub struct State {
     pending_selection: Option<(bool, Receiver<crate::browser::Browser>)>,
     options: Options,
     queue: Queue,
-    queue_commit: Option<Receiver<Result<Queue, String>>>,
+    queue_commit: Option<Receiver<queue::Commit>>,
     queue_error: Option<String>,
     draining: bool,
     queue_log: String,

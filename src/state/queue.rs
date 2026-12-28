@@ -275,6 +275,12 @@ pub(super) struct Queue {
     file: Result<Option<QueueFile>, String>,
 }
 
+pub(super) enum Commit {
+    Updated(Queue),
+    Requeued(Queue),
+    Failed(String),
+}
+
 impl Default for Queue {
     fn default() -> Self {
         Self {
@@ -360,7 +366,7 @@ impl Queue {
         language: Language,
         stop: &AtomicBool,
         update: &mut dyn FnMut(operations::Update),
-        send: mpsc::SyncSender<Result<Queue, String>>,
+        send: mpsc::SyncSender<Commit>,
     ) -> Result<Report, String> {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(language.text(Key::Cancelled).into());
@@ -370,33 +376,51 @@ impl Queue {
         if let Some(job) = claim {
             self.running = Some(Claim::new(job)?);
             self.save_until(language, stop)?;
-            send.send(Ok(self.clone())).map_err(disconnected)?;
+            send.send(Commit::Updated(self.clone()))
+                .map_err(disconnected)?;
             let job = self.running.take().expect("just claimed").job;
             let mut result = job.operation.clone().run(&job.tools, stop, update);
-            if let Ok(report) = &mut result
-                && matches!(
-                    report.publication,
-                    Some(operations::Publication::RecoveryRequired(_))
-                )
-            {
-                // No output was written. Leave this job waiting, never authorize
-                // recovery on behalf of an unattended queue.
+            let blocked = match &mut result {
+                Ok(report)
+                    if matches!(
+                        report.publication,
+                        Some(operations::Publication::RecoveryRequired(_))
+                    ) =>
+                {
+                    report.output = format!(
+                        "{}\n{}",
+                        language.text(Key::RecoveryQueue),
+                        language.text(Key::RecoveryManual)
+                    );
+                    true
+                }
+                Err(error)
+                    if matches!(job.operation, Operation::Extract { .. })
+                        && job.tools.options.verify_before_extract
+                        && operations::image_damaged(error) =>
+                {
+                    // Keep the original diagnostic first for localized error reporting.
+                    error.push('\n');
+                    error.push_str(language.text(Key::RecoveryQueue));
+                    true
+                }
+                _ => false,
+            };
+            if blocked {
+                // Neither a recorded failure nor a fresh one authorizes recovery.
                 self.jobs.push_front(job);
-                report.output = format!(
-                    "{}\n{}",
-                    language.text(Key::RecoveryQueue),
-                    language.text(Key::RecoveryManual)
-                );
             }
             // Even a cancelled operation has finished and must not be replayed.
-            let acknowledged = self
-                .save_until(language, &AtomicBool::new(false))
-                .map(|()| self);
+            let acknowledged = match self.save_until(language, &AtomicBool::new(false)) {
+                Ok(()) if blocked => Commit::Requeued(self),
+                Ok(()) => Commit::Updated(self),
+                Err(error) => Commit::Failed(error),
+            };
             send.send(acknowledged).map_err(disconnected)?;
             result
         } else {
             self.save_until(language, stop)?;
-            send.send(Ok(self)).map_err(disconnected)?;
+            send.send(Commit::Updated(self)).map_err(disconnected)?;
             Ok(Report {
                 publication: None,
                 details: None,
@@ -449,6 +473,7 @@ impl Queue {
 
 pub(super) struct QueueRun {
     pub(super) acknowledgement_error: Option<String>,
+    pub(super) requeued: bool,
     started: std::time::Instant,
     pub(super) elapsed: u64,
     total: usize,
@@ -466,6 +491,7 @@ impl QueueRun {
     fn new(total: usize) -> Self {
         Self {
             acknowledgement_error: None,
+            requeued: false,
             started: std::time::Instant::now(),
             elapsed: 0,
             total,
@@ -709,7 +735,7 @@ impl State {
         let language = self.language;
         let (send, receive) = mpsc::sync_channel(1);
         self.start(Key::Queue, false, move |_, _| {
-            send.send(Ok(read()?))
+            send.send(Commit::Updated(read()?))
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             Ok(Report {
                 publication: None,
@@ -869,14 +895,8 @@ impl State {
         run.waiting = self.queue.jobs.len();
         let number = run.current_number();
         let key = match self.status {
-            // A blocked job is still pending. Don't count it a second time as failed.
-            _ if matches!(
-                publication,
-                Some(operations::Publication::RecoveryRequired(_))
-            ) =>
-            {
-                Key::QueueWaiting
-            }
+            // A late Cancel can replace the report after the worker put the job back.
+            _ if run.requeued => Key::QueueWaiting,
             Status::Done => {
                 run.done += 1;
                 Key::StatusDone

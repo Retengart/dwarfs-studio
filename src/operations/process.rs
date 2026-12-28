@@ -164,7 +164,7 @@ fn run_checked(
     }
 }
 
-pub(super) enum ImageFault {
+enum ImageFault {
     Sandbox,
     Truncated,
     Integrity,
@@ -174,7 +174,7 @@ pub(super) enum ImageFault {
 
 // Verification and UI guidance share the same interpretation of the bounded
 // diagnostic. Never treat a wrapper exit code alone as evidence of damage.
-pub(super) fn image_fault(error: &str) -> Option<ImageFault> {
+fn image_fault(error: &str) -> Option<ImageFault> {
     let (header, log) = error.split_once('\n')?;
     let status = header
         .strip_prefix("bwrap (exit status: ")
@@ -208,6 +208,13 @@ pub(super) fn image_fault(error: &str) -> Option<ImageFault> {
         })
         .unwrap_or(ImageFault::Unknown);
     Some(fault)
+}
+
+pub(crate) fn image_damaged(error: &str) -> bool {
+    matches!(
+        image_fault(error),
+        Some(ImageFault::Integrity | ImageFault::Truncated)
+    )
 }
 
 pub(crate) fn read_error(

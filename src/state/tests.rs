@@ -475,6 +475,15 @@ fn preflight_checks_all_blocks_before_any_kind_of_extraction() {
     }
 }
 
+fn assert_one_waiting_restore(state: &State) {
+    assert_eq!(state.queued().len(), 1);
+    assert!(state.unfinished_job().is_none());
+    let summary = state.queue_summary().unwrap();
+    assert!(summary.contains(&format!("{}: 1", state.language.text(Key::QueueWaiting))));
+    assert!(!summary.contains(state.language.text(Key::StatusFailed)));
+    assert!(!summary.contains(state.language.text(Key::StatusCancelled)));
+}
+
 #[test]
 fn queued_recovery_never_inherits_a_manual_override_or_a_different_form() {
     let dir = tempfile::tempdir().unwrap();
@@ -512,15 +521,18 @@ fn queued_recovery_never_inherits_a_manual_override_or_a_different_form() {
             .output
             .contains(reopened.language.text(Key::RecoveryQueue))
     );
-    let summary = reopened.queue_summary().unwrap();
-    assert!(summary.contains(&format!("{}: 1", reopened.language.text(Key::QueueWaiting))));
-    assert!(!summary.contains(reopened.language.text(Key::StatusFailed)));
-    assert_eq!(reopened.queued().len(), 1);
+    assert_one_waiting_restore(&reopened);
     assert!(!output.exists());
-    assert!(reopened.unfinished_job().is_none());
     let mut after = State::new(None);
     after.load_queue(queue).unwrap();
     assert_eq!(after.queued().len(), 1);
+    // Cancel after the worker put the job back, before the UI consumed its result.
+    after.next();
+    after.job.as_mut().unwrap().finish_before_poll();
+    after.cancel();
+    wait(&mut after);
+    assert_eq!(after.status, Status::Cancelled);
+    assert_one_waiting_restore(&after);
     std::fs::rename(dir.path().join("original.dwarfs"), image).unwrap();
     after.next();
     wait(&mut after);
@@ -579,6 +591,37 @@ fn preview_cannot_export_known_damaged_data_around_the_recovery_prompt() {
 }
 
 #[test]
+fn preview_export_reports_unsaved_verification_without_changing_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = b"original\0bytes";
+    let image = uncompressed_image(dir.path(), data);
+    let history = dir.path().join("integrity.json");
+    std::fs::write(&history, "invalid").unwrap();
+    let output = dir.path().join("saved");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.load_queue(dir.path().join("queue.json")).unwrap();
+    state.edit_options(|o| o.verify_before_extract = true);
+    let report = operations::export_file(
+        &state.configured(),
+        &image,
+        "payload",
+        ":payload",
+        data.len() as u64,
+        &output,
+        &false.into(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(output).unwrap(), data);
+    assert_eq!(std::fs::read_to_string(history).unwrap(), "invalid");
+    assert!(report.output.contains(state.language.text(Key::Verified)));
+    assert!(
+        report
+            .output
+            .contains(state.language.text(Key::CheckHistoryNotSaved))
+    );
+}
+
+#[test]
 fn queued_preflight_is_mandatory_even_after_the_user_changes_the_form() {
     let dir = tempfile::tempdir().unwrap();
     let image = readable_damaged_image(dir.path());
@@ -590,7 +633,7 @@ fn queued_preflight_is_mandatory_even_after_the_user_changes_the_form() {
     state.edit_options(|o| o.verify_before_extract = true);
     state.enqueue(Action::Extract).unwrap();
     let mut reopened = State::new(None);
-    reopened.load_queue(path).unwrap();
+    reopened.load_queue(path.clone()).unwrap();
     assert!(!reopened.options().verify_before_extract);
     reopened.next();
     wait(&mut reopened);
@@ -601,6 +644,20 @@ fn queued_preflight_is_mandatory_even_after_the_user_changes_the_form() {
             .contains(reopened.language.text(Key::ImageIntegrityError))
     );
     assert!(!output.exists());
+    let mut retry = State::new(None);
+    retry.load_queue(path).unwrap();
+    assert!(retry.unfinished_job().is_none());
+    assert!(
+        retry.queued().eq(state.queued()),
+        "a blocked restore must survive restart"
+    );
+    assert_one_waiting_restore(&reopened);
+    std::fs::rename(dir.path().join("original.dwarfs"), image).unwrap();
+    retry.next();
+    wait(&mut retry);
+    assert_eq!(retry.status, Status::Done, "{}", retry.output);
+    assert!(retry.queued().next().is_none());
+    assert!(output.join("payload").is_file());
 }
 
 #[test]
