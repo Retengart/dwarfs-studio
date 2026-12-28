@@ -128,7 +128,10 @@ pub enum ReportView {
     },
     Folder,
     Diagnostics,
-    Queue,
+    Queue {
+        // A queue that stopped on an image error keeps the original log after the summary.
+        log_start: Option<usize>,
+    },
     Duplicates,
     Usage,
     Filters,

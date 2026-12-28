@@ -394,15 +394,10 @@ impl Queue {
                     );
                     true
                 }
-                Err(error)
-                    if matches!(job.operation, Operation::Extract { .. })
+                Err(error) => {
+                    matches!(job.operation, Operation::Extract { .. })
                         && job.tools.options.verify_before_extract
-                        && operations::image_damaged(error) =>
-                {
-                    // Keep the original diagnostic first for localized error reporting.
-                    error.push('\n');
-                    error.push_str(language.text(Key::RecoveryQueue));
-                    true
+                        && operations::image_damaged(error)
                 }
                 _ => false,
             };
@@ -930,6 +925,13 @@ impl State {
                 self.language.text(title),
                 self.language.text(advice),
             );
+            if run.requeued {
+                operations::row(
+                    &mut run.outcomes,
+                    self.language.text(Key::RecoveryQueue),
+                    self.language.text(Key::RecoveryManual),
+                );
+            }
         }
         if let Some(operations::Publication::Extraction {
             skipped,
@@ -1014,10 +1016,12 @@ impl State {
             output.push('\n');
             output.push_str(&std::mem::take(&mut run.outcomes));
         }
+        let log_start = matches!(self.details, Some(operations::ReportView::ReadError { .. }))
+            .then_some(output.len());
         for line in self.queue_log.lines().filter(|s| !s.is_empty()) {
             operations::row(&mut output, l.text(Key::Output), line);
         }
-        self.details = Some(operations::ReportView::Queue);
+        self.details = Some(operations::ReportView::Queue { log_start });
         self.output = output;
         self.queue_log.clear();
     }
@@ -1743,15 +1747,16 @@ mod tests {
         state.next();
         wait(&mut state);
         assert_eq!(state.status, Status::Failed);
-        assert_eq!(state.details, Some(operations::ReportView::Queue));
-        assert!(
-            state
-                .output
-                .contains(state.language.text(Key::ImageOffsetMismatch)),
-            "{}",
-            state.output
-        );
-        assert!(state.output.contains("magic not found"));
+        let Some(operations::ReportView::Queue {
+            log_start: Some(start),
+        }) = state.details
+        else {
+            panic!("queue image errors need a separate technical log");
+        };
+        let (summary, diagnostic) = state.output.split_at(start);
+        assert!(summary.contains(state.language.text(Key::ImageOffsetMismatch)));
+        assert!(!summary.contains("bwrap") && !summary.contains("magic not found"));
+        assert!(diagnostic.contains("magic not found"));
         assert!(!state.queue_summary().unwrap().contains("not-an-image"));
     }
 
@@ -1852,7 +1857,10 @@ mod tests {
         assert!(!summary.contains("private-image"));
         assert!(!summary.contains(&tmp.path().display().to_string()));
         assert!(state.output.contains("private-image"));
-        assert_eq!(state.details, Some(operations::ReportView::Queue));
+        assert!(matches!(
+            state.details,
+            Some(operations::ReportView::Queue { log_start: Some(_) })
+        ));
         assert!(state.output.lines().all(|l| l.matches('\t').count() == 1));
         assert_eq!(state.queued().len(), 1);
     }

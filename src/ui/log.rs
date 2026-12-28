@@ -140,7 +140,14 @@ impl OutputPanel {
         let query = self.filter.read(cx).value().to_string();
         self.folded_paths.clear();
         self.query.clone_from(&query);
-        let source = self.report_source.clone();
+        // Filter, paginate and copy the same projection. A search in the summary
+        // must not reveal a hidden queue diagnostic.
+        let source = match self.details {
+            Some(ReportView::Queue {
+                log_start: Some(end),
+            }) if !self.technical => self.report_source[..end].to_owned().into(),
+            _ => self.report_source.clone(),
+        };
         let json = self.details == Some(ReportView::Image(DetailSection::Json));
         let usage = self.details == Some(ReportView::Usage);
         if source.len() <= PAGE_BYTES {
@@ -233,7 +240,10 @@ impl Render for OutputPanel {
             Some(ReportView::ReadError { title, advice }) => Some((l.text(title), l.text(advice))),
             _ => None,
         };
-        let summary = problem.filter(|_| !self.technical && self.query.is_empty());
+        let queue_log = matches!(self.details, Some(ReportView::Queue { log_start: Some(_) }));
+        let has_diagnostic = problem.is_some() || queue_log;
+        let expanded = self.technical || (problem.is_some() && !self.query.is_empty());
+        let summary = problem.filter(|_| !expanded);
         let details = self.details.is_some() && problem.is_none();
         let section = match self.details {
             Some(ReportView::Image(section)) => Some(section),
@@ -480,12 +490,14 @@ impl Render for OutputPanel {
                 h_flex().flex_row_dir(cx)
                     .h(px(42.))
                     .gap_2()
-                    .when_some(problem, |row, _| {
-                        row.child(h_flex().flex_row_dir(cx).flex_1().min_w_0().child(
+                    .when(has_diagnostic, |row| {
+                        row.child(h_flex().flex_row_dir(cx).flex_1().min_w_0()
+                            .when(queue_log, |r| r.child(div().mr_2().child(l.text(Key::Queue))))
+                            .child(
                             Button::new("technical-details")
                                 .small()
                                 .ghost()
-                                .icon(if summary.is_none() {
+                                .icon(if expanded {
                                     IconName::ChevronDown
                                 } else if LayoutDirection::global(cx).is_rtl() {
                                     IconName::ChevronLeft
@@ -493,18 +505,18 @@ impl Render for OutputPanel {
                                     IconName::ChevronRight
                                 })
                                 .label(l.text(Key::TechnicalDetails))
-                                .aria_expanded(summary.is_none())
+                                .aria_expanded(expanded)
                                 .on_click(cx.listener(move |panel, _, w, cx| {
-                                    panel.technical = summary.is_some();
+                                    panel.technical = !expanded;
                                     if !panel.query.is_empty() {
                                         panel.filter.update(cx, |s, cx| s.set_value("", w, cx));
-                                        panel.filter_output(w, cx);
                                     }
+                                    panel.filter_output(w, cx);
                                     cx.notify();
                                 })),
                         ))
                     })
-                    .when(problem.is_none(), |row| row.child(
+                    .when(!has_diagnostic, |row| row.child(
                         Icon::new(if details {
                             IconName::HardDrive
                         } else {
@@ -520,7 +532,7 @@ impl Render for OutputPanel {
                             .child(l.text(match self.details {
                                 Some(ReportView::Folder) => Key::ScanSource,
                                 Some(ReportView::Diagnostics) => Key::Diagnostics,
-                                Some(ReportView::Queue) => Key::Queue,
+                                Some(ReportView::Queue { .. }) => Key::Queue,
                                 Some(ReportView::Duplicates) => Key::Duplicates,
                                 Some(ReportView::Usage) => Key::UsageTitle,
                                 Some(ReportView::Filters) => Key::FilterPreview,

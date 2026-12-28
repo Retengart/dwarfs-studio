@@ -1201,7 +1201,10 @@ fn successful_folder_batch_then_verification_have_separate_totals_and_preserve_s
     state.next();
     wait(&mut state);
     assert_eq!(state.status, Status::Done, "{}", state.output);
-    assert_eq!(state.details, Some(operations::ReportView::Queue));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Queue { log_start: None })
+    );
     assert!(state.output.contains("#2  Completed"));
     let mut images = Vec::new();
     for folder in folders {
