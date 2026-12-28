@@ -15,6 +15,8 @@ pub(crate) use compare::compare_content;
 mod extract;
 pub(crate) use extract::verify_manifest;
 mod inspect;
+mod integrity;
+pub use integrity::ImageCheck;
 mod mount;
 pub(crate) use mount::unmount_selected;
 mod pack;
@@ -50,8 +52,8 @@ use inspect::{list_preview, write_report};
 #[cfg(test)]
 use paths::{destination, staging};
 use paths::{publish, resolve};
-pub(crate) use process::checked;
 use process::tool;
+pub(crate) use process::{checked, image_damaged, read_error};
 use rustix::fs::{Mode, OFlags, open};
 use std::{
     fs,
@@ -120,9 +122,16 @@ pub enum Inspect {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ReportView {
     Image(DetailSection),
+    ReadError {
+        title: Key,
+        advice: Key,
+    },
     Folder,
     Diagnostics,
-    Queue,
+    Queue {
+        // A queue that stopped on an image error keeps the original log after the summary.
+        log_start: Option<usize>,
+    },
     Duplicates,
     Usage,
     Filters,
@@ -141,12 +150,14 @@ pub enum ReportView {
 #[derive(Debug, Clone)]
 pub(crate) enum Publication {
     Image(PathBuf),
+    RecoveryRequired(ImageCheck),
     Extraction {
         // None means extraction succeeded but the engine could not supply counts.
         skipped: Option<(u64, u64)>,
         restored: u64,
         verified: Option<u64>,
         archive_warning: bool,
+        recovered: bool,
     },
     NoMatches,
 }
@@ -275,16 +286,7 @@ impl ImageStamp {
 }
 
 fn sandbox(tools: &Tools, program: &str, image: &Path, writable: Option<&Path>) -> Result<Command> {
-    sandbox_command(tools, program, image, writable, false)
-}
-fn sandbox_command(
-    tools: &Tools,
-    program: &str,
-    image: &Path,
-    writable: Option<&Path>,
-    proc_fd: bool,
-) -> Result<Command> {
-    sandbox_with_identity(tools, program, image, writable, proc_fd).map(|(cmd, _)| cmd)
+    sandbox_with_identity(tools, program, image, writable, false).map(|(cmd, _)| cmd)
 }
 fn sandbox_with_identity(
     tools: &Tools,
@@ -343,22 +345,12 @@ impl Operation {
                 pack::pack_args(&mut cmd, tools, source, output, *level)?;
                 pack::input_files(&tools.options, &mut cmd, None)?;
                 if tools.options.verify_pack {
-                    let mut check = Command::new("dwarfsck");
-                    inspect::inspect_args(
-                        &mut check,
-                        &tools.pack_checker(),
-                        Inspect::Verify,
-                        output,
-                    )?;
+                    let check = inspect::preview(&tools.pack_checker(), output, Inspect::Verify)?;
                     return Ok(format!("{cmd:?}\n{check:?}"));
                 }
                 cmd
             }
-            Self::Inspect { mode, image } => {
-                let mut cmd = Command::new("dwarfsck");
-                inspect::inspect_args(&mut cmd, tools, *mode, image)?;
-                cmd
-            }
+            Self::Inspect { mode, image } => inspect::preview(tools, image, *mode)?,
             Self::Extract {
                 pattern,
                 image,
@@ -366,16 +358,21 @@ impl Operation {
             } => {
                 let mut cmd = Command::new("dwarfsextract");
                 extract::extract_args(&mut cmd, tools, pattern, image, output)?;
-                if tools.options.archive.is_empty() {
-                    let o = &tools.options;
-                    if o.directories_only {
-                        return Ok(format!(
-                            "{}: {image:?} → {output:?} {:?}",
-                            message(Key::ExtractDirectoriesOnly),
-                            tools.patterns
-                        ));
-                    }
-                    let mut preview = format!("{cmd:?}");
+                let o = &tools.options;
+                let mut preview = String::new();
+                if o.verify_before_extract {
+                    let check = inspect::preview(tools, image, Inspect::Verify)?;
+                    preview.push_str(&format!("{check:?}\n"));
+                }
+                if o.archive.is_empty() && o.directories_only {
+                    return Ok(format!(
+                        "{preview}{}: {image:?} → {output:?} {:?}",
+                        message(Key::ExtractDirectoriesOnly),
+                        tools.patterns
+                    ));
+                }
+                preview.push_str(&format!("{cmd:?}"));
+                if o.archive.is_empty() {
                     for (enabled, key) in [
                         (o.verify_extract, Key::ExtractVerify),
                         (o.private_extract, Key::ExtractPrivate),
@@ -386,9 +383,8 @@ impl Operation {
                             preview.push_str(message(key));
                         }
                     }
-                    return Ok(preview);
                 }
-                cmd
+                return Ok(preview);
             }
             Self::Mount { image, mountpoint } => {
                 let mut cmd = Command::new("dwarfs");

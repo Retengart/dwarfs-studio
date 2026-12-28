@@ -314,6 +314,405 @@ fn inspect_requires_an_open_image_without_breaking_large_image_export() {
     assert!(!state.can_run(Action::Inspect(Inspect::Verify)));
 }
 
+fn uncompressed_image(dir: &std::path::Path, data: &[u8]) -> std::path::PathBuf {
+    let source = dir.join("input");
+    let image = dir.join("backup.dwarfs");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("payload"), data).unwrap();
+    Operation::Pack {
+        source,
+        output: image.clone(),
+        level: 0,
+    }
+    .run(
+        &operations::Tools::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    image
+}
+
+fn readable_damaged_image(dir: &std::path::Path) -> std::path::PathBuf {
+    let data: Vec<u8> = (0..=255).cycle().take(8192).collect();
+    let image = uncompressed_image(dir, &data);
+    // An uncompressed block can remain readable with a broken block checksum.
+    std::fs::copy(&image, dir.join("original.dwarfs")).unwrap();
+    let mut bytes = std::fs::read(&image).unwrap();
+    let block = bytes
+        .windows(data.len())
+        .position(|chunk| chunk == data)
+        .unwrap();
+    bytes[block + 23] ^= 1;
+    std::fs::write(&image, bytes).unwrap();
+    image
+}
+
+#[test]
+fn failed_integrity_check_never_becomes_a_silent_sha_verified_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = readable_damaged_image(dir.path());
+    let output = dir.path().join("output");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert!(matches!(
+        state.details,
+        Some(operations::ReportView::ReadError {
+            title: Key::ImageIntegrityError,
+            ..
+        })
+    ));
+    state.clear_report();
+    state.set_field(Field::Destination, output.display().to_string());
+    state.edit_options(|o| o.verify_extract = true);
+    state.run(Action::Extract);
+    wait(&mut state);
+    assert!(
+        !output.exists(),
+        "a SHA match against a known bad image is not consent"
+    );
+    assert!(matches!(state.status, Status::RecoveryRequired(_)));
+    state.cancel();
+    state.recover();
+    assert_eq!(state.status, Status::Cancelled);
+    assert!(!state.busy());
+    assert!(!output.exists());
+
+    state.run(Action::Extract);
+    wait(&mut state);
+    assert!(matches!(state.status, Status::RecoveryRequired(_)));
+    state.set_image_offset("0".into());
+    state.recover();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.output, state.language.text(Key::CheckImageChanged));
+    assert!(!output.exists());
+    state.set_image_offset(String::new());
+
+    state.run(Action::Extract);
+    wait(&mut state);
+    state.recover();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Warnings, "{}", state.output);
+    assert!(
+        state
+            .output
+            .contains(state.language.text(Key::RecoveredFiles))
+    );
+    assert!(
+        state
+            .output
+            .contains(state.language.text(Key::ExtractCompared))
+    );
+    assert_ne!(
+        std::fs::read(output.join("payload")).unwrap(),
+        std::fs::read(dir.path().join("input/payload")).unwrap()
+    );
+
+    let second = dir.path().join("second");
+    state.set_field(Field::Destination, second.display().to_string());
+    state.run(Action::Extract);
+    wait(&mut state);
+    assert!(matches!(state.status, Status::RecoveryRequired(_)));
+    // Replacing a file between the prompt and the click must void consent.
+    std::fs::rename(dir.path().join("original.dwarfs"), &image).unwrap();
+    state.recover();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    assert!(!second.exists());
+    state.run(Action::Extract);
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(second.join("payload").is_file());
+}
+
+#[test]
+fn preflight_checks_all_blocks_before_any_kind_of_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = readable_damaged_image(dir.path());
+    for (name, archive, folders) in [
+        ("subset", "", false),
+        ("archive", "zip", false),
+        ("dirs", "", true),
+    ] {
+        let output = dir.path().join(name);
+        let mut state = State::new(Some(image.display().to_string()));
+        state.edit_options(|o| {
+            o.verify_before_extract = true;
+            o.archive = archive.into();
+            o.directories_only = folders;
+        });
+        if !folders {
+            state.set_field(Field::Pattern, "*.absent".into());
+        }
+        state.set_field(Field::Destination, output.display().to_string());
+        let preview = state.preview(Action::Extract).unwrap();
+        assert!(
+            preview
+                .lines()
+                .next()
+                .unwrap()
+                .contains("--check-integrity")
+        );
+        state.run(Action::Extract);
+        wait(&mut state);
+        assert_eq!(state.status, Status::Failed, "{name}: {}", state.output);
+        assert!(matches!(
+            state.details,
+            Some(operations::ReportView::ReadError {
+                title: Key::ImageIntegrityError,
+                ..
+            })
+        ));
+        assert!(!output.exists());
+        state.edit_options(|o| o.verify_before_extract = false);
+        state.run(Action::Extract);
+        wait(&mut state);
+        assert!(matches!(state.status, Status::RecoveryRequired(_)));
+        assert!(!output.exists());
+    }
+}
+
+fn assert_one_waiting_restore(state: &State) {
+    assert_eq!(state.queued().len(), 1);
+    assert!(state.unfinished_job().is_none());
+    let summary = state.queue_summary().unwrap();
+    assert!(summary.contains(&format!("{}: 1", state.language.text(Key::QueueWaiting))));
+    assert!(!summary.contains(state.language.text(Key::StatusFailed)));
+    assert!(!summary.contains(state.language.text(Key::StatusCancelled)));
+}
+
+#[test]
+fn queued_recovery_never_inherits_a_manual_override_or_a_different_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = readable_damaged_image(dir.path());
+    let queue = dir.path().join("queue.json");
+    let output = dir.path().join("out");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.load_queue(queue.clone()).unwrap();
+    state.set_field(Field::Destination, output.display().to_string());
+    state.enqueue(Action::Extract).unwrap();
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert_eq!(state.status, Status::Failed);
+    let history = std::fs::read_to_string(dir.path().join("integrity.json")).unwrap();
+    assert!(!history.contains("backup") && !history.contains('/'));
+    // Let this user explicitly recover to a separate destination. Never reuse
+    // that consent for the pre-existing queue, including after an app restart.
+    state.set_field(
+        Field::Destination,
+        dir.path().join("manual").display().to_string(),
+    );
+    state.run(Action::Extract);
+    wait(&mut state);
+    state.recover();
+    wait(&mut state);
+    assert_eq!(state.status, Status::Warnings);
+    assert!(dir.path().join("manual/payload").is_file());
+    let mut reopened = State::new(None);
+    reopened.load_queue(queue.clone()).unwrap();
+    reopened.next();
+    wait(&mut reopened);
+    assert_eq!(reopened.status, Status::Failed);
+    assert!(
+        reopened
+            .output
+            .contains(reopened.language.text(Key::RecoveryQueue))
+    );
+    assert_one_waiting_restore(&reopened);
+    assert!(!output.exists());
+    let mut after = State::new(None);
+    after.load_queue(queue).unwrap();
+    assert_eq!(after.queued().len(), 1);
+    // Cancel after the worker put the job back, before the UI consumed its result.
+    after.next();
+    after.job.as_mut().unwrap().finish_before_poll();
+    after.cancel();
+    wait(&mut after);
+    assert_eq!(after.status, Status::Cancelled);
+    assert_one_waiting_restore(&after);
+    std::fs::rename(dir.path().join("original.dwarfs"), image).unwrap();
+    after.next();
+    wait(&mut after);
+    assert_eq!(after.status, Status::Done, "{}", after.output);
+    assert!(output.join("payload").is_file());
+}
+
+#[test]
+fn verified_image_is_remembered_but_the_optional_check_always_runs_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = uncompressed_image(dir.path(), b"payload");
+    let queue = dir.path().join("queue.json");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.load_queue(queue.clone()).unwrap();
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done);
+    for (name, check, label) in [
+        ("remembered", false, Key::ImageVerifiedEarlier),
+        ("fresh", true, Key::Verified),
+    ] {
+        let mut reopened = State::new(Some(image.display().to_string()));
+        reopened.load_queue(queue.clone()).unwrap();
+        reopened.set_field(
+            Field::Destination,
+            dir.path().join(name).display().to_string(),
+        );
+        reopened.edit_options(|o| o.verify_before_extract = check);
+        reopened.run(Action::Extract);
+        wait(&mut reopened);
+        assert_eq!(reopened.status, Status::Done, "{}", reopened.output);
+        assert!(reopened.output.starts_with(reopened.language.text(label)));
+    }
+}
+
+#[test]
+fn preview_cannot_export_known_damaged_data_around_the_recovery_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = readable_damaged_image(dir.path());
+    let output = dir.path().join("saved");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    let error = operations::export_file(
+        &state.configured(),
+        &image,
+        "payload",
+        ":payload",
+        8192,
+        &output,
+        &false.into(),
+    )
+    .unwrap_err();
+    assert_eq!(error, state.language.text(Key::RecoveryManual));
+    assert!(!output.exists());
+}
+
+#[test]
+fn preview_export_reports_unsaved_verification_without_changing_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = b"original\0bytes";
+    let image = uncompressed_image(dir.path(), data);
+    let history = dir.path().join("integrity.json");
+    std::fs::write(&history, "invalid").unwrap();
+    let output = dir.path().join("saved");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.load_queue(dir.path().join("queue.json")).unwrap();
+    state.edit_options(|o| o.verify_before_extract = true);
+    let report = operations::export_file(
+        &state.configured(),
+        &image,
+        "payload",
+        ":payload",
+        data.len() as u64,
+        &output,
+        &false.into(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(output).unwrap(), data);
+    assert_eq!(std::fs::read_to_string(history).unwrap(), "invalid");
+    assert!(report.output.contains(state.language.text(Key::Verified)));
+    assert!(
+        report
+            .output
+            .contains(state.language.text(Key::CheckHistoryNotSaved))
+    );
+}
+
+#[test]
+fn queued_preflight_is_mandatory_even_after_the_user_changes_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = readable_damaged_image(dir.path());
+    let path = dir.path().join("queue.json");
+    let output = dir.path().join("out");
+    let mut state = State::new(Some(image.display().to_string()));
+    state.load_queue(path.clone()).unwrap();
+    state.set_field(Field::Destination, output.display().to_string());
+    state.edit_options(|o| o.verify_before_extract = true);
+    state.enqueue(Action::Extract).unwrap();
+    let mut reopened = State::new(None);
+    reopened.load_queue(path.clone()).unwrap();
+    assert!(!reopened.options().verify_before_extract);
+    reopened.next();
+    wait(&mut reopened);
+    assert_eq!(reopened.status, Status::Failed);
+    assert!(
+        reopened
+            .output
+            .contains(reopened.language.text(Key::ImageIntegrityError))
+    );
+    assert!(!output.exists());
+    let mut retry = State::new(None);
+    retry.load_queue(path).unwrap();
+    assert!(retry.unfinished_job().is_none());
+    assert!(
+        retry.queued().eq(state.queued()),
+        "a blocked restore must survive restart"
+    );
+    assert_one_waiting_restore(&reopened);
+    std::fs::rename(dir.path().join("original.dwarfs"), image).unwrap();
+    retry.next();
+    wait(&mut retry);
+    assert_eq!(retry.status, Status::Done, "{}", retry.output);
+    assert!(retry.queued().next().is_none());
+    assert!(output.join("payload").is_file());
+}
+
+#[test]
+fn failed_image_reads_keep_the_diagnostic_separate_from_the_localized_explanation() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = uncompressed_image(dir.path(), b"payload");
+    let original = std::fs::read(&image).unwrap();
+    std::fs::write(&image, &original[..original.len() - 10]).unwrap();
+    let mut state = State::new(Some(image.display().to_string()));
+    state.language = Language::Russian;
+    let destination = dir.path().join("out");
+    state.set_field(Field::Destination, destination.display().to_string());
+    // Exercise the extractor itself before the verification failure is remembered.
+    for action in [
+        None,
+        Some(Action::Extract),
+        Some(Action::Inspect(Inspect::Verify)),
+    ] {
+        match action {
+            None => state.load_tree(),
+            Some(action) => state.run(action),
+        }
+        wait(&mut state);
+        assert_eq!(state.status, Status::Failed);
+        assert!(
+            state.output.contains("truncated section data"),
+            "{}",
+            state.output
+        );
+        assert_eq!(
+            state.details,
+            Some(operations::ReportView::ReadError {
+                title: Key::ImageTruncated,
+                advice: Key::ImageCopyHelp,
+            })
+        );
+        assert!(!destination.exists());
+    }
+    std::fs::write(&image, original).unwrap();
+    assert!(state.set_image_offset("1".into()));
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert!(matches!(
+        state.details,
+        Some(operations::ReportView::ReadError {
+            title: Key::ImageOffsetMismatch,
+            ..
+        })
+    ));
+    assert!(state.set_image_offset(String::new()));
+    state.run(Action::Inspect(Inspect::Verify));
+    wait(&mut state);
+    assert_eq!(state.status, Status::Done, "{}", state.output);
+    assert!(state.details.is_none());
+}
 #[test]
 fn failed_reload_at_a_different_offset_cannot_reuse_old_patterns() {
     let container = tempfile::NamedTempFile::new().unwrap();
@@ -802,7 +1201,10 @@ fn successful_folder_batch_then_verification_have_separate_totals_and_preserve_s
     state.next();
     wait(&mut state);
     assert_eq!(state.status, Status::Done, "{}", state.output);
-    assert_eq!(state.details, Some(operations::ReportView::Queue));
+    assert_eq!(
+        state.details,
+        Some(operations::ReportView::Queue { log_start: None })
+    );
     assert!(state.output.contains("#2  Completed"));
     let mut images = Vec::new();
     for folder in folders {

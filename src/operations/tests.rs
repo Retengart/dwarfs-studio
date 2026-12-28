@@ -2,6 +2,54 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn exit_status_alone_never_diagnoses_damage_or_a_broken_sandbox() {
+    let signature = "dwarfs::runtime_error: [parser.cpp:20] magic not found";
+    let integrity = "E 12:34:56.123456 dwarfs::runtime_error: [fs.cpp:8] integrity check error in section: BLOCK";
+    for (label, manual, log, expected) in [
+        (Key::RunningInspect, false, signature, Key::ImageNotFound),
+        (
+            Key::RunningInspect,
+            true,
+            signature,
+            Key::ImageOffsetMismatch,
+        ),
+        (
+            Key::RunningVerify,
+            false,
+            integrity,
+            Key::ImageIntegrityError,
+        ),
+        (
+            Key::RunningVerify,
+            false,
+            "bwrap: creating namespace failed",
+            Key::SandboxStartError,
+        ),
+        (Key::RunningVerify, false, "", Key::ImageVerifyError),
+        (
+            Key::RunningExtract,
+            false,
+            "cannot create /output/truncated section data:1",
+            Key::ImageExtractError,
+        ),
+    ] {
+        let err = format!("bwrap (exit status: 1)\n{log}");
+        assert!(
+            matches!(read_error(label, manual, &err),
+            Some(ReportView::ReadError { title, .. }) if title == expected),
+            "{log}"
+        );
+        assert_eq!(read_error(Key::RunningPack, manual, &err), None);
+    }
+    for error in [
+        "permission denied",
+        "bwrap (exit status: 0)\nmagic not found",
+    ] {
+        assert_eq!(read_error(Key::RunningVerify, false, error), None);
+    }
+}
+
+#[test]
 fn publishes_tool_progress_before_the_subprocess_can_finish() -> Result<()> {
     let root = tempfile::tempdir().map_err(|e| e.to_string())?;
     let acknowledge = root.path().join("received-progress");

@@ -8,6 +8,11 @@ pub(crate) struct Tools {
     pub(crate) patterns: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selected_image: Option<super::ImageStamp>,
+    #[serde(skip)]
+    pub(crate) checks: super::integrity::History,
+    // Only the foreground confirmation can authorize one specific extraction.
+    #[serde(skip)]
+    pub(crate) recovery: Option<super::ImageCheck>,
     #[cfg(feature = "bundled")]
     #[serde(skip)]
     directory: std::sync::Arc<std::sync::OnceLock<Result<tempfile::TempDir>>>,
@@ -17,6 +22,9 @@ impl Tools {
     // The open image's offset, cache and checksum settings do not describe the new image.
     pub(super) fn pack_checker(&self) -> Self {
         let mut checker = self.clone();
+        // Packaging verifies a temporary file before renaming it.
+        checker.checks = Default::default();
+        checker.recovery = None;
         checker.options = crate::advanced::Options {
             workers: self.options.workers.clone(),
             ..Default::default()

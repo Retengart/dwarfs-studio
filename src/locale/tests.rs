@@ -133,6 +133,8 @@ fn translated_help_preserves_user_input_syntax() {
             (Key::UserOnly, "user.*"),
             (Key::SandboxMissing, "/usr/bin/bwrap bubblewrap"),
             (Key::SandboxCheck, "bwrap dwarfsck"),
+            (Key::ExtractVerify, "SHA-256"),
+            (Key::ExtractCompared, "SHA-256"),
             (Key::UnsupportedSelection, "path_hex"),
         ] {
             let text = lang.text(key);
@@ -140,6 +142,14 @@ fn translated_help_preserves_user_input_syntax() {
                 assert!(text.contains(token), "{} {key:?} lost {token}", lang.code());
             }
         }
+        // The recursive example itself ends in "*.txt". Check the two examples separately.
+        let hint = lang.text(Key::ExtractPatternHint);
+        assert!(hint.contains("**/*.txt"), "{}", lang.code());
+        assert!(
+            hint.replace("**/*.txt", "").contains("*.txt"),
+            "{}",
+            lang.code()
+        );
     }
 }
 

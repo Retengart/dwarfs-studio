@@ -132,6 +132,8 @@ impl Label for Status {
             Self::NoMatches => l.text(Key::NoMatches),
             Self::Partial => l.text(Key::StatusPartial),
             Self::Done => l.text(Key::StatusDone),
+            Self::Warnings => l.text(Key::StatusWarnings),
+            Self::RecoveryRequired(_) => l.text(Key::ImageIntegrityError),
             Self::Failed => l.text(Key::StatusFailed),
         }
     }

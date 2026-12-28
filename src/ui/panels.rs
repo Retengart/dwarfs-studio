@@ -283,6 +283,14 @@ impl Gui {
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
     }
 
+    pub(super) fn dismiss_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.take() == Some(Edit::Recover) {
+            self.state.cancel();
+            self.sync_output(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn confirm_view(
         &self,
         edit: Edit,
@@ -301,12 +309,11 @@ impl Gui {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(l.text(if edit == Edit::Unmount {
-                        Key::UnmountSelected
-                    } else if edit == Edit::Set {
-                        Key::ConfirmWrite
-                    } else {
-                        Key::ConfirmDelete
+                    .child(l.text(match edit {
+                        Edit::Unmount => Key::UnmountSelected,
+                        Edit::Set => Key::ConfirmWrite,
+                        Edit::Remove => Key::ConfirmDelete,
+                        Edit::Recover => Key::ImageIntegrityError,
                     })),
             )
             .when(edit == Edit::Unmount, |r| {
@@ -321,7 +328,28 @@ impl Gui {
                     ),
                 )
             })
-            .when(edit != Edit::Unmount, |r| {
+            .when(edit == Edit::Recover, |r| {
+                let paths = [
+                    (Key::FieldImage, Field::Image),
+                    (Key::ConfirmPath, Field::Destination),
+                ];
+                r.child(l.text(Key::RecoveryWarning)).child(
+                    div()
+                        .max_h(px(128.))
+                        .overflow_y_scrollbar()
+                        .child(v_flex().gap_2().children(paths.map(|(label, field)| {
+                            v_flex()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(l.text(label)),
+                                )
+                                .child(self.state.field(field).escape_debug().to_string())
+                        }))),
+                )
+            })
+            .when(matches!(edit, Edit::Set | Edit::Remove), |r| {
                 r.child(self.state.field(Field::LocalPath).to_owned())
                     .child(self.state.field(Field::Attribute).to_owned())
             })
@@ -329,30 +357,31 @@ impl Gui {
                 h_flex()
                     .flex_row_dir(cx)
                     .justify_end()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new("dismiss")
                             .outline()
                             .label(l.text(Key::Cancel))
-                            .on_click(cx.listener(|g, _, _, cx| {
-                                g.confirm = None;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|g, _, w, cx| g.dismiss_confirmation(w, cx))),
                     )
                     .child(
                         Button::new("apply")
                             .danger()
-                            .label(l.text(Key::Confirm))
-                            .on_click(cx.listener(|g, _, w, cx| {
-                                if let Some(edit) = g.confirm.take() {
-                                    if edit == Edit::Unmount {
-                                        g.start(w, cx, State::unmount_selected);
-                                        return;
-                                    }
+                            .label(l.text(if edit == Edit::Recover {
+                                Key::ExtractAnyway
+                            } else {
+                                Key::Confirm
+                            }))
+                            .on_click(cx.listener(|g, _, w, cx| match g.confirm.take() {
+                                Some(Edit::Recover) => g.start(w, cx, State::recover),
+                                Some(Edit::Unmount) => g.start(w, cx, State::unmount_selected),
+                                Some(edit @ (Edit::Set | Edit::Remove)) => {
                                     let value = (edit == Edit::Set)
                                         .then(|| g.value.read(cx).value().to_string());
                                     g.start(w, cx, |s| s.edit_attribute(value));
                                 }
+                                None => {}
                             })),
                     ),
             )

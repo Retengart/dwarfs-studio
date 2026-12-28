@@ -21,4 +21,5 @@ id_ecdsa
 
 /.serena/
 /.rust-review-results/
+/.unslop-anything/
 /docs/superpowers

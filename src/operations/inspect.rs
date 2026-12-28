@@ -1,8 +1,8 @@
 use super::paths::{destination, publish, staging};
 use super::process::log_preview;
 use super::{
-    DWARFSCK, DetailSection, Export, Inspect, Key, PathKey, Report, Result, Tools, Update, checked,
-    message, process, sandbox_command, with_path,
+    DWARFSCK, DetailSection, Export, ImageStamp, Inspect, Key, PathKey, Report, Result, Tools,
+    Update, checked, message, process, sandbox_with_identity, with_path,
 };
 use std::{io::Write, ops::ControlFlow, path::Path, process::Command, sync::atomic::AtomicBool};
 
@@ -16,16 +16,19 @@ pub(super) fn run(
     if matches!(mode, Inspect::Summary) {
         return DetailSection::Overview.load(tools, image, stop);
     }
-    let cmd = inspect_command(tools, image, mode)?;
-    if matches!(mode, Inspect::List | Inspect::Raw) {
-        return list_preview(cmd, stop);
-    }
-    let log = checked(cmd, stop, false, on_update)?;
+    let log = if mode == Inspect::Verify {
+        super::integrity::verify(tools, image, None, stop, on_update)?
+    } else {
+        let cmd = inspect_command(tools, image, mode)?;
+        if matches!(mode, Inspect::List | Inspect::Raw) {
+            return list_preview(cmd, stop);
+        }
+        checked(cmd, stop, false, on_update)?
+    };
     let output = if log.is_empty() {
         match mode {
             Inspect::List => message(Key::EmptyImage).into(),
-            Inspect::Verify => message(Key::Verified).into(),
-            Inspect::Raw | Inspect::Json | Inspect::Sha256 | Inspect::Summary => {
+            Inspect::Raw | Inspect::Json | Inspect::Sha256 | Inspect::Summary | Inspect::Verify => {
                 message(Key::ImageRead).into()
             }
         }
@@ -40,20 +43,30 @@ pub(super) fn run(
     })
 }
 fn inspect_command(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command> {
-    let mut cmd = sandbox_command(tools, DWARFSCK, image, None, mode == Inspect::Raw)?;
+    pinned_command(tools, image, mode).map(|(cmd, _)| cmd)
+}
+
+pub(super) fn pinned_command(
+    tools: &Tools,
+    image: &Path,
+    mode: Inspect,
+) -> Result<(Command, ImageStamp)> {
+    let (mut cmd, stamp) =
+        sandbox_with_identity(tools, DWARFSCK, image, None, mode == Inspect::Raw)?;
     inspect_args(&mut cmd, tools, mode, Path::new("/input.dwarfs"))?;
+    Ok((cmd, stamp))
+}
+
+pub(super) fn preview(tools: &Tools, image: &Path, mode: Inspect) -> Result<Command> {
+    let mut cmd = Command::new("dwarfsck");
+    inspect_args(&mut cmd, tools, mode, image)?;
     Ok(cmd)
 }
 pub(super) fn inspect_input(cmd: &mut Command, tools: &Tools, image: &Path) -> Result<()> {
     cmd.arg("--input").arg(image);
     tools.options.inspect(cmd)
 }
-pub(super) fn inspect_args(
-    cmd: &mut Command,
-    tools: &Tools,
-    mode: Inspect,
-    image: &Path,
-) -> Result<()> {
+fn inspect_args(cmd: &mut Command, tools: &Tools, mode: Inspect, image: &Path) -> Result<()> {
     inspect_input(cmd, tools, image)?;
     match mode {
         Inspect::Raw => {
@@ -156,8 +169,7 @@ pub(crate) fn browse(
     image: &Path,
     stop: &AtomicBool,
 ) -> Result<crate::browser::Browser> {
-    let (mut cmd, stamp) = super::sandbox_with_identity(tools, DWARFSCK, image, None, false)?;
-    inspect_args(&mut cmd, tools, Inspect::Json, Path::new("/input.dwarfs"))?;
+    let (mut cmd, stamp) = pinned_command(tools, image, Inspect::Json)?;
     cmd.arg("--detail=4");
     let mut tree = stream_tree(cmd, stop)?;
     stamp.verify(image)?;

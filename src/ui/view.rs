@@ -18,7 +18,8 @@ impl Gui {
             Field::Pattern => IconName::Search,
             _ => IconName::File,
         };
-        let disabled = self.locked();
+        let selected = f == Field::Pattern && self.state.browser().selected_count() > 0;
+        let disabled = self.locked() || selected;
         let input = Input::new(&self.fields[f as usize])
             .prefix(
                 Icon::new(icon)
@@ -26,7 +27,7 @@ impl Gui {
                     .text_color(cx.theme().muted_foreground),
             )
             .aria_label(label)
-            .cleanable(true)
+            .cleanable(!selected)
             .disabled(disabled);
         v_flex()
             .gap_1()
@@ -68,6 +69,22 @@ impl Gui {
                         )
                     }),
             )
+            .when(f == Field::Pattern && !selected, |column| {
+                column.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.text(
+                            if self.state.options().archive.is_empty()
+                                && self.state.options().directories_only
+                            {
+                                Key::ExtractDirectorySelection
+                            } else {
+                                Key::ExtractPatternHint
+                            },
+                        )),
+                )
+            })
     }
 
     fn compression(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + 'static {
@@ -409,7 +426,11 @@ impl Gui {
                 l.text(Key::BrowserSelected),
                 selected.paths,
                 selected.bytes.map_or_else(|| "—".into(), crate::operations::size),
-                l.text(Key::TreePriority)
+                l.text(if options.archive.is_empty() && options.directories_only {
+                    Key::ExtractDirectorySelection
+                } else {
+                    Key::TreePriority
+                })
             )));
         }
         form = form.child(self.actions(cx));

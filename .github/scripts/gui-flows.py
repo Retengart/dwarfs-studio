@@ -44,7 +44,7 @@ class Desktop:
             time.sleep(0.05)
         raise TimeoutError(f"Studio did not show {description}")
 
-    def control(self, x, y, width, height, description):
+    def control(self, x, y, width, height, description, *, visible=True):
         # A transitional frame can show the new text before the new hit
         # targets are active. Require the same glyphs across consecutive polls.
         previous = None
@@ -54,7 +54,7 @@ class Desktop:
             pixels = self.window.get_image(x, y, width, height, X.ZPixmap, 0xFFFFFFFF)
             stable = pixels.data == previous
             previous = pixels.data
-            return stable and len(set(pixels.data[::4])) > 8
+            return stable and (len(set(pixels.data[::4])) > 8) == visible
 
         self.wait(drawn, description)
 
@@ -99,6 +99,10 @@ class Desktop:
         run("xdotool", "key", "ctrl+a")
         run("xdotool", "type", "--delay", 5, value)
 
+    def copy_output(self, y=549):
+        self.click(1000, y)
+        return run("xclip", "-o", "-selection", "clipboard")
+
     def create(self, source, image):
         self.control(332, 580, 98, 21, "Create image")
         self.field(430, 262, source)
@@ -107,7 +111,7 @@ class Desktop:
 
 
 @contextmanager
-def studio(binary, work):
+def studio(binary, work, *args):
     server = display.Display()
     env = dict(
         os.environ,
@@ -120,7 +124,7 @@ def studio(binary, work):
     )
     for key in ("WAYLAND_DISPLAY", "LC_ALL", "LC_MESSAGES"):
         env.pop(key, None)
-    with subprocess.Popen([binary], cwd=work, env=env) as process:
+    with subprocess.Popen([binary, *args], cwd=work, env=env) as process:
         try:
             yield Desktop(process, server)
         finally:
@@ -264,9 +268,36 @@ def flows(binary, work):
         ui.control(289, 265, 85, 19, "second image rows")
         ui.click(331, 58)
         ui.control(667, 135, 120, 22, "comparison summary")
-        ui.click(1000, 64)  # Copy the current report
-        check_report(run("xclip", "-o", "-selection", "clipboard"), other, image)
+        check_report(ui.copy_output(y=64), other, image)
         print("Verified SHA-256 comparison totals and all differences", flush=True)
+
+    # Copy must not disclose a hidden process log. Support still needs the original
+    # diagnostic when the user explicitly opens the technical details.
+    incomplete = work / "incomplete.dwarfs"
+    incomplete.write_bytes(image.read_bytes()[:-10])
+    with studio(binary, work, "--verify", incomplete) as ui:
+        ui.control(236, 584, 215, 22, "incomplete image explanation")
+        summary = ui.copy_output()
+        if not summary.startswith("Could not read the entire image") or "bwrap" in summary:
+            raise RuntimeError("Copy did not return just the image error explanation")
+        ui.click(290, 549)
+        ui.control(235, 601, 225, 15, "technical diagnostic")
+        diagnostic = ui.copy_output()
+        if "truncated section data" not in diagnostic:
+            raise RuntimeError("Missing original DwarFS diagnostic")
+        print("Verified the image error explanation and technical details", flush=True)
+
+    # Start a new process. The previous failure must survive a restart and
+    # Escape must dismiss the prompt without granting permission or writing data.
+    with studio(binary, work, "--extract-folder", incomplete) as ui:
+        ui.control(312, 506, 105, 46, "Extract all")
+        ui.click(350, 528)
+        ui.control(15, 15, 175, 24, "recovery prompt replacing the sidebar", visible=False)
+        run("xdotool", "key", "Escape")
+        ui.control(234, 578, 168, 22, "cancelled recovery")
+        if ui.copy_output() != "Operation cancelled." or incomplete.with_suffix("").exists():
+            raise RuntimeError("Declining recovery must leave the destination untouched")
+        print("Verified the recovery prompt and cancellation after restart", flush=True)
 
 
 def terminate(signum, _frame):

@@ -52,6 +52,8 @@ Search or collapse folders in the preview. It shows up to 20 KiB of path rows. E
 
 ## Inspect and export
 
+If Studio cannot open, verify or extract an image, the output panel explains recognized DwarFS errors in the interface language. Open **Technical details** to see the original diagnostic. The name `bwrap` identifies the sandbox launcher. Its exit code alone does not identify the cause. **Copy** copies the visible explanation or the displayed diagnostic. Check technical output for private paths before sharing it.
+
 **Ctrl+F** focuses tree search or filters the open log. Search ignores case. Copy preserves original spelling. **Esc** clears tree search or closes the active confirmation, expanded panel or log. The log preview is limited to 24 KiB.
 
 Open **Details** to inspect sections on demand.
@@ -158,14 +160,35 @@ The selection buttons replace the selection in the chosen image with changed fil
 
 ## Extract and mount
 
-Choose a new folder under an existing directory. **Extract selection** takes precedence over patterns. Clear the selection to use a pattern such as `*.txt`. With no selection or pattern, the button reads **Extract all**. This extracts everything except devices and special files.
+Choose a new folder under an existing directory. While files or folders are selected in the tree, **Extract selection** uses that selection and the pattern field is disabled. Clear the selection in the tree to use the previous pattern again. With no selection or pattern, **Extract all** extracts everything except devices and special files.
+
+| File pattern | Files extracted |
+|---|---|
+| `*.txt` | Files ending in `.txt` in the image root only |
+| `**/*.txt` | Files ending in `.txt` in the root and all subfolders |
+
+Studio passes the pattern to DwarFS as entered. A pattern with no matches never triggers a broader search.
+
+### Image integrity and recovery
+
+**Inspect → Verify** checks every block of the image. To run the same check as part of a restore, enable **Options → Verify image integrity before extraction**. This option is off by default. When enabled, it checks the entire image again, even for one selected file, an archive or folders only. If the check fails, Studio stops before extracting any data.
+
+Studio keeps up to 4,096 recent results in a private `integrity.json` next to `queue.json`. The file contains a metadata fingerprint and a result for each check, without file names or paths. The fingerprint includes the image offset. A different file at the same path does not inherit the previous result. A recorded pass is labelled as an earlier check. It never replaces a requested full check.
+
+If a previous check found damage, Studio asks for confirmation before extracting from that image. To attempt recovery, leave the full check off, choose a new destination and select **Extract anyway**. This applies to one attempt. Normal extraction safeguards remain active. A successful recovery ends with **Completed with warnings**. Compare recovered files with an independent trusted copy or checksum list before using them.
+
+Saving a file from preview cannot bypass the warning. Use **Extract** for manual recovery.
+
+If the integrity check detects damage or a queued extraction needs confirmation, the job stays at the front of the queue. Manual recovery leaves that job in place. After recovering the files, remove the waiting job before restarting the queue. To retry with an intact image, move the damaged copy aside and put the intact image at the original path. If the job used a tree selection, recreate it for the new image before restarting the queue.
+
+### Directory options
 
 **Empty folders** can be selected in the tree. For directory output, Studio rereads the image tree to restore selected folders and all their empty descendants before saving. It also creates missing ancestors. Newly reconstructed folders receive private permissions (0700) and current timestamps. Use **Extract all** for the engine’s original directory metadata. Manual patterns and filtered archive output still use the engine’s matching rules and can omit empty folders.
 
 The following **Advanced** options apply to directory output.
 
 - **Folders only** rebuilds the directory structure without reading file contents. Select folders in the tree or clear both the selection and the pattern for the whole image. File selections and manual patterns are rejected. No output is saved if the image contains no subfolders.
-- **Verify regular files (SHA-256)** streams the same selection from the image a second time and compares file paths and hashes against the staged result. Missing, additional or changed regular files prevent publication. The check excludes symlinks, directory metadata and paths omitted by the engine on both passes.
+- **Compare extracted files with the image (SHA-256)** reads the same selection again and compares regular file paths and hashes with the staged result. Missing, additional or changed files prevent publication. A damaged block can still be readable on both passes, so matching hashes alone cannot establish image integrity. This check excludes symlinks, directory metadata and paths omitted by the engine on both passes.
 - **Private permissions (600/700)** sets regular files to 0600 and directories to 0700. This also removes executable bits from files. **Use current file and folder times** resets access and modification times. Both options leave symlinks untouched. With both off, the engine handles permissions and times for entries it restores. ACLs and extended attributes are unavailable.
 
 To check a local folder independently, open **Inspect**, open the export panel and choose **Verify SHA-256 list against a folder**. Pick a plain SHA-256 list first, then the folder. Each line must contain a 64-digit hexadecimal SHA-256 digest, two spaces (or a space and `*`) and a relative path. Studio reads only listed regular files, ignores unrelated files and never follows links. Empty lists, duplicate paths, absolute paths and parent traversal fail. Use direct comparison for names containing line breaks or escaped checksum records.
@@ -178,6 +201,8 @@ Check free space first. Choose an output path in an existing, accessible folder.
 
 Choose directory output or pax, gnutar, zip or 7zip. For pax and gnutar, specify a new TAR file. Choose disk writers for directory output or an archive filter and compression level where supported. Reading, extraction and mounting support an explicit byte offset. Leave it empty for automatic detection.
 
+### Mounting
+
 Mount only trusted images. Choose an empty directory or a new path in a protected parent. Leave the field blank for `~/DwarFS-<image-stem>`. Use the folder icon to open it. Refresh the list and choose the mount point to disconnect. Closing Studio leaves the mount active. Close open files and leave the directory in terminals if unmounting fails. The directory remains after unmounting.
 
 Select mount points using the switches. **Visible open descriptors** counts matching Linux mount IDs from readable process descriptor records. It can miss inaccessible processes, working directories and concurrent changes. A zero count cannot guarantee successful unmounting. **Unmount selected** asks for confirmation, checks the mount IDs again and attempts nested paths first. Review each result. Avoid changing mounts concurrently. The final unmount helper takes a path, so replacement after the last ID check cannot be ruled out.
@@ -187,6 +212,8 @@ Enable **Tray icon** on the Mount page to return to that page from a StatusNotif
 Mount options include UID/GID overrides, I/O block size in KiB, embedded image size in bytes, case-insensitive lookup, category preloading, kernel caching and metadata locking. Cache cleanup supports `none`, `time` and `swap` with intervals in seconds. Requiring locked memory can prevent mounting.
 
 ## Profiles and queue
+
+**Queue compatibility.** Waiting or running jobs with **Verify image integrity before extraction** require queue format 3. Finish or remove these jobs before downgrading to Studio 1.1.0 or earlier. Other jobs keep their existing format. Recovery consent is never stored in a queue or profile.
 
 **After an upgrade**, open **Queue** before starting any jobs. Saved jobs retain their original options. Check the destination, file selection and byte offset for each job. If these need to change, remove the job and add it again. Opening Studio does not start the queue.
 

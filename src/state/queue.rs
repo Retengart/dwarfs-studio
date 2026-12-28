@@ -150,6 +150,7 @@ impl Pending {
                 }
                 keep.cache = o.cache;
                 keep.offset = o.offset;
+                keep.verify_before_extract = o.verify_before_extract;
                 if o.archive.is_empty() {
                     keep.directories_only = o.directories_only;
                     if !o.directories_only {
@@ -201,6 +202,8 @@ fn serialize_options<S: serde::Serializer>(
 const VERSION: u8 = 1;
 // 1.0 readers must never extract file contents for a directories-only job.
 const RESTORE_VERSION: u8 = 2;
+// Older versions ignore unknown options and would silently skip this check.
+const INTEGRITY_VERSION: u8 = 3;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -272,6 +275,12 @@ pub(super) struct Queue {
     file: Result<Option<QueueFile>, String>,
 }
 
+pub(super) enum Commit {
+    Updated(Queue),
+    Requeued(Queue),
+    Failed(String),
+}
+
 impl Default for Queue {
     fn default() -> Self {
         Self {
@@ -307,20 +316,24 @@ impl Queue {
 
     fn stored(&self) -> Stored<&VecDeque<Pending>, Option<&Claim>> {
         // Keep compatible queues byte-for-byte unchanged across an upgrade.
-        let restore = self
-            .jobs
-            .iter()
-            .chain(self.running.iter().map(|c| &c.job))
-            .any(|job| {
-                let o = &job.tools.options;
-                o.directories_only
-                    || o.verify_extract
-                    || o.private_extract
-                    || o.reset_times
-                    || job.tools.patterns.iter().any(|p| p.ends_with("/**"))
-            });
+        let mut version = VERSION;
+        for job in self.jobs.iter().chain(self.running.iter().map(|c| &c.job)) {
+            let o = &job.tools.options;
+            if o.verify_before_extract {
+                version = INTEGRITY_VERSION;
+                break;
+            }
+            if o.directories_only
+                || o.verify_extract
+                || o.private_extract
+                || o.reset_times
+                || job.tools.patterns.iter().any(|p| p.ends_with("/**"))
+            {
+                version = RESTORE_VERSION;
+            }
+        }
         Stored {
-            version: if restore { RESTORE_VERSION } else { VERSION },
+            version,
             jobs: &self.jobs,
             active: self.running.as_deref(),
         }
@@ -353,7 +366,7 @@ impl Queue {
         language: Language,
         stop: &AtomicBool,
         update: &mut dyn FnMut(operations::Update),
-        send: mpsc::SyncSender<Result<Queue, String>>,
+        send: mpsc::SyncSender<Commit>,
     ) -> Result<Report, String> {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(language.text(Key::Cancelled).into());
@@ -363,18 +376,46 @@ impl Queue {
         if let Some(job) = claim {
             self.running = Some(Claim::new(job)?);
             self.save_until(language, stop)?;
-            send.send(Ok(self.clone())).map_err(disconnected)?;
+            send.send(Commit::Updated(self.clone()))
+                .map_err(disconnected)?;
             let job = self.running.take().expect("just claimed").job;
-            let result = job.operation.run(&job.tools, stop, update);
+            let mut result = job.operation.clone().run(&job.tools, stop, update);
+            let blocked = match &mut result {
+                Ok(report)
+                    if matches!(
+                        report.publication,
+                        Some(operations::Publication::RecoveryRequired(_))
+                    ) =>
+                {
+                    report.output = format!(
+                        "{}\n{}",
+                        language.text(Key::RecoveryQueue),
+                        language.text(Key::RecoveryManual)
+                    );
+                    true
+                }
+                Err(error) => {
+                    matches!(job.operation, Operation::Extract { .. })
+                        && job.tools.options.verify_before_extract
+                        && operations::image_damaged(error)
+                }
+                _ => false,
+            };
+            if blocked {
+                // Neither a recorded failure nor a fresh one authorizes recovery.
+                self.jobs.push_front(job);
+            }
             // Even a cancelled operation has finished and must not be replayed.
-            let acknowledged = self
-                .save_until(language, &AtomicBool::new(false))
-                .map(|()| self);
+            let acknowledged = match self.save_until(language, &AtomicBool::new(false)) {
+                Ok(()) if blocked => Commit::Requeued(self),
+                Ok(()) => Commit::Updated(self),
+                Err(error) => Commit::Failed(error),
+            };
             send.send(acknowledged).map_err(disconnected)?;
             result
         } else {
             self.save_until(language, stop)?;
-            send.send(Ok(self)).map_err(disconnected)?;
+            send.send(Commit::Updated(self)).map_err(disconnected)?;
             Ok(Report {
                 publication: None,
                 details: None,
@@ -427,6 +468,7 @@ impl Queue {
 
 pub(super) struct QueueRun {
     pub(super) acknowledgement_error: Option<String>,
+    pub(super) requeued: bool,
     started: std::time::Instant,
     pub(super) elapsed: u64,
     total: usize,
@@ -444,6 +486,7 @@ impl QueueRun {
     fn new(total: usize) -> Self {
         Self {
             acknowledgement_error: None,
+            requeued: false,
             started: std::time::Instant::now(),
             elapsed: 0,
             total,
@@ -459,6 +502,20 @@ impl QueueRun {
     }
     pub(super) fn tick(&mut self) {
         self.elapsed = self.started.elapsed().as_secs();
+    }
+    fn counts(&self) -> [(Key, usize); 6] {
+        [
+            (Key::StatusDone, self.done),
+            (Key::NoMatches, self.no_matches),
+            (Key::StatusPartial, self.partial),
+            (Key::StatusFailed, self.failed),
+            (Key::StatusCancelled, self.cancelled),
+            (Key::QueueWaiting, self.waiting),
+        ]
+    }
+
+    fn current_number(&self) -> usize {
+        self.done + self.no_matches + self.partial + 1
     }
     fn clock(&self) -> String {
         format!(
@@ -487,6 +544,7 @@ impl State {
     }
 
     pub(super) fn load_queue(&mut self, path: std::path::PathBuf) -> Result<(), String> {
+        self.tools.checks.path = Some(path.with_file_name("integrity.json"));
         let snapshot = crate::library::read_bytes(&path).map_err(|e| e.to_string())?;
         self.install_queue(path, snapshot)
     }
@@ -535,7 +593,10 @@ impl State {
         if let Some(data) = snapshot {
             match serde_json::from_slice(data).map_err(|e| e.to_string())? {
                 OnDisk::Versioned(stored) => {
-                    if !matches!(stored.version, VERSION | RESTORE_VERSION) {
+                    if !matches!(
+                        stored.version,
+                        VERSION | RESTORE_VERSION | INTEGRITY_VERSION
+                    ) {
                         return Err(self.language.text(Key::QueueVersion).into());
                     }
                     if let Some(claim) = &stored.active
@@ -560,6 +621,7 @@ impl State {
             .chain(queue.running.as_mut().map(|c| &mut c.job))
         {
             job.validate(self.language)?;
+            job.tools.checks = self.tools.checks.clone();
             #[cfg(feature = "bundled")]
             job.tools.share_directory(&self.tools);
         }
@@ -668,7 +730,7 @@ impl State {
         let language = self.language;
         let (send, receive) = mpsc::sync_channel(1);
         self.start(Key::Queue, false, move |_, _| {
-            send.send(Ok(read()?))
+            send.send(Commit::Updated(read()?))
                 .map_err(|_| language.text(Key::Disconnected).to_owned())?;
             Ok(Report {
                 publication: None,
@@ -701,7 +763,7 @@ impl State {
     }
 
     pub fn editing_queue(&self) -> bool {
-        self.job.as_ref().is_some_and(|job| job.editing_queue)
+        self.job.as_ref().is_some_and(|job| job.label == Key::Queue)
     }
 
     pub fn take_queue_error(&mut self) -> Option<String> {
@@ -795,7 +857,7 @@ impl State {
         Some(format!(
             "{} {}/{}  {}",
             self.language.text(Key::Queue),
-            run.done + run.no_matches + run.partial + 1,
+            run.current_number(),
             run.total,
             run.clock()
         ))
@@ -810,14 +872,7 @@ impl State {
             run.total,
             run.clock()
         )];
-        for (key, n) in [
-            (Key::StatusDone, run.done),
-            (Key::NoMatches, run.no_matches),
-            (Key::StatusPartial, run.partial),
-            (Key::StatusFailed, run.failed),
-            (Key::StatusCancelled, run.cancelled),
-            (Key::QueueWaiting, run.waiting),
-        ] {
+        for (key, n) in run.counts() {
             if n > 0 || key == Key::StatusDone {
                 lines.push(format!("{}: {n}", l.text(key)));
             }
@@ -833,7 +888,10 @@ impl State {
         };
         run.tick();
         run.waiting = self.queue.jobs.len();
+        let number = run.current_number();
         let key = match self.status {
+            // A late Cancel can replace the report after the worker put the job back.
+            _ if run.requeued => Key::QueueWaiting,
             Status::Done => {
                 run.done += 1;
                 Key::StatusDone
@@ -855,19 +913,32 @@ impl State {
                 Key::StatusFailed
             }
         };
-        let number = run.done + run.no_matches + run.partial + run.failed + run.cancelled;
         operations::row(
             &mut run.outcomes,
             &format!("#{number}  {}", self.language.text(key)),
             &run.current.escape_debug().to_string(),
         );
-        // The rolling log can evict even a complete job. Keep its typed
-        // extraction result with the destination, independent of log text.
+        // Keep the explanation and extraction outcome even if the rolling log fills up.
+        if let Some(operations::ReportView::ReadError { title, advice }) = self.details {
+            operations::row(
+                &mut run.outcomes,
+                self.language.text(title),
+                self.language.text(advice),
+            );
+            if run.requeued {
+                operations::row(
+                    &mut run.outcomes,
+                    self.language.text(Key::RecoveryQueue),
+                    self.language.text(Key::RecoveryManual),
+                );
+            }
+        }
         if let Some(operations::Publication::Extraction {
             skipped,
             restored,
             verified,
             archive_warning,
+            ..
         }) = publication
         {
             let mut add = |key, value: &str| {
@@ -881,7 +952,7 @@ impl State {
                 add(Key::ExtractCreated, &restored.to_string());
             }
             if let Some(count) = verified {
-                add(Key::ExtractVerify, &count.to_string());
+                add(Key::ExtractCompared, &count.to_string());
             }
             if archive_warning {
                 add(
@@ -929,15 +1000,8 @@ impl State {
         let l = self.language;
         let mut output = String::new();
         operations::row(&mut output, l.text(Key::PackElapsed), &run.clock());
-        for (key, n) in [
-            (Key::Queue, run.total),
-            (Key::StatusDone, run.done),
-            (Key::NoMatches, run.no_matches),
-            (Key::StatusPartial, run.partial),
-            (Key::StatusFailed, run.failed),
-            (Key::StatusCancelled, run.cancelled),
-            (Key::QueueWaiting, run.waiting),
-        ] {
+        operations::row(&mut output, l.text(Key::Queue), &run.total.to_string());
+        for (key, n) in run.counts() {
             operations::row(&mut output, l.text(key), &n.to_string());
         }
         if let Some(error) = &run.acknowledgement_error {
@@ -952,10 +1016,12 @@ impl State {
             output.push('\n');
             output.push_str(&std::mem::take(&mut run.outcomes));
         }
+        let log_start = matches!(self.details, Some(operations::ReportView::ReadError { .. }))
+            .then_some(output.len());
         for line in self.queue_log.lines().filter(|s| !s.is_empty()) {
             operations::row(&mut output, l.text(Key::Output), line);
         }
-        self.details = Some(operations::ReportView::Queue);
+        self.details = Some(operations::ReportView::Queue { log_start });
         self.output = output;
         self.queue_log.clear();
     }
@@ -989,6 +1055,9 @@ impl State {
 
     fn commit_queue(&mut self, queue: Queue, claim: Option<Pending>) {
         let language = self.language;
+        let manual_offset = claim
+            .as_ref()
+            .is_some_and(|job| !job.tools.options.offset.is_empty());
         let (send, receive) = mpsc::sync_channel(2);
         let (label, cancellable, packing) = match &claim {
             Some(job) => (
@@ -1003,8 +1072,9 @@ impl State {
         self.start(label, cancellable, move |stop, update| {
             queue.execute(claim, language, stop, update, send)
         });
-        if self.busy() {
+        if let Some(job) = &mut self.job {
             if self.draining {
+                job.manual_offset = manual_offset;
                 self.packing = packing;
             }
             self.queue_commit = Some(receive);
@@ -1031,6 +1101,7 @@ mod tests {
                     restored: 4,
                     verified: Some(0),
                     archive_warning: false,
+                    recovered: false,
                 }),
             ),
             (
@@ -1040,6 +1111,7 @@ mod tests {
                     restored: 0,
                     verified: None,
                     archive_warning: true,
+                    recovered: false,
                 }),
             ),
             ("verify", None),
@@ -1064,7 +1136,7 @@ mod tests {
         assert!(
             state
                 .output
-                .contains(&format!("#1  {}\t0", l.text(Key::ExtractVerify)))
+                .contains(&format!("#1  {}\t0", l.text(Key::ExtractCompared)))
         );
         assert!(state.output.contains(l.text(Key::ExtractArchiveWarning)));
         assert!(!state.output.contains(&format!("#1  {label}")));
@@ -1181,23 +1253,38 @@ mod tests {
     }
 
     #[test]
-    fn an_old_reader_cannot_run_a_folders_only_job_as_full_extraction() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("queue.json");
-        let mut state = State::new(Some("/image".into()));
-        state.set_field(Field::Destination, "/out".into());
-        state.load_queue(path.clone()).unwrap();
-        state.options.directories_only = true;
-        state.enqueue(Action::Extract).unwrap();
-        let bytes = fs::read(&path).unwrap();
-        let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(disk["version"], RESTORE_VERSION);
-        let mut restored = State::new(None);
-        restored.load_queue(path).unwrap();
-        let mut queue = restored.queue;
-        assert!(queue.jobs[0].tools.options.directories_only);
-        queue.running = Some(Claim::new(queue.jobs.pop_front().unwrap()).unwrap());
-        assert_eq!(queue.stored().version, RESTORE_VERSION);
+    fn older_readers_cannot_silently_drop_restore_or_integrity_requirements() {
+        for (folders, check, archive, version) in [
+            (false, false, "", VERSION),
+            (true, false, "", RESTORE_VERSION),
+            (true, true, "", INTEGRITY_VERSION),
+            (false, true, "", INTEGRITY_VERSION),
+            (false, true, "zip", INTEGRITY_VERSION),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("queue.json");
+            let mut state = State::new(Some("/image".into()));
+            state.set_field(Field::Destination, "/out".into());
+            state.load_queue(path.clone()).unwrap();
+            state.options.directories_only = folders;
+            state.options.verify_before_extract = check;
+            state.options.archive = archive.into();
+            state.enqueue(Action::Extract).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(disk["version"], version);
+            assert!(disk["jobs"][0]["tools"].get("recovery").is_none());
+            assert!(disk["jobs"][0]["tools"].get("checks").is_none());
+            let mut restored = State::new(None);
+            restored.load_queue(path).unwrap();
+            let mut queue = restored.queue;
+            let job = &queue.jobs[0];
+            assert_eq!(job.tools.options.directories_only, folders);
+            assert_eq!(job.tools.options.verify_before_extract, check);
+            assert_eq!(job.title.contains("--check-integrity"), check);
+            queue.running = Some(Claim::new(queue.jobs.pop_front().unwrap()).unwrap());
+            assert_eq!(queue.stored().version, version);
+        }
     }
 
     #[test]
@@ -1294,7 +1381,7 @@ mod tests {
         let current = fs::read(&path).unwrap();
         restored.load_queue(path.clone()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), current);
-        disk["version"] = (RESTORE_VERSION + 1).into();
+        disk["version"] = (INTEGRITY_VERSION + 1).into();
         let unsupported = crate::library::write(&path, &disk).unwrap();
         assert!(restored.load_queue(path.clone()).is_err());
         assert_eq!(fs::read(&path).unwrap(), unsupported);
@@ -1648,6 +1735,32 @@ mod tests {
     }
 
     #[test]
+    fn image_error_advice_follows_the_queued_offset_not_the_current_form() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = tmp.path().join("not-an-image.dwarfs");
+        fs::write(&image, [0; 128]).unwrap();
+        let mut state = State::new(Some(image.display().to_string()));
+        state.load_queue(tmp.path().join("queue.json")).unwrap();
+        state.set_image_offset("1".into());
+        state.enqueue(Action::Inspect(Inspect::Verify)).unwrap();
+        state.set_image_offset(String::new());
+        state.next();
+        wait(&mut state);
+        assert_eq!(state.status, Status::Failed);
+        let Some(operations::ReportView::Queue {
+            log_start: Some(start),
+        }) = state.details
+        else {
+            panic!("queue image errors need a separate technical log");
+        };
+        let (summary, diagnostic) = state.output.split_at(start);
+        assert!(summary.contains(state.language.text(Key::ImageOffsetMismatch)));
+        assert!(!summary.contains("bwrap") && !summary.contains("magic not found"));
+        assert!(diagnostic.contains("magic not found"));
+        assert!(!state.queue_summary().unwrap().contains("not-an-image"));
+    }
+
+    #[test]
     fn batch_verification_does_not_inherit_the_active_images_offset() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("queue.json");
@@ -1744,7 +1857,10 @@ mod tests {
         assert!(!summary.contains("private-image"));
         assert!(!summary.contains(&tmp.path().display().to_string()));
         assert!(state.output.contains("private-image"));
-        assert_eq!(state.details, Some(operations::ReportView::Queue));
+        assert!(matches!(
+            state.details,
+            Some(operations::ReportView::Queue { log_start: Some(_) })
+        ));
         assert!(state.output.lines().all(|l| l.matches('\t').count() == 1));
         assert_eq!(state.queued().len(), 1);
     }

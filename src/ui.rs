@@ -54,6 +54,7 @@ enum Edit {
     Unmount,
     Set,
     Remove,
+    Recover,
 }
 
 const TAB_HEIGHT: f32 = 42.;
@@ -313,7 +314,9 @@ impl Gui {
                         return;
                     }
                     if key.key == "escape" {
-                        if g.confirm.take().is_none() {
+                        if g.confirm.is_some() {
+                            g.dismiss_confirmation(window, cx);
+                        } else {
                             if g.expanded {
                                 g.expanded = false;
                             } else if g.panel.take().is_none() {
@@ -572,11 +575,19 @@ impl Gui {
                         if gui.state.page == Page::Mount {
                             gui.state.refresh_mounts();
                         }
-                        if gui.state.details.is_some() {
+                        if gui.state.details.is_some()
+                            && !matches!(
+                                gui.state.details,
+                                Some(operations::ReportView::ReadError { .. })
+                            )
+                        {
                             gui.expanded = true;
                             gui.log = true;
                         }
-                        if gui.state.status == Status::Failed {
+                        if matches!(gui.state.status, Status::RecoveryRequired(_)) {
+                            gui.confirm = Some(Edit::Recover);
+                        }
+                        if matches!(gui.state.status, Status::Failed | Status::Warnings) {
                             gui.log = true;
                         }
                     }
